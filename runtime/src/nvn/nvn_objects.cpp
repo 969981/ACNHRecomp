@@ -157,20 +157,18 @@ void MemoryPoolGetFlags(CPU& c) {
 
 // NVNboolean nvnMemoryPoolMapVirtual(NVNmemoryPool* virtualPool, int count, const NVNmappingRequest* requests):
 // each request maps [virtualOffset, +size) of the virtual pool onto [physicalOffset, +size) of a physical pool.
-// Request layout (0x28 bytes, logged once to check): {NVNmemoryPool* physicalPool; s64 physicalOffset;
-// s64 virtualOffset; u64 size; NVNstorageClass storageClass}.
 void MemoryPoolMapVirtual(CPU& c) {
     auto* v = get<MemoryPool>(c.x[0]);
     uint32_t n = uint32_t(c.x[1]);
     static int logged = 0;
     for (uint32_t k = 0; k < n; k++) {
-        uint64_t r = c.x[2] + 0x28ull * k;
-        uint64_t phys = ld<uint64_t>(r), poff = ld<uint64_t>(r + 8), voff = ld<uint64_t>(r + 16), size = ld<uint64_t>(r + 24);
+        const MappingRequest& r = as<MappingRequest>(c.x[2])[k];
+        uint64_t phys = r.physical_pool, poff = r.physical_offset, voff = r.virtual_offset, size = r.size;
         if (logged < 4) {
             logged++;
             log("nvn: map virtual %llx: phys pool %llx +%llx -> virtual +%llx size %llx (class %x)", (unsigned long long)c.x[0],
                 (unsigned long long)phys, (unsigned long long)poff, (unsigned long long)voff, (unsigned long long)size,
-                ld<uint32_t>(r + 32));
+                r.storage_class);
         }
         if (!v) continue;
         std::lock_guard lk(objects_lock());
@@ -316,6 +314,7 @@ void TextureInitialize(CPU& c) {  // NVNboolean (NVNtexture*, const NVNtextureBu
     t.offset = driver(c, "nvnTextureBuilderGetMemoryOffset", {builder});
     t.storage_size = texture_storage_size(c, builder);
     uw_widen_texture(t);  // screen-sized render targets get the screen scale's size (nvn_ultrawide.cpp)
+    uw_shadow_texture(t);  // a shadow map at half its size with video.shadows = low (nvn_ultrawide.cpp)
     if (old) {
         std::lock_guard lk(objects_lock());
         pool_textures()[t.pool].insert(guest);
@@ -472,6 +471,7 @@ uint64_t make_snapshot(uint64_t guest) {  // under objects_lock
     copy->samples = t->samples, copy->depth_stencil_mode = t->depth_stencil_mode;
     copy->width = t->width, copy->height = t->height, copy->depth = t->depth, copy->stride = t->stride;
     copy->uw = t->uw, copy->base_w = t->base_w, copy->base_h = t->base_h, copy->uw_gen = t->uw_gen;
+    copy->shadow = t->shadow;
     copy->pool = t->pool, copy->offset = t->offset, copy->storage_size = t->storage_size;
     copy->memory = t->memory, copy->gpu = t->gpu, copy->block_height_gobs = t->block_height_gobs;
     std::memcpy(copy->swizzle, t->swizzle, sizeof copy->swizzle);
@@ -536,17 +536,18 @@ void release_kept(uint64_t key) {
 }
 
 // nvnTextureWriteTexels(const NVNtexture*, const NVNtextureView*, const NVNcopyRegion*, const void* data) and the
-// Strided form (+ ptrdiff_t rowStride, ptrdiff_t imageStride). NVNcopyRegion: {int x, y, z, width, height, depth}.
+// Strided form (+ ptrdiff_t rowStride, ptrdiff_t imageStride).
 // The driver would swizzle the texels into the texture's memory; we keep them for the GPU image instead.
 void write_texels(CPU& c, uint64_t row_stride, uint64_t image_stride) {
     auto* t = get<Texture>(c.x[0]);
-    uint64_t region = c.x[2], data = c.x[3];
+    const auto* region = as<CopyRegion>(c.x[2]);
+    uint64_t data = c.x[3];
     if (!t || !region || !data) return;
     ViewInfo v = read_view(c, c.x[1]);
     Texture::TexelWrite w;
     w.level = v.base_level;
-    w.x = ld<uint32_t>(region), w.y = ld<uint32_t>(region + 4), w.z = ld<uint32_t>(region + 8);
-    w.w = ld<uint32_t>(region + 12), w.h = ld<uint32_t>(region + 16), w.d = std::max(1u, ld<uint32_t>(region + 20));
+    w.x = uint32_t(region->x), w.y = uint32_t(region->y), w.z = uint32_t(region->z);
+    w.w = uint32_t(region->width), w.h = uint32_t(region->height), w.d = std::max(1u, uint32_t(region->depth));
     uint32_t bw = 1, bh = 1, bytes = 4;
     format_block(t->format, bw, bh, bytes);
     uint64_t row = uint64_t((w.w + bw - 1) / bw) * bytes, rows = (w.h + bh - 1) / bh;
@@ -744,6 +745,7 @@ void textures_written(uint64_t addr, uint64_t size) {
             if (!t->image) continue;
             imaged++;
             uint64_t base = std::max(addr, t->memory), end = std::min(addr + size, t->memory + t->storage_size);
+            t->written_behind = true;  // before `dirty`: the replay takes the flag only with it (ensure_contents)
             t->mark_dirty(base - t->memory, end - t->memory);
         }
     static int logged = 0;

@@ -15,6 +15,7 @@
 
 #include <nx/runtime.h>
 
+#include "brand.h"
 #include "game_clock.h"
 #include "ini_key.h"
 #include "platform.h"
@@ -134,6 +135,7 @@ const Mapping kMappings[] = {
     {"video.frame_gen", "NX_FFX_FRAMEGEN", ffx_framegen, false},  // AMD's: read live (nvn_temporal.cpp)
     {"video.async_shaders", "NX_ASYNC_PIPELINES", on_or_zero, true},  // on by default on Android
     {"video.vsync", "NX_VSYNC", off_is_zero, true},
+    {"video.vsync_pacing", "NX_VSYNC_PACING", off_is_zero, true},  // only by hand, for tests: 0, the timer (nvn_vk.cpp)
     {"video.hdr", "NX_HDR", off_empty, true},  // scrgb / hdr10 (nvn_present.cpp); the brightness keys are read live
     {"video.shader_prepare", "NX_PIPE_PREWARM", off_is_zero, true},
     {"audio.reverb", "NX_AUDIO_REVERB", off_is_zero, false},  // also read live (hle_audio.cpp)
@@ -280,7 +282,7 @@ void log_environment() {
             if (v.size() > 120) v = v.substr(0, 117) + "...";
             list += (list.empty() ? "" : " ") + v;
         }
-    log("ACNHRecomp %s", NX_VERSION_STRING);  // the first line: which release a log a player sends came from
+    log(NX_PRODUCT_NAME " %s", NX_VERSION_STRING);  // the first line: which release a log a player sends came from
     log("config: environment: %s", list.empty() ? "no NX_* variables" : list.c_str());
 }
 
@@ -367,7 +369,7 @@ bool config_save() {
         if (logged != errno) logged = errno, log("config: cannot write %s (%s): settings are not saved", tmp.c_str(), std::strerror(errno));
         return false;
     }
-    std::fprintf(f, "# ACNHRecomp settings (edited by the settings screen; F1 or Minus+Plus in game)\n");
+    std::fprintf(f, "# Project Dodo settings (edited by the settings screen; F1 or Minus+Plus in game)\n");
     for (const auto& s : sections) {
         std::fprintf(f, "\n[%s]\n", s.c_str());
         for (const auto& e : g_entries)

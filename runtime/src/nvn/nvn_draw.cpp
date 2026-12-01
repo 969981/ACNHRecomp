@@ -194,12 +194,27 @@ void begin_rendering(VkCommandBuffer cb, const Targets& t) {
     VkFormat formats[8]{};  // the views' (render pass objects)
     for (uint32_t k = 0; k < t.color_count; k++) {
         colors[k].sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+        Texture* tex = t.colors[k] ? get<Texture>(t.colors[k]) : nullptr;
+        // Bytes the CPU wrote behind the GPU (textures_written) land before this pass, not over what it draws.
+        if (tex && tex->dirty.load(std::memory_order_acquire) && tex->written_behind.load(std::memory_order_acquire)) {
+            if (worker_bail("target written behind")) { (*g_pass_images)[k] = nullptr; continue; }
+            ensure_contents(cb, t.colors[k]);  // before image_of: it may remake the image (keep_game_size)
+        }
         GpuImage* img = t.colors[k] ? image_of(t.colors[k]) : nullptr;
         (*g_pass_images)[k] = img;
         if (!img) continue;
         // A worker of the parallel replay renders only into images already rendered (GENERAL): the first time is the
         // replay thread's (docs/PARALLEL_REPLAY.md).
         if ((img->layout != VK_IMAGE_LAYOUT_GENERAL || !img->rendered) && worker_bail("target not rendered yet")) continue;
+        // CPU texel writes queued before this pass land first. Applied later (at the next sample or copy) they wiped
+        // what the pass drew: ACNH clears its Slumber Island map with WriteTexels, draws it, then copies it out for
+        // the JPEG thumbnail, which came out black.
+        if (tex && tex->has_writes.load(std::memory_order_acquire)) {
+            if (worker_bail("target has texel writes")) continue;
+            // Never written: cleared first, as the loadOp CLEAR would have (a partial write left garbage around it).
+            if (img->layout == VK_IMAGE_LAYOUT_UNDEFINED && !load_undefined) clear_image(cb, *img, false);
+            apply_texel_writes(cb, *tex, *img);
+        }
         if (img->layout == VK_IMAGE_LAYOUT_UNDEFINED && !load_undefined) fresh |= 1u << k;
         transition(cb, *img, VK_IMAGE_LAYOUT_GENERAL);  // rendered images stay GENERAL (sampled while rendered)
         if (!img->rendered) img->rendered = true;
@@ -274,6 +289,10 @@ void begin_rendering(VkCommandBuffer cb, const Targets& t) {
         if (dimg->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) ri.pStencilAttachment = &stencil;
     }
     if ((*t_bail)) return;  // a worker gave up on a target: no pass
+    if (gpu_checkpoints_on())
+        gpu_checkpoint(cb, "a pass: %ux%u, %u colour targets (first format %d), depth format %d, cleared %x",
+                       extent.width, extent.height, t.color_count, t.color_count ? int(formats[0]) : 0,
+                       dimg ? int(dimg->format) : 0, cleared | fresh);
     (*g_render_pass) = render_pass_objects();
     if ((*g_render_pass))
         begin_render_pass(cb, t.color_count, formats, colors, dimg ? dimg->format : VK_FORMAT_UNDEFINED, depth, stencil,
@@ -321,7 +340,9 @@ void dispatch(VkCommandBuffer cb, const Cmd& c) {
     p_vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
     bind_sets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout);
     if (gpu_profile_on()) gpu_profile_mark(cb, "compute " + cs->hash);
+    gpu_checkpoint(cb, "compute %s: %ux%ux%u%s", cs->hash.c_str(), x, y, z, gpu_args ? " (indirect)" : "");
     if (!gpu_args || !written_indirect(cb, args)) p_vkCmdDispatch(cb, x, y, z);
+    gpu_checkpoint(cb, "after a dispatch (clears, uploads, copies)");
     if (gpu_profile_on()) gpu_profile_mark(cb, "outside passes (clears, uploads, copies)");
     VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
@@ -877,9 +898,27 @@ bool prepared_holds(const Prepared& p) {
     return true;
 }
 
+// video.shadows = off (issue #54): the shadow maps are not drawn. The game draws them depth only into square targets
+// of 1024 texels or more (2048x2048 in TV mode, in the opening and on the island: ~750 of ~3,600 draws a frame there;
+// docs/PARALLEL_REPLAY.md counted 1536x1536), the only depth-only targets it has. Their clear still runs (a clear no
+// draw takes gets a pass of its own, nvn_clears.cpp), so every lookup reads the far plane: everything is lit. A
+// square depth target once drawn with colour targets is not one, and never skipped (uw_shadow_not_a_map below).
+// (video.shadows = low halves them instead: nvn_ultrawide.cpp, uw_shadow_texture.)
+bool shadow_target(const Targets& t) {
+    if (!t.depth) return false;
+    for (uint32_t k = 0; k < t.color_count; k++)
+        if (t.colors[k]) return false;
+    const Texture* d = get<Texture>(t.depth);
+    return d && uw_shadow_map(*d);
+}
+
 bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, const Cmd& c) {
     (*g_stats).total++;
     if ((*g_state).rasterizer_discard || !(*g_state).render_enable) return false;  // nothing reaches the targets
+    if (shadows_quality() == Shadows::Off && shadow_target(t)) {
+        (*g_stats).shadows_skipped++;
+        return false;
+    }
     Prepared& prep = *g_prep;
     if (prep.valid && prep.gen == *g_state_gen && prep.cb == cb && prep.mode == mode && *g_rendering &&
         targets_same(prep.t, t) && fast_draw_on() && prepared_holds(prep)) {
@@ -905,6 +944,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
         if (*t_bail) return give_up();
         if (!*g_rendering) begin_rendering(cb, prep.tt);  // a written range's copy ended the pass
         if (*t_bail) return give_up();
+        gpu_checkpoint_draw(prep.vs, prep.fs);
         if ((*g_bound).cb != cb) merge_flush(), (*g_bound) = Bound{}, (*g_bound_gen)++, (*g_bound).cb = cb;
         ResolvedSets rs;
         sets_resolve(*prep.layout, rs);
@@ -1060,6 +1100,22 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
             }
         return t;
     }();
+    // Shadow maps (video.shadows, nvn_ultrawide.cpp): a depth target this draw tests or writes with colour targets is
+    // not one (from now on never skipped nor halved). A halved one gets its full size back then (it would not fit the
+    // colour targets' pass; what was drawn into it earlier in the frame is lost, once), and also when the setting is no
+    // longer low and the game did not make it again since.
+    if (Texture* dt = tt.depth ? get<Texture>(tt.depth) : nullptr) {
+        const DepthStencilInfo& ds = (*g_state).depth;
+        bool colour = false;
+        for (uint32_t i = 0; i < tt.color_count; i++) colour |= tt.colors[i] != 0;
+        colour = colour && (ds.depth_test || ds.depth_write || ds.stencil_test);
+        if (colour) uw_shadow_not_a_map(*dt);
+        if (dt->shadow && (colour || shadows_quality() != Shadows::Low)) {
+            if (worker_bail("shadow map at full size")) return false;
+            uw_shadow_full_size(*dt);
+            if (pass_open_on(tt)) draw_end_rendering(cb, 1);  // the open pass holds the halved image
+        }
+    }
     if (tt.depth && (*g_state).depth.depth_write && temporal_on()) temporal_note_depth(image_of(tt.depth));
     vertex_read_barrier(cb, vs);  // G4
     // Is this draw's target a scaled screen target (viewport, scissor, render scale, UI squeeze; nvn_ultrawide.cpp)
@@ -1128,6 +1184,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
             gpu_busy_note_pass(label);
         }
     }
+    gpu_checkpoint_draw(vs, fs);
 
     // Pipeline.
     PipelineKey key;
@@ -1458,9 +1515,9 @@ void draw_log_stats() {
     Stats& t = (*g_stats);
     log("nvn draws: %llu recorded, %llu replayed:", (unsigned long long)recorded_draws(), (unsigned long long)t.total);
     log("nvn draws: %llu total, %llu done, %llu no program, %llu no vertex shader, %llu no pipeline, %llu no indices, "
-        "%llu missing a stage", (unsigned long long)t.total, (unsigned long long)t.done, (unsigned long long)t.no_program,
-        (unsigned long long)t.no_vertex, (unsigned long long)t.no_pipeline, (unsigned long long)t.no_indices,
-        (unsigned long long)t.missing_stage);
+        "%llu missing a stage, %llu shadows off", (unsigned long long)t.total, (unsigned long long)t.done,
+        (unsigned long long)t.no_program, (unsigned long long)t.no_vertex, (unsigned long long)t.no_pipeline,
+        (unsigned long long)t.no_indices, (unsigned long long)t.missing_stage, (unsigned long long)t.shadows_skipped);
     log("nvn passes: %llu ended by a draw's texture uploads or layout changes, %llu by new targets, %llu dispatches",
         (unsigned long long)t.breaks_textures, (unsigned long long)t.breaks_targets, (unsigned long long)t.dispatches);
 }
@@ -1501,6 +1558,7 @@ void pass_end_only(VkCommandBuffer cb, int reason) {
         if ((k < (*g_pass).color_count || (k == 8 && (*g_pass).depth)) && (*g_pass_images)[k])
             (*g_pass_images)[k]->rendered_at = (*g_pass_serial);
     gpu_profile_mark(cb, "outside passes (clears, uploads, copies)");
+    gpu_checkpoint(cb, "after a pass (clears, uploads, copies)");
 }
 void draw_end_rendering(VkCommandBuffer cb, int reason) {  // and the pending clears (nvn_clears.cpp)
     pass_end_only(cb, reason);

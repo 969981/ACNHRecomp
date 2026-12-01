@@ -174,7 +174,12 @@ static size_t procs_with(const std::string& needle, size_t* clang = nullptr) {
     for (const auto& e : fs::directory_iterator("/proc", ec)) {
         const std::string pid = e.path().filename().string();
         if (pid.empty() || pid.find_first_not_of("0123456789") != std::string::npos) continue;
-        const std::string cmd = text(e.path() / "cmdline");  // empty once it has ended (a zombie)
+        std::string cmd;  // empty once it has ended (a zombie)
+        try {
+            cmd = text(e.path() / "cmdline");
+        } catch (const std::ios_base::failure&) {
+            continue;  // it ended between the open and the read (ESRCH, which libstdc++ throws): not running
+        }
         if (cmd.find(needle) == std::string::npos) continue;
         n++;
         if (cmd.find(std::string("\0clang\0", 7)) != std::string::npos) c++;
@@ -416,8 +421,8 @@ static int base(const fs::path& src, const fs::path& work, const fs::path& cli, 
     prep::Options od = base_options(dev, {}, tool);
     od.out.clear(), od.in_place = true;
     r = run_prep(od);
-    CHECK(r.last.rc == 2 && r.last.error.find(s(fs::path("dev") / "gen") + " was not made by ACNHRecomp's preparation") !=
-                                std::string::npos);
+    CHECK(r.last.rc == 2 &&
+          r.last.error.find(s(fs::path("dev") / "gen") + " was not made by Project Dodo's preparation") != std::string::npos);
     fs::remove_all(dev / "gen");
     r = run_prep(od);
     CHECK(r.last.rc == 2 && r.last.error.find(s(fs::path("dev") / "spirv") + " was not made") != std::string::npos);
@@ -497,6 +502,72 @@ static int base(const fs::path& src, const fs::path& work, const fs::path& cli, 
     CHECK(sh(q(cli) + " " + q(in) + " --dlc " + q(s(hhp) + ":0") + " --out " + q(work / "out3")) == 64);
     set_env("NX_PREPARE_SKIP_RECOMP", nullptr);
 
+    std::puts("the level of an x86-64 library, and its replacement");
+    const fs::path lv = work / "levels", lvd = lv / "game" / "linux-x64", lvl = lvd / "libacnh_game.so";
+    auto level = [&] { return gl::library_x86_level(s(lv), "linux-x64"); };
+    write_text(lvl, "old");
+    const std::pair<const char*, const char*> v2s[] = {
+        {"x86-64-v2\n", "4 x86-64-v2\n"}, {"x86-64-v2", "12 x86-64-v2"}, {"x86-64-v2\r\n", "4 x86-64-v2\r\n"}};
+    for (const auto& [cpu, rev] : v2s) {
+        write_text(lvd / "cpu.txt", cpu), write_text(lvd / "rev.txt", rev);
+        CHECK(level() == 2);
+    }
+    // cut short, or with more in them, or of another level: the highest one (the second value: rev.txt)
+    const std::pair<const char*, const char*> v3s[] = {
+        {"x86-64", "4 x86-64-v2"},   {"x86-64-v", "4 x86-64-v2"},    {"", "4 x86-64-v2"},
+        {"v2", "4 x86-64-v2"},       {"x86-64-v2 x", "4 x86-64-v2"}, {"x86-64-v1", "4 x86-64-v2"},
+        {"x86-64-v3", "4 x86-64-v2"}, {"x86-64-v2\nx86-64-v3\n", "4 x86-64-v2"}, {"x86-64-v2", "4"},
+        {"x86-64-v2", "4\n"},        {"x86-64-v2", ""},              {"x86-64-v2", "x86-64-v2"},
+        {"x86-64-v2", " x86-64-v2"}, {"x86-64-v2", "4 x86-64"},      {"x86-64-v2", "4 x86-64-v3"},
+        {"x86-64-v2", "4 x86-64-v2 x"}, {"x86-64-v3", "4"}};
+    for (const auto& [cpu, rev] : v3s) {
+        write_text(lvd / "cpu.txt", cpu), write_text(lvd / "rev.txt", rev);
+        if (level() != 3) std::printf("  cpu.txt '%s', rev.txt '%s'\n", cpu, rev);
+        CHECK(level() == 3);
+    }
+    for (const char* f : {"cpu.txt", "rev.txt"}) fs::remove(lvd / f);
+    CHECK(level() == 3);  // every library from before the levels
+
+    std::string err;
+    auto install = [&](int x86_level) {
+        write_text(lvd / "new.part", "new" + std::to_string(x86_level));
+        return gl::install_library(s(lv), "linux-x64", s(lvd / "new.part"), kId303, x86_level, err);
+    };
+    CHECK(install(2) && level() == 2 && text(lvl) == "new2" && first_line(lvd / "rev.txt") == "5 x86-64-v2");
+    int rev = 0;
+    std::ifstream(lvd / "rev.txt") >> rev;  // as ACNHRecomp 0.11 reads it
+    CHECK(rev == 5 && gl::library_current(s(lv), "linux-x64", kId303, 2));
+    write_text(lvd / "rev.txt", "4\n");  // its own v3 library, built over this one: cpu.txt stays
+    CHECK(level() == 3);
+    CHECK(install(2) && level() == 2);
+    CHECK(install(3) && level() == 3 && text(lvl) == "new3" && first_line(lvd / "rev.txt") == "5");
+    CHECK(first_line(lvd / "cpu.txt") == "x86-64-v3" && gl::library_current(s(lv), "linux-x64", kId303, 3));
+    CHECK(install(2) && level() == 2);
+    // the library cannot be replaced (the game has it open on Windows; here, what is linked is gone): it stays, as
+    // x86-64-v2, whatever was to replace it
+    for (int to : {3, 2}) {
+        CHECK(!gl::install_library(s(lv), "linux-x64", s(lvd / "missing.part"), kId303, to, err) && !err.empty());
+        CHECK(level() == 2 && text(lvl) == "new2" && !fs::exists(lvd / "cpu.txt.old"));
+    }
+    // cpu.txt cannot be set aside (a folder in the way): nothing is replaced
+    fs::create_directories(lvd / "cpu.txt.old" / "x");
+    CHECK(!install(3) && level() == 2 && text(lvl) == "new2");
+    fs::remove_all(lvd / "cpu.txt.old");
+    // a file beside the new library cannot be written: said, and x86-64-v3 is never taken for x86-64-v2
+    for (const char* f : {"abi.txt", "rev.txt", "build.txt", "cpu.txt"}) {
+        CHECK(install(2) && level() == 2);
+        fs::create_directories(lvd / (std::string(f) + ".part") / "x");
+        err.clear();
+        CHECK(!install(3) && err.find(f) != std::string::npos);
+        CHECK(level() == 3 && text(lvl) == "new3");
+        fs::remove_all(lvd / (std::string(f) + ".part"));
+    }
+    CHECK(install(2) && level() == 2 && install(3) && level() == 3);
+    const fs::path arm = lv / "game" / "android-arm64";  // ARM: no level
+    write_text(arm / "new.part", "arm");
+    CHECK(gl::install_library(s(lv), "android-arm64", s(arm / "new.part"), kId303, 0, err));
+    CHECK(first_line(arm / "rev.txt") == "5" && !fs::exists(arm / "cpu.txt") && gl::library_x86_level(s(lv), "android-arm64") == 0);
+
     std::vector<std::string> p;
     std::string bad;
     CHECK(prep::parse_platforms("linux-x64, android-arm64,linux-x64", p, bad) && p.size() == 2 && p[1] == "android-arm64");
@@ -550,7 +621,8 @@ static int zig(const fs::path& src, const fs::path& work, const fs::path& tool, 
     const fs::path dir = out / "game" / t->name, lib = dir / t->lib_name;
     CHECK(fs::is_regular_file(lib) && fs::file_size(lib) > 1000);
     CHECK(first_line(dir / "abi.txt") == NX_GAME_ABI && std::string(gl::abi()) == NX_GAME_ABI);
-    CHECK(first_line(dir / "build.txt") == kId303 && first_line(dir / "rev.txt") == "4");
+    CHECK(first_line(dir / "build.txt") == kId303);
+    CHECK(first_line(dir / "rev.txt") == (gl::library_x86_level(s(out), target) == 2 ? "5 x86-64-v2" : "5"));
     CHECK(gl::library_current(s(out), target, kId303) && !gl::library_current(s(out), target, kId207));
     CHECK(!fs::exists(out / "gen") && !fs::exists(out / ".import" / ("build-" + target)));
     CHECK(!fs::exists(out / "game" / "windows-x64"));
@@ -577,7 +649,7 @@ static int zig(const fs::path& src, const fs::path& work, const fs::path& tool, 
     const auto lib_time = fs::last_write_time(lib);
     r = run_prep(o);
     CHECK(r.last.rc == 0 && !r.stages.count(prep::Stage::Compile));
-    CHECK(r.log.find("its library built from this main for this ACNHRecomp: kept") != std::string::npos);
+    CHECK(r.log.find("its library built from this main for this version of Project Dodo: kept") != std::string::npos);
     CHECK(fs::last_write_time(lib) == lib_time);
 
     std::puts("cancel while compiling: zig stops with every compiler it started; prepared again, it ends (in a folder "
@@ -651,10 +723,94 @@ static int zig(const fs::path& src, const fs::path& work, const fs::path& tool, 
     CHECK(r.stages.count(prep::Stage::Recompile) && !r.stages.count(prep::Stage::Compile));
     CHECK(!fs::exists(out_recomp / ".import" / "complete") && !fs::exists(out_recomp / "game.ini"));
 
+    // Every x86-64 library at x86-64-v2 (a PC without AVX2, or --x86-level v2), with what the generated code uses that
+    // x86-64-v3 has instructions for. Windows' links its own C runtime and compiler-rt, which have an fma too.
+    std::puts("x86-64-v2 libraries");
+    const fs::path out2 = work / "out_v2";
+    if (sh("\"" + python + "\" -I " + q(src / "tools" / "make_fake_gen.py") + " " + q(out2) + " 24") != 0) {
+        std::puts("FAIL: tools/make_fake_gen.py");
+        return 1;
+    }
+    write_text(out2 / "gen" / "main" / "code_900.cpp", R"(#include "funcs.h"
+#include <cmath>
+#ifdef _WIN32
+#define EXPORT extern "C"
+#else
+#define EXPORT extern "C" __attribute__((visibility("default")))
+#endif
+EXPORT float v2_fmaf(float a, float b, float c) { return std::fma(a, b, c); }
+EXPORT double v2_fma(double a, double b, double c) { return std::fma(a, b, c); }
+EXPORT float v2_half(uint16_t h) { return nx::f16_to_f32(uint16_t(nx::f32_to_f16(nx::f16_to_f32(h)))); }
+EXPORT void v2_vec(float* a, const float* b, const float* c, int n) {
+    for (int i = 0; i < n; i++) a[i] = std::fma(a[i], b[i], std::floor(c[i]));
+}
+EXPORT int v2_bits(uint64_t v) { return __builtin_popcountll(v) + __builtin_clzll(v | 1) + __builtin_ctzll(v | 1); }
+)");
+    prep::Options o2 = base_options(in, out2, tool);
+    o2.platforms = {"linux-x64", "windows-x64"};
+    o2.zig = s(zig_exe);
+    o2.cache = s(work / "zig-cache");
+    o2.x86_level = 2;
+    r = run_prep(o2);
+    if (r.last.rc != 0) std::fputs(r.log.c_str(), stdout);
+    CHECK(r.last.rc == 0 && r.last.platforms == 2);
+    for (const std::string& p : o2.platforms) {
+        CHECK(first_line(out2 / "game" / p / "cpu.txt") == "x86-64-v2" && gl::library_x86_level(s(out2), p) == 2);
+        CHECK(first_line(out2 / "game" / p / "rev.txt") == "5 x86-64-v2");
+        CHECK(gl::library_current(s(out2), p, kId303, 2) && !gl::library_current(s(out2), p, kId303, 3));
+    }
+    // one that does not say (every library before cpu.txt) is x86-64-v3
+    fs::remove(out2 / "game" / "windows-x64" / "cpu.txt");
+    CHECK(gl::library_x86_level(s(out2), "windows-x64") == 3);
+    CHECK(gl::library_current(s(out2), "windows-x64", kId303, 3) && !gl::library_current(s(out2), "windows-x64", kId303, 2));
+    CHECK(gl::library_x86_level(s(out2), "android-arm64") == 0);
+#if !defined(_WIN32) && defined(__x86_64__)
+    if (target == "linux-x64") {
+        void* h = dlopen(s(out2 / "game" / "linux-x64" / "libacnh_game.so").c_str(), RTLD_NOW | RTLD_LOCAL);
+        if (!h) std::printf("  dlopen: %s\n", dlerror());
+        CHECK(h != nullptr);
+        if (h) {
+            auto ff = reinterpret_cast<float (*)(float, float, float)>(dlsym(h, "v2_fmaf"));
+            auto fd = reinterpret_cast<double (*)(double, double, double)>(dlsym(h, "v2_fma"));
+            auto half = reinterpret_cast<float (*)(uint16_t)>(dlsym(h, "v2_half"));
+            CHECK(ff && fd && half);
+            // soft_fma.c's: rounded twice, or a tie rounded to odd, these differ (tests/soft_fma_test.cpp)
+            if (ff) CHECK(ff(0x1.000002p0f, 0x1.fffffcp-25f, 0x1.000002p0f) == 0x1.000002p0f);
+            if (fd) CHECK(fd(0x1.80dbbap+20, 0x1.feeb6p-10, 0x1.e1c618b02faa7p+21) == 0x1.e2261ba301eeep+21);
+            if (half) CHECK(half(0x3c00) == 1.0f && half(0xc100) == -2.5f);
+        }
+    }
+#endif
+
     std::puts("a library of another runtime is built again");
     { std::ofstream(dir / "abi.txt") << "000000000000\n"; }
     CHECK(!gl::library_current(s(out), target, kId303));
     { std::ofstream(dir / "abi.txt") << NX_GAME_ABI << "\n"; }  // as built, for prepare_launcher_test
+
+    std::puts("a library older than the recompiler's fixes: the C++ is generated again, from the game folder alone");
+    const fs::path again = work / "out_again";
+    fs::remove_all(again);
+    fs::copy(out, again, fs::copy_options::recursive);
+    const fs::path again_dir = again / "game" / target;
+    prep::Options own = base_options(again, {}, tool);  // its own exefs/ and romfs.pak, and nothing else
+    own.out.clear(), own.in_place = true, own.skip_recompile = false;
+    own.platforms = o.platforms, own.zig = o.zig, own.cache = o.cache;
+    r = run_prep(own);
+    CHECK(r.last.rc == 0 && !r.stages.count(prep::Stage::Recompile));  // built by this one: kept
+    const std::string now_rev = first_line(again_dir / "rev.txt");
+    for (const char* abi : {NX_GAME_ABI, "7f5dbf0339d8"}) {  // of this runtime, and ACNHRecomp 0.11.0's
+        write_text(again_dir / "rev.txt", "4\n");
+        write_text(again_dir / "abi.txt", std::string(abi) + "\n");
+        CHECK(!gl::library_current(s(again), target, kId303));
+        r = run_prep(own);  // the synthetic main is no program: recompiling it is tried, and fails
+        CHECK(r.stages.count(prep::Stage::Recompile) && !r.stages.count(prep::Stage::Compile));
+        CHECK(r.last.rc == 1 && r.last.error.find("recompile: ") != std::string::npos);
+        CHECK(fs::is_regular_file(again_dir / t->lib_name));
+    }
+    write_text(again_dir / "rev.txt", now_rev + "\n");
+    write_text(again_dir / "abi.txt", std::string(NX_GAME_ABI) + "\n");
+    CHECK(gl::library_current(s(again), target, kId303));
+    fs::remove_all(again);
     return 0;
 }
 
@@ -670,7 +826,7 @@ int main(int argc, char** argv) {
     } else if (mode == "zig" && argc == 8) {
         const fs::path work = argv[3];
         std::error_code ec;
-        for (const fs::path d : {fs::path("in"), fs::path("out_zig"), kAccents}) fs::remove_all(work / d, ec);
+        for (const fs::path d : {fs::path("in"), fs::path("out_zig"), fs::path("out_v2"), kAccents}) fs::remove_all(work / d, ec);
         fs::create_directories(work);
         rc = zig(argv[2], fs::absolute(work), fs::absolute(argv[4]), fs::absolute(argv[5]), argv[6], argv[7]);
     } else {

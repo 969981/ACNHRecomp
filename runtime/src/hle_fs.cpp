@@ -22,9 +22,12 @@
 #include <unistd.h>
 #endif
 
+#include <nx/guest.h>
 #include <nx/runtime.h>
 
+#include "nookkit.h"
 #include "platform.h"
+#include "types/fs.h"
 #include "users.h"
 
 namespace fs = std::filesystem;
@@ -205,7 +208,7 @@ const std::vector<fs::path>& mod_roots() {
                 v.push_back(root);
                 log("fs: mod %s layered over the RomFS", name.c_str());
             } else {
-                log("fs: mod %s not installed (%s missing)", name.c_str(), root.string().c_str());
+                log("fs: mod %s not installed (%s missing)", name.c_str(), utf8(root).c_str());
             }
         }
         return v;
@@ -268,7 +271,7 @@ const Pak* in_pak(const fs::path& p, std::string& rel) {
 void mount(const std::string& name, const fs::path& p) {
     fs::create_directories(p);
     g_mounts[name] = p;
-    log("fs: mounted %s: -> %s", name.c_str(), p.string().c_str());
+    log("fs: mounted %s: -> %s", name.c_str(), utf8(p).c_str());
 }
 
 // ---- mounts ---------------------------------------------------------------------------------------------------
@@ -279,14 +282,17 @@ void QueryMountRomCacheSize(CPU& c) {
 }
 
 void MountRom(CPU& c) {
-    std::lock_guard lk(g_fs);
-    mount(cstr(c.x[0]), romfs_root());
+    {
+        std::lock_guard lk(g_fs);
+        mount(cstr(c.x[0]), romfs_root());
+    }
+    nookkit_install();  // adds virtual files: outside g_fs
     c.x[0] = kOk;
 }
 
 // The save folder of the account::Uid at a guest address: user/save for the first user, user/save_<uid> for the others.
 fs::path save_dir_of(uint64_t uid_addr) {
-    uint64_t lo = ld<uint64_t>(uid_addr), hi = ld<uint64_t>(uid_addr + 8);
+    auto [lo, hi] = *as<Uid>(uid_addr);
     user_opened(lo, hi);
     return data_root() / "user" / user_save_dir(lo, hi);
 }
@@ -295,7 +301,7 @@ void EnsureSaveData(CPU& c) {
     std::error_code ec;
     fs::path p = save_dir_of(c.x[0]);
     fs::create_directories(p, ec);
-    log("fs: EnsureSaveData -> %s", p.string().c_str());
+    log("fs: EnsureSaveData -> %s", utf8(p).c_str());
     c.x[0] = kOk;
 }
 
@@ -320,7 +326,7 @@ void Commit(CPU& c) {  // (const char* mount[, const CommitOption&])
 
 void CommitMultiple(CPU& c) {  // (const char* const* mounts, int count)
     std::string names;
-    for (int k = 0; k < int(c.x[1]) && k < 8; k++) names += (k ? ", " : "") + cstr(ld<uint64_t>(c.x[0] + 8ull * k));
+    for (int k = 0; k < int(c.x[1]) && k < 8; k++) names += (k ? ", " : "") + cstr(as<uint64_t>(c.x[0])[k]);
     log("fs: save: Commit(%s)", names.c_str());
     c.x[0] = kOk;
 }
@@ -493,8 +499,8 @@ void note_lost_file(const fs::path& p) {  // with g_fs held
     static std::set<std::string> told;
     if (!std::binary_search(files.begin(), files.end(), std::hash<std::string>{}(rel)) || !told.insert(rel).second) return;
     log("fs: %s was written when the game was prepared but is no longer in the game folder (an antivirus or an "
-        "unfinished copy may have removed it): prepare the game folder again in the ACNHRecomp launcher from the same "
-        "extracted files (a RomFS prepared in place: extract it again), what is right is kept", rel.c_str());
+        "unfinished copy may have removed it): prepare the game folder again in the Project Dodo launcher from the "
+        "same extracted files (a RomFS prepared in place: extract it again), what is right is kept", rel.c_str());
 }
 
 void OpenFile(CPU& c) {  // (FileHandle* out, path, int mode: 1 read, 2 write, 4 append)
@@ -718,11 +724,11 @@ void ReadDirectory(CPU& c) {  // (s64* out_count, DirectoryEntry* entries, Direc
     int64_t n = 0, max = int64_t(c.x[3]);
     for (; n < max && d.pos < d.entries.size(); n++, d.pos++) {
         const auto& e = d.entries[d.pos];
-        uint64_t out = c.x[1] + uint64_t(n) * 0x310;
-        std::memset(reinterpret_cast<void*>(out), 0, 0x310);
-        std::memcpy(reinterpret_cast<void*>(out), e.name.c_str(), std::min<size_t>(e.name.size(), 0x300));
-        st<int8_t>(out + 0x304, e.dir ? 0 : 1);
-        st<int64_t>(out + 0x308, e.size);
+        DirectoryEntry& out = as<DirectoryEntry>(c.x[1])[n];
+        std::memset(&out, 0, sizeof out);
+        std::memcpy(out.name, e.name.c_str(), std::min<size_t>(e.name.size(), 0x300));
+        out.type = e.dir ? 0 : 1;
+        out.size = e.size;
     }
     st<int64_t>(c.x[0], n);
     c.x[0] = kOk;
@@ -789,7 +795,7 @@ void CountAddOnContent(CPU& c) {  // int ()
 void ListAddOnContent(CPU& c) {  // int (int* out, int offset, int count)
     auto v = aoc_indexes();
     int off = int(c.x[1]), n = int(c.x[2]), k = 0;
-    for (int i = std::max(off, 0); i < int(v.size()) && k < n; i++, k++) st<int32_t>(c.x[0] + 4 * k, v[i]);
+    for (int i = std::max(off, 0); i < int(v.size()) && k < n; i++, k++) as<int32_t>(c.x[0])[k] = v[i];
     c.x[0] = uint64_t(k);
 }
 
@@ -808,7 +814,7 @@ void MountAddOnContent(CPU& c) {  // Result (const char* name, int index, void* 
         return;
     }
     g_mounts[cstr(c.x[0])] = p;
-    log("fs: mounted %s: -> %s (add-on %d)", cstr(c.x[0]).c_str(), p.string().c_str(), int(c.x[1]));
+    log("fs: mounted %s: -> %s (add-on %d)", cstr(c.x[0]).c_str(), utf8(p).c_str(), int(c.x[1]));
     c.x[0] = kOk;
 }
 
@@ -940,10 +946,33 @@ void add_virtual_file(const std::string& path, std::string data) {
     g_virtual[virtual_key(fs::u8path(path))] = std::move(data);
 }
 
+std::vector<std::string> romfs_mod_roots() {
+    std::vector<std::string> v;
+    for (const fs::path& root : mod_roots()) v.push_back(utf8(root));
+    return v;
+}
+
+// As the game would read it without virtual files: from an enabled mod when one has it, else the RomFS (loose or
+// romfs.pak). Described here rather than in nx/runtime.h, whose text is part of NX_GAME_ABI.
 std::string read_game_file(const std::string& relative_to_romfs) {
-    FILE* f = plat::fopen_utf8(utf8(romfs_root() / fs::u8path(relative_to_romfs)), "rb");
-    if (!f) return {};
     std::string s;
+    fs::path p = romfs_root() / fs::u8path(relative_to_romfs);
+    std::error_code ec;
+    for (const fs::path& root : mod_roots())  // LayeredFS, as resolve()
+        if (fs::is_regular_file(root / fs::u8path(relative_to_romfs), ec)) {
+            p = root / fs::u8path(relative_to_romfs);
+            break;
+        }
+    std::string rel;
+    if (const Pak* k = in_pak(p, rel)) {
+        auto it = k->files.find(rel);
+        if (it == k->files.end()) return {};
+        s.resize(size_t(it->second.second));
+        s.resize(size_t(plat::read_at(k->f, it->second.first, s.data(), s.size())));
+        return s;
+    }
+    FILE* f = plat::fopen_utf8(utf8(p), "rb");
+    if (!f) return {};
     char buf[65536];
     size_t n;
     while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) s.append(buf, n);

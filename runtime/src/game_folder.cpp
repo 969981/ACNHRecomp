@@ -6,6 +6,7 @@
 #if defined(NX_GAME_DYNAMIC) && !defined(__ANDROID__)
 
 #include <cstring>
+#include <filesystem>
 #include <string>
 
 #include <SDL3/SDL.h>
@@ -13,6 +14,8 @@
 #include <nx/game.h>
 #include <nx/runtime.h>
 
+#include "brand.h"
+#include "library_level.h"
 #include "platform.h"
 
 #ifdef _WIN32
@@ -59,6 +62,16 @@ std::string library_path(const std::string& folder) {
 
 std::string load_game(const std::string& folder) {
     std::string lib = library_path(folder);
+    // x86-64: the level the library was built at (library_level.h), checked before it is loaded: one built for a newer
+    // CPU than this (a folder prepared on another computer) would stop at its first such instruction
+    const std::filesystem::path path(reinterpret_cast<const char8_t*>(lib.c_str()));
+    std::error_code ec;
+    if (const int host = nx::x86::host(); host != nx::x86::kNotX86 && std::filesystem::exists(path, ec)) {
+        const int level = nx::x86::library_level(path.parent_path());
+        if (level > host)
+            return std::string("cpu: the library is built for ") + nx::x86::name(level) + ", this processor lacks " +
+                   (nx::x86::missing(level) ? nx::x86::missing(level) : nx::x86::name(level));
+    }
 #ifdef _WIN32
     int n = MultiByteToWideChar(CP_UTF8, 0, lib.c_str(), -1, nullptr, 0);
     std::wstring w(size_t(n), L'\0');
@@ -75,7 +88,7 @@ std::string load_game(const std::string& folder) {
     auto abi = reinterpret_cast<const char* (*)()>(sym("nx_game_abi"));
     auto jmp = reinterpret_cast<LongJmpFn>(sym("nx_game_longjmp"));
     if (!abi || !jmp || !sym("nx_module_main") || !sym("nx_module_sdk")) return "not a game library: " + lib;
-    if (std::strcmp(abi(), NX_GAME_ABI) != 0) return "abi " + std::string(abi()) + " (this ACNHRecomp: " + NX_GAME_ABI + ")";
+    if (std::strcmp(abi(), NX_GAME_ABI) != 0) return "abi " + std::string(abi()) + " (this version's: " + NX_GAME_ABI + ")";
 #ifdef _WIN32
     // The runtime's calls, handed to the library (game_abi.cpp: a DLL cannot import them from the player by name)
     struct Api {
@@ -123,17 +136,22 @@ const nx::ModuleInfo* game_module(const char* name) {
 bool load_game_or_explain() {
     std::string why = load_game(data_root());
     if (why.empty()) return true;
-    // not a folder prepared for this ACNHRecomp: what to do (the launcher prepares it), and where to ask for help
+    // not a folder prepared for this version: what to do (the launcher prepares it), and where to ask for help
     std::string msg = why.rfind("abi", 0) == 0
-        ? "This game folder was prepared for another version of ACNHRecomp. Open the ACNHRecomp launcher and choose "
-          "Prepare again on its home page: the game's code is built again for this version, the rest is kept.\n\n" + why
-        : "This is not a game folder prepared for this computer. Open the ACNHRecomp launcher and prepare your game "
-          "there, from the ExeFS and RomFS you extracted from your own copy with your emulator (a folder prepared "
-          "before: Prepare again, with this computer ticked).\n\n" + why;
+        ? "This game folder was prepared for another version of " NX_PRODUCT_NAME ". Open the " NX_PRODUCT_NAME
+          " launcher and choose Prepare again on its home page: the game's code is built again for this version, the "
+          "rest is kept.\n\n" + why
+        : why.rfind("cpu", 0) == 0
+        ? "This game folder's code was built on a computer with a newer processor than this one. Open the "
+          NX_PRODUCT_NAME " launcher and choose Prepare again on its home page: the game's code is built again for "
+          "this computer, the rest is kept.\n\n" + why
+        : "This is not a game folder prepared for this computer. Open the " NX_PRODUCT_NAME " launcher and prepare "
+          "your game there, from the ExeFS and RomFS you extracted from your own copy with your emulator (a folder "
+          "prepared before: Prepare again, with this computer ticked).\n\n" + why;
     nx::log("platform: %s", why.c_str());
     const SDL_MessageBoxButtonData buttons[] = {{SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Discord"},
                                                 {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Close"}};
-    const SDL_MessageBoxData box = {SDL_MESSAGEBOX_ERROR, nullptr, nx::game::kInfo.title, msg.c_str(), 2, buttons, nullptr};
+    const SDL_MessageBoxData box = {SDL_MESSAGEBOX_ERROR, nullptr, NX_PRODUCT_NAME, msg.c_str(), 2, buttons, nullptr};
     int pressed = 0;
     if (SDL_ShowMessageBox(&box, &pressed) && pressed == 1) SDL_OpenURL("https://discord.gg/VJW9Dtdu7a");
     return false;

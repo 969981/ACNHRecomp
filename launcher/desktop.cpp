@@ -1,11 +1,14 @@
 // The launcher on this computer's desktop, and new releases (launcher.h, "desktop.cpp").
 //
 // add_to_desktop(): a shortcut to the launcher, with the app's icon, where a player starts programs:
-//  - Windows: ACNHRecomp.lnk on the desktop and in the Start menu (the icon is the executable's, assets/acnhrecomp.rc);
+//  - Windows: "Project Dodo.lnk" on the desktop and in the Start menu (the icon is the executable's,
+//    assets/acnhrecomp.rc), in place of the ACNHRecomp.lnk that 0.11.0 and before made;
 //  - macOS: ACNHRecomp.app copied into Applications (/Applications, else ~/Applications), freed of the download
-//    quarantine, and an alias of it on the desktop;
+//    quarantine, and an alias of it on the desktop ("Project Dodo"; the bundle keeps its file name, which
+//    installed copies and the release packages share; Info.plist names it Project Dodo);
 //  - Linux: io.github.acnhrecomp.desktop in the applications menu and on the desktop, its icon in the user's theme
 //    (acnhrecomp.png from the package). The game and the launcher take that app id, so Wayland finds the icon.
+// Only what the launcher made is replaced or removed (shortcut.h); anything else under its name stays.
 // Update check: GitHub's latest release of the project, asked once per start (launcher.update_check = 0: never),
 // through curl (Windows 10+, macOS, Linux) on a thread of its own.
 #include <SDL3/SDL.h>
@@ -39,8 +42,11 @@
 extern char** environ;
 #endif
 
+#include "brand.h"
 #include "launcher.h"
 #include "sha256.h"
+#include "shortcut.h"
+#include "update_url.h"
 
 namespace launcher {
 
@@ -98,6 +104,13 @@ int run(const std::vector<std::string>& argv) {
 
 bool run_ok(const std::vector<std::string>& argv) { return run(argv) == 0; }
 
+// curl, with https alone, for the address and for wherever it redirects to (-L). Both options are older than the curl
+// of any Windows 10 (7.55), and "=https" reaches it as it is: no shell is involved.
+bool curl_ok(std::vector<std::string> args) {
+    args.insert(args.begin(), {"curl", "-sSfL", "--proto", "=https", "--proto-redir", "=https"});
+    return run_ok(args);
+}
+
 std::string read_all(const fs::path& p) {
     std::string s;
 #if defined(_WIN32)
@@ -128,12 +141,31 @@ bool make_link(const fs::path& lnk, const fs::path& target) {
     link->SetPath(target.c_str());
     link->SetWorkingDirectory(target.parent_path().c_str());
     link->SetIconLocation(target.c_str(), 0);
-    link->SetDescription(L"ACNHRecomp");
+    link->SetDescription(L"" NX_PRODUCT_NAME);
     IPersistFile* file = nullptr;
     bool ok = SUCCEEDED(link->QueryInterface(IID_PPV_ARGS(&file))) && SUCCEEDED(file->Save(lnk.c_str(), TRUE));
     if (file) file->Release();
     link->Release();
     return ok;
+}
+
+// What a .lnk holds, as stored: its target is not looked for (it may have moved). An argument or description longer
+// than the buffer comes cut, which is_our_shortcut refuses all the same.
+ShortcutInfo read_link(const fs::path& lnk) {
+    ShortcutInfo info;
+    IShellLinkW* link = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&link)))) return info;
+    IPersistFile* file = nullptr;
+    if (SUCCEEDED(link->QueryInterface(IID_PPV_ARGS(&file))) && SUCCEEDED(file->Load(lnk.c_str(), STGM_READ))) {
+        wchar_t target[MAX_PATH * 4] = L"", args[INFOTIPSIZE] = L"", about[INFOTIPSIZE] = L"";
+        info.read = link->GetPath(target, int(std::size(target)), nullptr, SLGP_RAWPATH) == S_OK &&  // S_FALSE: none
+                    SUCCEEDED(link->GetArguments(args, int(std::size(args)))) &&
+                    SUCCEEDED(link->GetDescription(about, int(std::size(about))));
+        if (info.read) info.target = target, info.arguments = args, info.description = about;
+    }
+    if (file) file->Release();
+    link->Release();
+    return info;
 }
 #endif
 
@@ -158,16 +190,30 @@ fs::path desktop_dir() {
 
 DesktopResult add_to_desktop() {
     std::error_code ec;
+    DesktopResult result;
+    bool failed = false;
+    // One place's outcome: each is made, kept or failed on its own, and only all of them made is a success.
+    [[maybe_unused]] auto note = [&](Placed placed, const fs::path& shortcut) {
+        if (placed == Placed::Taken && result.kept.empty()) result.kept = s8(shortcut);
+        failed |= placed != Placed::Made;
+    };
     const fs::path dir = p8(own_dir());
 #if defined(_WIN32)
     wchar_t exe[MAX_PATH * 4];
     if (!GetModuleFileNameW(nullptr, exe, DWORD(std::size(exe)))) return {false, ""};
     const HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     const fs::path desktop = known_folder(FOLDERID_Desktop), programs = known_folder(FOLDERID_Programs);
-    bool ok = !desktop.empty() && make_link(desktop / L"ACNHRecomp.lnk", exe);
-    if (!programs.empty()) make_link(programs / L"ACNHRecomp.lnk", exe);
+    for (const fs::path& place : {desktop, programs}) {
+        if (place.empty()) continue;
+        const fs::path lnk = place / L"" NX_PRODUCT_NAME ".lnk";
+        note(place_shortcut(lnk, place / L"ACNHRecomp.lnk",
+                            [](const fs::path& p) { return is_our_shortcut(read_link(p)); },
+                            [&](const fs::path& p) { return make_link(p, exe) ? Placed::Made : Placed::Failed; }), lnk);
+    }
     if (SUCCEEDED(init)) CoUninitialize();
-    return {ok, s8(desktop)};
+    result.ok = !failed && !desktop.empty();
+    result.where = s8(desktop);
+    return result;
 #elif defined(__APPLE__)
     // dir is <bundle>/Contents/MacOS/: a release's ACNHRecomp.app.
     fs::path bundle = dir.parent_path().parent_path().parent_path();
@@ -181,12 +227,13 @@ DesktopResult add_to_desktop() {
         if (!run_ok({"/usr/bin/ditto", s8(bundle), s8(installed)})) return {false, ""};
     }
     run_ok({"/usr/bin/xattr", "-dr", "com.apple.quarantine", s8(installed)});
-    if (const char* h = std::getenv("HOME")) {
-        const fs::path alias = fs::path(h) / "Desktop" / "ACNHRecomp";
-        fs::remove(alias, ec);
-        fs::create_symlink(installed, alias, ec);
-    }
-    return {true, s8(installed)};
+    const char* h = std::getenv("HOME");
+    if (!h || !*h) return {false, ""};
+    const fs::path desktop = fs::path(h) / "Desktop";
+    note(place_alias(desktop, installed, h), desktop / NX_PRODUCT_NAME);
+    result.ok = !failed;
+    result.where = s8(installed);
+    return result;
 #else
     const fs::path launcher = dir / "ACNHRecomp Launcher", png = dir / "acnhrecomp.png";
     if (!fs::is_regular_file(launcher, ec)) return {false, ""};
@@ -194,25 +241,26 @@ DesktopResult add_to_desktop() {
     const fs::path icon_dir = share / "icons" / "hicolor" / "512x512" / "apps", apps = share / "applications";
     fs::create_directories(icon_dir, ec), fs::create_directories(apps, ec);
     if (fs::is_regular_file(png, ec)) fs::copy_file(png, icon_dir / "io.github.acnhrecomp.png", fs::copy_options::overwrite_existing, ec);
-    std::string entry = "[Desktop Entry]\nType=Application\nName=ACNHRecomp\nComment=Animal Crossing: New Horizons, recompiled\n"
-                        "Exec=\"" + s8(launcher) + "\"\nPath=" + s8(dir) + "\nIcon=io.github.acnhrecomp\nTerminal=false\n"
-                        "Categories=Game;\nStartupWMClass=io.github.acnhrecomp\n";
-    auto write = [&](const fs::path& p) {
-        FILE* f = std::fopen(p.c_str(), "wb");
-        if (!f) return false;
-        bool ok = std::fwrite(entry.data(), 1, entry.size(), f) == entry.size();
-        ok = std::fclose(f) == 0 && ok;
-        chmod(p.c_str(), 0755);
-        return ok;
+    const std::string entry = desktop_entry(NX_PRODUCT_NAME, s8(dir / ""));
+    auto ours = [](const fs::path& p) {  // a file, not a symlink (which would be written through)
+        std::error_code e;
+        return fs::symlink_status(p, e).type() == fs::file_type::regular && is_our_desktop_entry(read_all(p));
     };
-    bool ok = write(apps / "io.github.acnhrecomp.desktop");
+    auto write = [&](const fs::path& p) { return publish_file(p, entry, ours); };
+    const fs::path app = apps / "io.github.acnhrecomp.desktop";
+    note(place_shortcut(app, {}, ours, write), app);
     const fs::path desktop = desktop_dir();
     if (fs::is_directory(desktop, ec)) {
         const fs::path d = desktop / "io.github.acnhrecomp.desktop";
-        if (write(d)) run_ok({"gio", "set", s8(d), "metadata::trusted", "true"});  // GNOME: launchable, not text
+        const Placed placed = place_shortcut(d, {}, ours, write);
+        note(placed, d);
+        if (placed == Placed::Made)
+            run_ok({"gio", "set", s8(d), "metadata::trusted", "true"});  // GNOME: launchable, not text
     }
     run_ok({"update-desktop-database", s8(apps)});
-    return {ok, s8(apps)};
+    result.ok = !failed;
+    result.where = s8(apps);
+    return result;
 #endif
 }
 
@@ -283,7 +331,7 @@ void update_check_start() {
         const fs::path dir = make_work_dir();  // its own folder: the answer decides which file the update downloads
         const fs::path out = dir / "latest-release.json";
         std::string json;
-        if (!dir.empty() && run_ok({"curl", "-sSfL", "--connect-timeout", "10", "--max-time", "20", "-H",
+        if (!dir.empty() && curl_ok({"--connect-timeout", "10", "--max-time", "20", "-H",
                     "Accept: application/vnd.github+json", "-A", "ACNHRecomp-launcher", "-o", s8(out),
                     "https://api.github.com/repos/Nycolazs/ACNHRecomp/releases/latest"}))
             json = read_all(out);
@@ -297,15 +345,12 @@ void update_check_start() {
         g_update.done = true;
         g_update.available = newer;
         g_update.version = tag;
-        g_update.url = url.rfind("https://github.com/Nycolazs/ACNHRecomp/", 0) == 0
-                           ? url : "https://github.com/Nycolazs/ACNHRecomp/releases/latest";
+        g_update.url = is_project_url(url) ? url : "https://github.com/Nycolazs/ACNHRecomp/releases/latest";
         // The package for this computer, with GitHub's digest of it ("sha256:<hex>"): without both, no update in place.
         const size_t at = newer ? json.find("\"" + package_name(tag) + "\"") : std::string::npos;
         const std::string asset = json_string_after(json, at, "browser_download_url");
         const std::string digest = json_string_after(json, at, "digest");
-        if (asset.rfind("https://github.com/Nycolazs/ACNHRecomp/releases/download/", 0) == 0 &&
-            asset.find("..") == std::string::npos && asset.find('%') == std::string::npos &&
-            digest.rfind("sha256:", 0) == 0 && digest.size() == 7 + 64) {
+        if (is_project_url(asset, "releases/download/") && digest.rfind("sha256:", 0) == 0 && digest.size() == 7 + 64) {
             g_update.asset_url = asset;
             g_update.asset_sha256 = digest.substr(7);
         }
@@ -434,7 +479,7 @@ void install(UpdateInfo u) {
     fs::create_directory(unpacked, ec);
     g_relaunch = own_exe();
     install_stage(UpdateStage::Downloading);
-    if (!run_ok({"curl", "-sSfL", "--connect-timeout", "15", "--speed-limit", "1024", "--speed-time", "60", "-A",
+    if (!curl_ok({"--connect-timeout", "15", "--speed-limit", "1024", "--speed-time", "60", "-A",
                  "ACNHRecomp-launcher", "-o", s8(pkg), u.asset_url}))
         return fail("download");
     install_stage(UpdateStage::Checking);

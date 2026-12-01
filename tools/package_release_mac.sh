@@ -34,7 +34,8 @@ echo "== launcher and player"
 cmake --build "$BUILD" --target acnhrecomp_launcher acnh acnh_prepare
 
 R=$OUT/ACNHRecomp
-# ACNHRecomp.app: the launcher is the app (its icon, Applications, the Dock); the player, acnh_prepare, the libraries
+# ACNHRecomp.app (named Project Dodo in Info.plist; the file name stays, so a copy installed in Applications is
+# replaced, not doubled): the launcher is the app (its icon, Applications, the Dock); the player, acnh_prepare, the libraries
 # and MoltenVK go beside it in Contents/MacOS, where the launcher (files.cpp own_dir) and the player
 # (platform_mac.cpp) look; MoltenVK's ICD file and the preparation's tools (zig's lib folder is thousands of headers
 # and sources, no code to sign one by one) in Contents/Resources (code only in MacOS, for the bundle's signature).
@@ -50,8 +51,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key><string>ACNHRecomp</string>
-    <key>CFBundleDisplayName</key><string>ACNHRecomp</string>
+    <key>CFBundleName</key><string>Project Dodo</string>
+    <key>CFBundleDisplayName</key><string>Project Dodo</string>
     <key>CFBundleIdentifier</key><string>io.github.acnhrecomp</string>
     <key>CFBundleExecutable</key><string>ACNHRecomp Launcher</string>
     <key>CFBundleIconFile</key><string>acnhrecomp</string>
@@ -67,12 +68,23 @@ PLIST
 
 # Each Homebrew library the two executables (and those libraries) link, copied beside them and named through
 # @executable_path; then the Vulkan loader and MoltenVK, which are loaded at run time (platform_mac.cpp).
+notice() {  # <library>: the licence files of the Homebrew keg it is in (<...>/Cellar/<name>/<version>)
+    local real rest name keg
+    real=$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1")
+    case $real in */Cellar/*/*/*) ;; *) tools/copy_notice.sh "$R" "$(basename "$1" .dylib)" optional; return ;; esac
+    rest=${real#*/Cellar/}
+    name=${rest%%/*}
+    rest=${rest#*/}
+    keg=${real%%/Cellar/*}/Cellar/$name/${rest%%/*}
+    tools/copy_notice.sh "$R" "$name" optional "$keg"/LICEN[CS]E* "$keg"/COPYING* "$keg"/COPYRIGHT*
+}
 bundle() {  # <binary>: its Homebrew dependencies, recursively
     local dep base
     for dep in $(otool -L "$1" | awk 'NR > 1 {print $1}' | grep -E "^($BREW|/opt/homebrew|/usr/local)/"); do
         base=$(basename "$dep")
         if [ ! -f "$M/$base" ]; then
             cp -L "$dep" "$M/$base"
+            notice "$dep"
             chmod u+w "$M/$base"
             install_name_tool -id "@executable_path/$base" "$M/$base"
             bundle "$M/$base"
@@ -82,6 +94,8 @@ bundle() {  # <binary>: its Homebrew dependencies, recursively
 }
 cp -L "$BREW/opt/vulkan-loader/lib/libvulkan.1.dylib" "$M/libvulkan.1.dylib"
 cp -L "$BREW/opt/molten-vk/lib/libMoltenVK.dylib" "$M/libMoltenVK.dylib"
+notice "$BREW/opt/vulkan-loader/lib/libvulkan.1.dylib"
+notice "$BREW/opt/molten-vk/lib/libMoltenVK.dylib"
 chmod u+w "$M"/*.dylib
 install_name_tool -id "@executable_path/libvulkan.1.dylib" "$M/libvulkan.1.dylib"
 install_name_tool -id "@executable_path/libMoltenVK.dylib" "$M/libMoltenVK.dylib"
@@ -116,6 +130,8 @@ python3 tools/build_shader_tool.py osx-arm64 "$TOOLS/shaders"
 for f in "$M"/*.dylib "$M/acnh" "$M/acnh_prepare" "$TOOLS/zig/zig" "$TOOLS/shaders/spirv_harness"; do
     codesign --force -s - "$f" 2>/dev/null
 done
+# Signing changed zig's size: sizes.txt, which the preparation checks, is written again ("zig changed": damaged).
+python3 tools/fetch_zig.py --sizes "$TOOLS/zig"
 codesign --force -s - "$APP"  # the bundle last: its seal covers the files above
 if otool -L "$M/acnh" "$M/ACNHRecomp Launcher" "$M/acnh_prepare" "$M"/*.dylib | grep -E "$BREW|/opt/homebrew|/usr/local"; then
   echo "a library still points at Homebrew"; exit 1

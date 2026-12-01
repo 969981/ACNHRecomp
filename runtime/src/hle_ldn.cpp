@@ -6,6 +6,7 @@
 // online.enabled or NX_LDN=1: local play between computers (docs/LOCAL_PLAY.md): the API answers as a console with
 // wireless on, its network is ldn_mitm's over the local network (ldn_link.cpp), and every call is logged with what the game passed
 // (configurations as hex).
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -15,10 +16,12 @@
 #include <mutex>
 #include <string>
 
+#include <nx/guest.h>
 #include <nx/runtime.h>
 
 #include "platform.h"
 #include "config.h"
+#include "hle_hostnet.h"
 #include "hle_ldn.h"
 #include "kernel.h"
 #include "nextendo.h"
@@ -56,24 +59,42 @@ std::shared_ptr<EventState> g_state_event;  // AttachStateChangeEvent's: signale
 uint8_t g_advertise[0x180] = {};
 uint64_t g_advertise_size = 0;
 
-// NetworkInfo (0x480): IntentId, then the common part, the LDN part with the nodes and the advertise data.
-constexpr size_t kInfoSize = 0x480;
-enum { kNiSessionId = 0x10, kNiBssid = 0x20, kNiSsid = 0x26, kNiChannel = 0x48, kNiLinkLevel = 0x4A, kNiNetworkType = 0x4B,
-       kNiSecParam = 0x50, kNiSecMode = 0x60, kNiAcceptPolicy = 0x62, kNiNodeMax = 0x66, kNiNodeCount = 0x67,
-       kNiNodes = 0x68, kNiAdvSize = 0x26A, kNiAdv = 0x26C, kNiAuthId = 0x478 };
-enum { kNodeIp = 0, kNodeMac = 4, kNodeId = 0xA, kNodeConnected = 0xB, kNodeName = 0xC, kNodeVersion = 0x2E };
-uint8_t g_info[kInfoSize] = {};
+ldn::NetworkInfo g_info{};
 uint8_t g_mac[6] = {};
 uint8_t g_accept_policy = 0;
 std::atomic<uint32_t> g_own_ip{0};  // this computer's address on the local network while in a network
+// What GetIpv4Address and MakeBroadcastAddress told the game in this network (g_lock): a host's address can change when
+// the first station joins over a virtual LAN (ldn_link_add_node), after the game made its broadcast address from the
+// first one, and a datagram to that one must still reach the nodes.
+uint32_t g_given_ip[4] = {}, g_given_bcast[8] = {}, g_logged_ip = 0, g_logged_mask = 0;
+
+void remember(uint32_t* list, int n, uint32_t v) {
+    for (int i = 0; i < n; i++) {
+        if (list[i] == v) return;
+        if (!list[i]) return void(list[i] = v);
+    }
+    list[n - 1] = v;
+}
+
+void forget_given() {
+    std::memset(g_given_ip, 0, sizeof g_given_ip);
+    std::memset(g_given_bcast, 0, sizeof g_given_bcast);
+    g_logged_ip = g_logged_mask = 0;
+}
+
+// The mask for this computer's address, covering every node's (g_lock held).
+uint32_t mask_locked() {
+    uint32_t ips[ldn::kNodeCountMax];
+    int n = 0;
+    for (const ldn::NodeInfo& node : g_info.ldn.nodes)
+        if (node.is_connected && node.ipv4_address) ips[n++] = node.ipv4_address;
+    return ldn_mask_for(g_own_ip, ips, n);
+}
 
 void random_bytes(uint8_t* p, size_t n) {
     static std::mt19937_64 gen{std::random_device{}()};
     for (size_t i = 0; i < n; i++) p[i] = uint8_t(gen());
 }
-
-void put16(uint8_t* p, uint16_t v) { std::memcpy(p, &v, 2); }
-void put32(uint8_t* p, uint32_t v) { std::memcpy(p, &v, 4); }
 
 void ensure_mac() {
     if (g_mac[0] || g_mac[1]) return;
@@ -84,46 +105,50 @@ void ensure_mac() {
 uint32_t g_disconnect_reason = 0;  // nn::ldn::DisconnectReason: 6 = signal lost
 
 // The network this console hosts, from what CreateNetwork was given. sec_param: CreateNetworkPrivate's.
-void make_network(const uint8_t* cfg, const uint8_t* sec, const uint8_t* sec_param, const uint8_t* user) {
+// host_ip: link_host_address(), worked out before g_lock (online.join's names resolved there could wait on DNS)
+void make_network(const ldn::NetworkConfig& cfg, const ldn::SecurityConfig& sec, const ldn::SecurityParameter* param,
+                  const ldn::UserConfig& user, uint32_t host_ip) {
     ensure_mac();
-    std::memset(g_info, 0, kInfoSize);
-    std::memcpy(g_info, cfg, 0x10);  // IntentId
-    if (sec_param) {
-        std::memcpy(g_info + kNiSecParam, sec_param, 0x10);
-        std::memcpy(g_info + kNiSessionId, sec_param + 0x10, 0x10);
+    g_info = {};
+    g_info.network_id.intent_id = cfg.intent_id;
+    if (param) {
+        std::memcpy(g_info.ldn.security_parameter, param->data, sizeof param->data);
+        std::memcpy(g_info.network_id.session_id, param->session_id, sizeof param->session_id);
     } else {
-        random_bytes(g_info + kNiSecParam, 0x10);
-        random_bytes(g_info + kNiSessionId, 0x10);
+        random_bytes(g_info.ldn.security_parameter, sizeof g_info.ldn.security_parameter);
+        random_bytes(g_info.network_id.session_id, sizeof g_info.network_id.session_id);
     }
-    std::memcpy(g_info + kNiBssid, g_mac, 6);
+
+    ldn::CommonNetworkInfo& common = g_info.common;
+    std::memcpy(common.bssid, g_mac, 6);
     uint8_t r[8];
     random_bytes(r, 8);
     char ssid[33];
     std::snprintf(ssid, sizeof ssid, "ACNHRecomp%02x%02x%02x%02x", r[0], r[1], r[2], r[3]);
-    g_info[kNiSsid] = uint8_t(std::strlen(ssid));
-    std::memcpy(g_info + kNiSsid + 1, ssid, std::strlen(ssid));
-    uint16_t channel;
-    std::memcpy(&channel, cfg + 0x10, 2);
-    put16(g_info + kNiChannel, channel ? channel : 6);
-    g_info[kNiLinkLevel] = 3;
-    g_info[kNiNetworkType] = 2;  // ldn
-    std::memcpy(g_info + kNiSecMode, sec, 2);
-    g_info[kNiAcceptPolicy] = g_accept_policy;
-    const uint8_t max = cfg[0x12];
-    g_info[kNiNodeMax] = max >= 1 && max <= 8 ? max : 8;
-    g_info[kNiNodeCount] = 1;
-    const uint32_t ip = local_address();
+    common.ssid.length = uint8_t(std::strlen(ssid));
+    std::memcpy(common.ssid.name, ssid, std::strlen(ssid));
+    common.channel = cfg.channel ? cfg.channel : 6;
+    common.link_level = 3;
+    common.network_type = 2;  // ldn
+
+    ldn::LdnNetworkInfo& net = g_info.ldn;
+    net.security_mode = sec.security_mode;
+    net.station_accept_policy = g_accept_policy;
+    net.node_count_max = cfg.node_count_max >= 1 && cfg.node_count_max <= 8 ? cfg.node_count_max : 8;
+    net.node_count = 1;
+    const uint32_t ip = host_ip;
     g_own_ip = ip;
-    uint8_t* node = g_info + kNiNodes;
-    put32(node + kNodeIp, ip);
-    std::memcpy(node + kNodeMac, g_mac, 6);
-    node[kNodeId] = 0;
-    node[kNodeConnected] = 1;
-    std::memcpy(node + kNodeName, user, 0x20);
-    std::memcpy(node + kNodeVersion, cfg + 0x14, 2);
-    put16(g_info + kNiAdvSize, uint16_t(g_advertise_size));
-    std::memcpy(g_info + kNiAdv, g_advertise, size_t(g_advertise_size));
-    std::memcpy(g_info + kNiAuthId, r, 8);
+    forget_given();
+    ldn::NodeInfo& node = net.nodes[0];
+    node.ipv4_address = ip;
+    std::memcpy(node.mac_address, g_mac, 6);
+    node.node_id = 0;
+    node.is_connected = 1;
+    std::memcpy(node.user_name, user.user_name, 0x20);
+    node.local_communication_version = cfg.local_communication_version;
+    net.advertise_data_size = uint16_t(g_advertise_size);
+    std::memcpy(net.advertise_data, g_advertise, size_t(g_advertise_size));
+    std::memcpy(&net.authentication_id, r, 8);
 }
 
 std::string hex(const void* p, size_t n) {
@@ -164,6 +189,7 @@ void Initialize(CPU& c) {
         return void(c.x[0] = kLdnDeviceDisabled);
     }
     g_session = true;
+    hostnet_release_kept();  // after it, and with no lock held
 #if defined(__ANDROID__)
     plat::wifi_multicast(true);  // the searches are broadcasts, which a phone's Wi-Fi drops without the lock
 #endif
@@ -177,6 +203,7 @@ void Finalize(CPU& c) {
     if (enabled()) {  // whatever the setting says by now: the link and the port end with the session
         link_stop();
         vsock_reset();
+        hostnet_local_play_ended();  // before g_session is false: the game shows the session's error after this
     }
 #if defined(__ANDROID__)
     plat::wifi_multicast(false);
@@ -249,13 +276,14 @@ void CloseStation(CPU& c) {
 
 // CreateNetwork(const NetworkConfig&, const SecurityConfig&, const UserConfig&)
 void CreateNetwork(CPU& c) {
+    const uint32_t host_ip = link_host_address();
     std::lock_guard lk(g_lock);
-    log("ldn: CreateNetwork network config %s", hex(reinterpret_cast<void*>(c.x[0]), 0x20).c_str());
-    log("ldn:   security config %s", hex(reinterpret_cast<void*>(c.x[1]), 0x44).c_str());
-    log("ldn:   user config %s", hex(reinterpret_cast<void*>(c.x[2]), 0x30).c_str());
+    log("ldn: CreateNetwork network config %s", hex(as<void>(c.x[0]), sizeof(ldn::NetworkConfig)).c_str());
+    log("ldn:   security config %s", hex(as<void>(c.x[1]), sizeof(ldn::SecurityConfig)).c_str());
+    log("ldn:   user config %s", hex(as<void>(c.x[2]), sizeof(ldn::UserConfig)).c_str());
     if (g_state != AccessPoint) return void(c.x[0] = kLdnInvalidState);
-    make_network(reinterpret_cast<const uint8_t*>(c.x[0]), reinterpret_cast<const uint8_t*>(c.x[1]), nullptr,
-                 reinterpret_cast<const uint8_t*>(c.x[2]));
+    make_network(*as<ldn::NetworkConfig>(c.x[0]), *as<ldn::SecurityConfig>(c.x[1]), nullptr,
+                 *as<ldn::UserConfig>(c.x[2]), host_ip);
     link_host_start();
     set_state(AccessPointCreated);
     c.x[0] = kOk;
@@ -263,11 +291,13 @@ void CreateNetwork(CPU& c) {
 
 // CreateNetworkPrivate(network, security, SecurityParameter, user, int count, const AddressEntry*)
 void CreateNetworkPrivate(CPU& c) {
+    const uint32_t host_ip = link_host_address();
     std::lock_guard lk(g_lock);
-    log("ldn: CreateNetworkPrivate network %s count %d", hex(reinterpret_cast<void*>(c.x[0]), 0x20).c_str(), int(c.x[4]));
+    log("ldn: CreateNetworkPrivate network %s count %d", hex(as<void>(c.x[0]), sizeof(ldn::NetworkConfig)).c_str(),
+        int(c.x[4]));
     if (g_state != AccessPoint) return void(c.x[0] = kLdnInvalidState);
-    make_network(reinterpret_cast<const uint8_t*>(c.x[0]), reinterpret_cast<const uint8_t*>(c.x[1]),
-                 reinterpret_cast<const uint8_t*>(c.x[2]), reinterpret_cast<const uint8_t*>(c.x[3]));
+    make_network(*as<ldn::NetworkConfig>(c.x[0]), *as<ldn::SecurityConfig>(c.x[1]), as<ldn::SecurityParameter>(c.x[2]),
+                 *as<ldn::UserConfig>(c.x[3]), host_ip);
     link_host_start();
     set_state(AccessPointCreated);
     c.x[0] = kOk;
@@ -287,14 +317,14 @@ void SetAdvertiseData(CPU& c) {
     std::lock_guard lk(g_lock);
     const uint64_t n = c.x[1];
     log("ldn: SetAdvertiseData %llu bytes: %s", (unsigned long long)n,
-        hex(reinterpret_cast<void*>(c.x[0]), size_t(std::min<uint64_t>(n, 0x180))).c_str());
+        hex(reinterpret_cast<void*>(c.x[0]), size_t(std::min<uint64_t>(n, sizeof g_advertise))).c_str());
     if (n > sizeof g_advertise) return void(c.x[0] = kLdnInvalidState);
     if (n && c.x[0]) std::memcpy(g_advertise, reinterpret_cast<void*>(c.x[0]), n);
     g_advertise_size = n;
     if (g_state == AccessPointCreated) {
-        put16(g_info + kNiAdvSize, uint16_t(n));
-        std::memset(g_info + kNiAdv, 0, sizeof g_advertise);
-        std::memcpy(g_info + kNiAdv, g_advertise, size_t(n));
+        g_info.ldn.advertise_data_size = uint16_t(n);
+        std::memset(g_info.ldn.advertise_data, 0, sizeof g_info.ldn.advertise_data);
+        std::memcpy(g_info.ldn.advertise_data, g_advertise, size_t(n));
     }
     c.x[0] = kOk;
 }
@@ -303,7 +333,7 @@ void SetStationAcceptPolicy(CPU& c) {
     log("ldn: SetStationAcceptPolicy(%u)", uint32_t(c.x[0]));
     std::lock_guard lk(g_lock);
     g_accept_policy = uint8_t(c.x[0]);
-    g_info[kNiAcceptPolicy] = g_accept_policy;
+    g_info.ldn.station_accept_policy = g_accept_policy;
     c.x[0] = kOk;
 }
 
@@ -311,8 +341,7 @@ void SetStationAcceptPolicy(CPU& c) {
 void Scan(CPU& c) {
     log("ldn: %s(out %#llx, count %#llx, max %d, filter %s, channel %d)", hle_current_name(), (unsigned long long)c.x[0],
         (unsigned long long)c.x[1], int(c.x[2]), hex(reinterpret_cast<void*>(c.x[3]), 0x60).c_str(), int(c.x[4]));
-    const int found = c.x[0] && c.x[3] ? link_scan(reinterpret_cast<uint8_t*>(c.x[0]), int(c.x[2]),
-                                                   reinterpret_cast<const uint8_t*>(c.x[3]))
+    const int found = c.x[0] && c.x[3] ? link_scan(as<ldn::NetworkInfo>(c.x[0]), int(c.x[2]), as<const uint8_t>(c.x[3]))
                                        : 0;
     if (found) log("ldn: Scan found %d", found);
     if (c.x[1]) *reinterpret_cast<int32_t*>(c.x[1]) = found;
@@ -326,23 +355,26 @@ void Connect(CPU& c) {
     std::lock_guard lk(g_lock);
     if (g_state != Station) return void(c.x[0] = kLdnInvalidState);
     ensure_mac();
-    const auto* net = reinterpret_cast<const uint8_t*>(c.x[0]);
-    const auto* user = reinterpret_cast<const uint8_t*>(c.x[2]);
-    const uint16_t version = uint16_t(c.x[3]);
-    uint8_t me[0x40] = {}, info[kInfoSize];  // this node as ldn_mitm sends it; link_join fills in the address
-    std::memcpy(me + kNodeMac, g_mac, 6);
-    me[kNodeConnected] = 1;
-    std::memcpy(me + kNodeName, user, 0x20);
-    std::memcpy(me + kNodeVersion, &version, 2);
-    const int node = link_join(net + kNiBssid, me, info);
+    const auto* net = as<ldn::NetworkInfo>(c.x[0]);
+    const auto* user = as<ldn::UserConfig>(c.x[2]);
+
+    // This node as ldn_mitm sends it; link_join fills in the address
+    ldn::NodeInfo me{};
+    std::memcpy(me.mac_address, g_mac, 6);
+    me.is_connected = 1;
+    std::memcpy(me.user_name, user->user_name, 0x20);
+    me.local_communication_version = uint16_t(c.x[3]);
+
+    ldn::NetworkInfo info;
+    const int node = link_join(net->common.bssid, &me, &info);
     if (node < 0) {
         log("ldn: could not join");
         return void(c.x[0] = kLdnInvalidState);
     }
-    std::memcpy(g_info, info, kInfoSize);
-    uint32_t ip;
-    std::memcpy(&ip, g_info + kNiNodes + size_t(node) * 0x40 + kNodeIp, 4);
+    g_info = info;
+    const uint32_t ip = g_info.ldn.nodes[node].ipv4_address;
     g_own_ip = ip;
+    forget_given();
     g_disconnect_reason = 0;
     log("ldn: joined as node %d, %#x", node, ip);
     set_state(StationConnected);
@@ -358,17 +390,12 @@ void Disconnect(CPU& c) {
     c.x[0] = kOk;
 }
 
-// GetNetworkInfo(NetworkInfo*): the network this console made or joined (0x480 bytes).
+// GetNetworkInfo(NetworkInfo*): the network this console made or joined.
 void GetNetworkInfo(CPU& c) {
     log("ldn: GetNetworkInfo(%#llx) in state %s", (unsigned long long)c.x[0], state_name(g_state));
     std::lock_guard lk(g_lock);
     const bool up = g_state == AccessPointCreated || g_state == StationConnected;
-    if (c.x[0]) {
-        if (up)
-            std::memcpy(reinterpret_cast<void*>(c.x[0]), g_info, kInfoSize);
-        else
-            std::memset(reinterpret_cast<void*>(c.x[0]), 0, kInfoSize);
-    }
+    if (c.x[0]) *as<ldn::NetworkInfo>(c.x[0]) = up ? g_info : ldn::NetworkInfo{};
     c.x[0] = up ? kOk : kLdnInvalidState;
 }
 
@@ -377,13 +404,13 @@ void GetNetworkConfig(CPU& c) {
     std::lock_guard lk(g_lock);
     const bool up = g_state == AccessPointCreated || g_state == StationConnected;
     if (c.x[0]) {
-        auto* o = reinterpret_cast<uint8_t*>(c.x[0]);
-        std::memset(o, 0, 0x20);
+        auto* o = as<ldn::NetworkConfig>(c.x[0]);
+        *o = {};
         if (up) {
-            std::memcpy(o, g_info, 0x10);
-            std::memcpy(o + 0x10, g_info + kNiChannel, 2);
-            o[0x12] = g_info[kNiNodeMax];
-            std::memcpy(o + 0x14, g_info + kNiNodes + kNodeVersion, 2);
+            o->intent_id = g_info.network_id.intent_id;
+            o->channel = g_info.common.channel;
+            o->node_count_max = g_info.ldn.node_count_max;
+            o->local_communication_version = g_info.ldn.nodes[0].local_communication_version;
         }
     }
     c.x[0] = up ? kOk : kLdnInvalidState;
@@ -394,28 +421,42 @@ void GetSecurityParameter(CPU& c) {
     std::lock_guard lk(g_lock);
     const bool up = g_state == AccessPointCreated || g_state == StationConnected;
     if (c.x[0]) {
-        auto* o = reinterpret_cast<uint8_t*>(c.x[0]);
-        std::memset(o, 0, 0x20);
+        auto* o = as<ldn::SecurityParameter>(c.x[0]);
+        *o = {};
         if (up) {
-            std::memcpy(o, g_info + kNiSecParam, 0x10);
-            std::memcpy(o + 0x10, g_info + kNiSessionId, 0x10);
+            std::memcpy(o->data, g_info.ldn.security_parameter, sizeof o->data);
+            std::memcpy(o->session_id, g_info.network_id.session_id, sizeof o->session_id);
         }
     }
     c.x[0] = up ? kOk : kLdnInvalidState;
 }
 
-// GetIpv4Address(Ipv4Address*, SubnetMask*): this console's on the network, /24.
+// GetIpv4Address(Ipv4Address*, SubnetMask*): this console's on the network, and a mask that holds every node
+// (ldn_mask_for). Logged when either changes: the game asks every frame.
 void GetIpv4Address(CPU& c) {
-    log("ldn: GetIpv4Address in state %s", state_name(g_state));
-    if (c.x[0]) *reinterpret_cast<uint32_t*>(c.x[0]) = g_own_ip;
-    if (c.x[1]) *reinterpret_cast<uint32_t*>(c.x[1]) = 0xFFFFFF00;
+    std::lock_guard lk(g_lock);
+    const uint32_t ip = g_own_ip, mask = mask_locked();
+    if (ip != g_logged_ip || mask != g_logged_mask) {
+        log("ldn: GetIpv4Address in state %s: %s mask %s", state_name(g_state), ip_text(ip).c_str(), ip_text(mask).c_str());
+        g_logged_ip = ip, g_logged_mask = mask;
+    }
+    if (ip) {
+        remember(g_given_ip, 4, ip);
+        remember(g_given_bcast, 8, ip | ~mask);
+    }
+    if (c.x[0]) *reinterpret_cast<uint32_t*>(c.x[0]) = ip;
+    if (c.x[1]) *reinterpret_cast<uint32_t*>(c.x[1]) = mask;
     c.x[0] = kOk;
 }
 
 // MakeBroadcastAddress(Ipv4Address, SubnetMask) -> Ipv4Address
 void MakeBroadcastAddress(CPU& c) {
-    const uint32_t ip = uint32_t(c.x[0]), mask = uint32_t(c.x[1]);
-    c.x[0] = (ip & mask) | ~mask;
+    const uint32_t ip = uint32_t(c.x[0]), mask = uint32_t(c.x[1]), b = (ip & mask) | ~mask;
+    {
+        std::lock_guard lk(g_lock);
+        remember(g_given_bcast, 8, b);
+    }
+    c.x[0] = b;
 }
 
 void GetDisconnectReason(CPU& c) {
@@ -439,50 +480,65 @@ bool ldn_enabled() { return g_session; }
 
 bool ldn_net_up() { return g_own_ip != 0; }
 uint32_t ldn_own_ip() { return g_own_ip; }
-uint32_t ldn_broadcast_ip() { return g_own_ip | 0xFFu; }
+bool ldn_is_broadcast(uint32_t ip) {
+    if (ip == 0xFFFFFFFFu) return true;
+    std::lock_guard lk(g_lock);
+    if (!g_own_ip) return false;
+    if (ip == (g_own_ip | ~mask_locked())) return true;
+    return std::find(g_given_bcast, g_given_bcast + 8, ip) != g_given_bcast + 8;
+}
 
-bool ldn_info_valid(uint8_t* info) {
-    uint16_t adv;
-    std::memcpy(&adv, info + kNiAdvSize, 2);
-    const uint8_t max = info[kNiNodeMax], count = info[kNiNodeCount];
-    if (info[kNiSsid] > 32 || max < 1 || max > 8 || count < 1 || count > max || adv > sizeof g_advertise) return false;
-    info[kNiSsid + 0x21] = 0;
-    for (int i = 0; i < 8; i++) {
-        uint8_t* node = info + kNiNodes + size_t(i) * 0x40;
-        if (!node[kNodeConnected]) {
-            std::memset(node, 0, 0x40);
+bool ldn_is_own(uint32_t ip) {
+    if (!ip) return false;
+    std::lock_guard lk(g_lock);
+    return ip == g_own_ip || std::find(g_given_ip, g_given_ip + 4, ip) != g_given_ip + 4;
+}
+
+bool ldn_info_valid(ldn::NetworkInfo& info) {
+    const uint8_t max = info.ldn.node_count_max, count = info.ldn.node_count;
+    if (info.common.ssid.length > 32 || max < 1 || max > 8 || count < 1 || count > max ||
+        info.ldn.advertise_data_size > sizeof g_advertise)
+        return false;
+    info.common.ssid.name[32] = 0;
+    for (int i = 0; i < ldn::kNodeCountMax; i++) {
+        ldn::NodeInfo& node = info.ldn.nodes[i];
+        if (!node.is_connected) {
+            node = {};
             continue;
         }
-        node[kNodeConnected] = 1;
-        node[kNodeId] = uint8_t(i);
-        node[kNodeName + 0x20] = 0;
+        node.is_connected = 1;
+        node.node_id = uint8_t(i);
+        node.user_name[32] = 0;
     }
     return true;
 }
 
-bool ldn_link_info(uint8_t* out) {
+bool ldn_link_info(ldn::NetworkInfo* out) {
     std::lock_guard lk(g_lock);
     if (g_state != AccessPointCreated) return false;
-    std::memcpy(out, g_info, kInfoSize);
+    *out = g_info;
     return true;
 }
 
-int ldn_link_add_node(const uint8_t* station, uint32_t own_ip) {
+int ldn_link_add_node(const ldn::NodeInfo& station, uint32_t own_ip) {
     std::lock_guard lk(g_lock);
     if (g_state != AccessPointCreated) return -1;
-    if (own_ip && g_info[kNiNodeCount] == 1) {  // the network the first station came through: a virtual LAN's address
-        put32(g_info + kNiNodes + kNodeIp, own_ip);
+    if (own_ip && g_info.ldn.node_count == 1) {  // the network the first station came through: a virtual LAN's address
+        if (own_ip != g_own_ip)
+            log("ldn: this host's address on the network is now %s (the game was given %s)", ip_text(own_ip).c_str(),
+                ip_text(g_own_ip).c_str());
+        g_info.ldn.nodes[0].ipv4_address = own_ip;
         g_own_ip = own_ip;
     }
-    const int max = g_info[kNiNodeMax];
-    for (int i = 1; i < max && i < 8; i++) {
-        uint8_t* node = g_info + kNiNodes + size_t(i) * 0x40;
-        if (node[kNodeConnected]) continue;
-        std::memcpy(node, station, 0x40);  // its address, MAC, name and version as it sent them
-        node[kNodeId] = uint8_t(i);
-        node[kNodeConnected] = 1;
-        node[kNodeName + 0x20] = 0;
-        g_info[kNiNodeCount]++;
+    const int max = g_info.ldn.node_count_max;
+    for (int i = 1; i < max && i < ldn::kNodeCountMax; i++) {
+        ldn::NodeInfo& node = g_info.ldn.nodes[i];
+        if (node.is_connected) continue;
+        node = station;  // its address, MAC, name and version as it sent them
+        node.node_id = uint8_t(i);
+        node.is_connected = 1;
+        node.user_name[32] = 0;
+        g_info.ldn.node_count++;
         signal_change();
         return i;
     }
@@ -491,10 +547,10 @@ int ldn_link_add_node(const uint8_t* station, uint32_t own_ip) {
 
 void ldn_link_remove_node(int n) {
     std::lock_guard lk(g_lock);
-    uint8_t* node = g_info + kNiNodes + size_t(n) * 0x40;
-    if (!node[kNodeConnected]) return;
-    std::memset(node, 0, 0x40);
-    g_info[kNiNodeCount]--;
+    ldn::NodeInfo& node = g_info.ldn.nodes[n];
+    if (!node.is_connected) return;
+    node = {};
+    g_info.ldn.node_count--;
     signal_change();
 }
 
@@ -502,19 +558,17 @@ int ldn_peer_ips(uint32_t* out) {
     std::lock_guard lk(g_lock);
     int n = 0;
     if (g_state != AccessPointCreated && g_state != StationConnected) return 0;
-    for (int i = 0; i < 8; i++) {
-        const uint8_t* node = g_info + kNiNodes + size_t(i) * 0x40;
-        uint32_t ip;
-        std::memcpy(&ip, node + kNodeIp, 4);
-        if (node[kNodeConnected] && ip && ip != g_own_ip) out[n++] = ip;
+    for (const ldn::NodeInfo& node : g_info.ldn.nodes) {
+        const uint32_t ip = node.ipv4_address;
+        if (node.is_connected && ip && ip != g_own_ip) out[n++] = ip;
     }
     return n;
 }
 
-void ldn_link_set_info(const uint8_t* info) {
+void ldn_link_set_info(const ldn::NetworkInfo& info) {
     std::lock_guard lk(g_lock);
     if (g_state != StationConnected) return;
-    std::memcpy(g_info, info, kInfoSize);
+    g_info = info;
     signal_change();
 }
 

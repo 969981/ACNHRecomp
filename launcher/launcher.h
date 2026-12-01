@@ -30,8 +30,9 @@ namespace launcher {
 // ---- pages (pages.cpp) ----------------------------------------------------------------------------------------
 
 void pages_init(SDL_Window* window);
+void pages_style(float scale);  // the launcher's colours over theme_apply_style's (the island notice board of the Importer)
 // One frame of the current page inside an ImGui frame; false once the launcher should exit (the game started).
-bool pages_draw(float scale, ImFont* title);
+bool pages_draw(float scale, ImFont* title, ImFont* icons);  // icons: Lucide (nullptr: the drawn ones)
 void pages_drop(const std::string& path, float x, float y);  // a file dropped on the window, at x, y
 void pages_drag(bool over, float x, float y);                // files dragged over the window (or no longer)
 void pages_close_requested();                                // the window's close button (asks first while it builds)
@@ -124,6 +125,7 @@ const char* find_build(const std::string& folder, Build& out);
 struct DesktopResult {
     bool ok = false;
     std::string where;  // the folder the shortcut (or, on macOS, the app) went to
+    std::string kept = {};  // what was already there and may not be the launcher's: left as it is, not ok
 };
 DesktopResult add_to_desktop();  // a shortcut with the app's icon: desktop + Start menu / Applications / app menu
 struct UpdateInfo {
@@ -148,7 +150,8 @@ bool update_busy();            // downloading, checking, unpacking or installing
 void update_restart();         // the updated launcher started, this one quits
 void update_cleanup();         // at start: what the last update renamed aside, removed
 
-// The player beside the launcher (a release, whose game code comes from the game folder): its path, else "".
+// The player beside the launcher (a release, whose game code comes from the game folder): its path, else "". x86-64:
+// acnh, or acnh_compat on a CPU without x86-64-v3 (files.cpp).
 std::string own_dir();        // the launcher's own folder (Contents/MacOS inside ACNHRecomp.app)
 std::string player_beside();
 
@@ -206,8 +209,8 @@ std::string setup_log_path();  // the full output, also written to <install>/log
 
 // Starts the game in its own process. Its window opens where `from` is, at its size (or maximized like it), so the
 // launcher's window seems to turn into the game's; keep `from` up until game_window_shown().
-// x86-64: the first x86-64-v3 feature (AVX2, FMA, ...) this CPU lacks, which the game needs; nullptr when none
-// is missing (and on ARM). cpu_check.cpp.
+// x86-64: the first x86-64-v2 feature (SSE4.2, POPCNT, ...) this CPU lacks, which both players need; nullptr when
+// none is missing (and on ARM). cpu_check.cpp.
 const char* cpu_missing_feature();
 bool launch_game(const Build& build, std::string& error, SDL_Window* from = nullptr);
 bool game_window_shown();  // the game started by launch_game shows its window, or has exited

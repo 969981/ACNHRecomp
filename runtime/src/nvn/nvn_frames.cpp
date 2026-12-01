@@ -142,9 +142,10 @@ std::vector<std::tuple<uint64_t, VkBuffer, VkDeviceMemory>> g_staging;  // stagi
 struct ReuseKey {
     uint64_t memory = 0;
     uint32_t format = 0, width = 0, height = 0, depth = 0, levels = 0, target = 0, samples = 0, swizzle = 0;
+    bool shadow = false;  // as image_of's key: a halved shadow map's image stays its own
     bool operator<(const ReuseKey& o) const {
-        return std::tie(memory, format, width, height, depth, levels, target, samples, swizzle) <
-               std::tie(o.memory, o.format, o.width, o.height, o.depth, o.levels, o.target, o.samples, o.swizzle);
+        return std::tie(memory, format, width, height, depth, levels, target, samples, swizzle, shadow) <
+               std::tie(o.memory, o.format, o.width, o.height, o.depth, o.levels, o.target, o.samples, o.swizzle, o.shadow);
     }
 };
 ReuseKey reuse_key(const Texture& t) {
@@ -152,7 +153,7 @@ ReuseKey reuse_key(const Texture& t) {
                   uint32_t(t.swizzle[3]) << 24;
     static const bool key_swizzle = std::getenv("NX_KEY_SWIZZLE") != nullptr;  // as image_of's key (#46)
     if (!key_swizzle) swizzle = 0;
-    return {t.memory, t.format, t.width, t.height, t.depth, t.levels, t.target, t.samples, swizzle};
+    return {t.memory, t.format, t.width, t.height, t.depth, t.levels, t.target, t.samples, swizzle, t.shadow};
 }
 std::map<ReuseKey, std::pair<uint64_t, std::shared_ptr<GpuImage>>> g_reusable;  // key -> (kept at, image)
 uint64_t g_reuse_clock = 0, g_reused = 0;
@@ -406,6 +407,7 @@ bool begin_part(VkCommandBuffer cb) {
         log("nvn/vk: vkBeginCommandBuffer failed");
         return false;
     }
+    gpu_checkpoints_begin(cb);
     // Earlier submits (and this submit's first part) may still run: their writes come before anything here (image
     // layouts are tracked in submission order, so the images already are where these commands expect them).
     VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
@@ -420,6 +422,7 @@ bool begin_part(VkCommandBuffer cb) {
 // nothing was queued, `fence` will not signal.
 bool submit_part(VkCommandBuffer cb, VkFence fence, VkSemaphore wait, VkSemaphore signal) {
     uint64_t t0 = plat::monotonic_ns();
+    gpu_checkpoint(cb, "a submit's end or its part's");
     // The host reads compute results after the fence.
     VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     mb.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
@@ -447,6 +450,7 @@ bool submit_part(VkCommandBuffer cb, VkFence fence, VkSemaphore wait, VkSemaphor
     } else {
         std::lock_guard q(vk_queue_mutex());
         r = p_vkQueueSubmit(vk_queue(), 1, &si, fence);
+        if (r == VK_SUCCESS) gpu_checkpoints_queued(cb);
     }
     g_times.encode_ns += plat::monotonic_ns() - t0;
     if (r == VK_ERROR_DEVICE_LOST) gpu_hung("vkQueueSubmit");
@@ -491,6 +495,7 @@ VkCommandBuffer next_part(Slot& s) {
     s.part++;
     s.ok = begin_part(s.cbs[s.part]);
     if (s.ok) gpu_busy_part_begin(uint32_t(&s - g_slots), s.part, s.cbs[s.part]);
+    if (s.ok) gpu_checkpoint(s.cbs[s.part], "a submit's part %u", s.part);
     if (!s.ok) log("nvn/vk: a part of a submit could not begin: it is lost");
     g_chunk_from = UINT64_MAX;
     return s.cbs[s.part];
@@ -581,6 +586,7 @@ VkCommandBuffer frame_begin(bool replay) {
     }
     g_current = &s;
     gpu_busy_part_begin(uint32_t(&s - g_slots), 0, s.cbs[0]);  // NX_GPU_PROFILE=3
+    gpu_checkpoint(s.cbs[0], "a submit's start (%s)", replay ? "the game's" : "present");
     return s.cbs[0];
 }
 

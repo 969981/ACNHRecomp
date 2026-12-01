@@ -26,17 +26,22 @@
 #include "backends/imgui_impl_sdl3.h"
 #include "backends/imgui_impl_sdlrenderer3.h"
 
+#include "brand.h"
 #include "launcher.h"
 #include "prepare_job.h"
 #include "ui/i18n.h"
 #include "ui/theme.h"
+
+#include "Fredoka-600.inc"  // launcher.cmake: assets/fonts compiled in
+#include "Nunito-700.inc"
+#include "Lucide-launcher.inc"
 
 using namespace launcher;
 
 int main(int argc, char** argv) {
     launcher::update_cleanup();  // the files the last update renamed aside, now that they no longer run
     (void)argc, (void)argv;
-    SDL_SetAppMetadata("ACNHRecomp", NX_VERSION_STRING, "io.github.acnhrecomp");
+    SDL_SetAppMetadata(NX_PRODUCT_NAME, NX_VERSION_STRING, "io.github.acnhrecomp");
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         std::fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
         return 1;
@@ -59,7 +64,7 @@ int main(int argc, char** argv) {
         w = int(w * fit), h = int(h * fit);
     }
     SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | (shot ? SDL_WINDOW_HIDDEN : 0);
-    SDL_Window* window = SDL_CreateWindow("ACNHRecomp", w, h, flags);
+    SDL_Window* window = SDL_CreateWindow(NX_PRODUCT_NAME, w, h, flags);
     if (!window) {
         std::fprintf(stderr, "SDL_CreateWindow: %s\n", SDL_GetError());
         return 1;
@@ -84,6 +89,8 @@ int main(int argc, char** argv) {
     ImGui_ImplSDL3_InitForSDLRenderer(window, renderer);
     ImGui_ImplSDLRenderer3_Init(renderer);
     pages_init(window);
+    nx::ui::theme_set_embedded_fonts(kNunito_700, int(sizeof kNunito_700), kFredoka_600, int(sizeof kFredoka_600));
+    nx::ui::theme_set_embedded_icons(kLucide_launcher, int(sizeof kLucide_launcher));
 
     float font_scale = 0;
     std::string font_lang;
@@ -116,17 +123,18 @@ int main(int argc, char** argv) {
             fonts = nx::ui::theme_build_fonts(scale * density, "");
             io.FontGlobalScale = 1.0f / density;
             nx::ui::theme_apply_style(scale);
+            pages_style(scale);
             font_scale = scale * density, font_lang = nx::ui::ui_language();
         }
         ImGui_ImplSDLRenderer3_NewFrame();
         ImGui_ImplSDL3_NewFrame();
         ImGui::NewFrame();
         ImGui::PushFont(fonts.body);
-        run = pages_draw(scale, fonts.title);
+        run = pages_draw(scale, fonts.title, fonts.icons);
         ImGui::PopFont();
         ImGui::Render();
         SDL_SetRenderScale(renderer, io.DisplayFramebufferScale.x, io.DisplayFramebufferScale.y);
-        SDL_SetRenderDrawColor(renderer, 255, 249, 232, 255);
+        SDL_SetRenderDrawColor(renderer, 251, 244, 220, 255);
         SDL_RenderClear(renderer);
         ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), renderer);
         if (shot && std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() > shot_after) {
