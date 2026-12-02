@@ -47,6 +47,10 @@
 #include "ui/theme.h"
 #include "ui/ui_internal.h"
 
+namespace nx {
+void olsc_backup_on_exit();  // hle_olsc.cpp
+}
+
 namespace nx::nvn {
 float uw_factor();      // nvn_ultrawide.cpp: the picture's aspect over 16:9
 float uw_resolution();  // and its rows over the game's
@@ -215,6 +219,9 @@ void apply_live(const std::string& key, const std::string& value) {
         else unsetenv("NX_FSR");
 #endif
     }
+#if !defined(__ANDROID__)  // SDL reads the hint again
+    else if (key == "input.background") SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, value == "1" ? "1" : "0");
+#endif
     else if (key == "audio.volume") plat::set_master_volume(std::clamp(std::atoi(value.c_str()), 0, 100) / 100.0f);
     else if (key == "ui.language") ui_set_language(value);
     else if (key == "game.time_travel_enabled" || key == "game.clock_speed") game_clock_apply_config();
@@ -1341,6 +1348,9 @@ void page_controls() {
               w);
     });
     row("controls.rumble", nullptr, [&](float w) { toggle("input.rumble", true, w); });
+#if !defined(__ANDROID__)
+    row("controls.background", "controls.background.desc", [&](float w) { toggle("input.background", false, w); });
+#endif
     row("controls.deadzone", nullptr, [&](float w) { slider("input.deadzone", 5, 50, 24, "%d%%", w); });
 #if defined(__ANDROID__)
     // A controller whose X and Y arrive swapped (platform_android_input.cpp: swap_xy).
@@ -1434,13 +1444,20 @@ std::string g_confirm_restore;
 // After an import or a restore the running game must not save again (it would write the old island over the new
 // one): the screen then only offers to quit. Also set by the game's own Island Backup restore (hle_olsc.cpp).
 std::atomic<bool> g_must_quit{false};
+// An import or a restore is changing the save files now: closing the window must not back up the new island.
+std::atomic<bool> g_swapping{false};
+struct Swapping {
+    Swapping() { g_swapping = true; }
+    ~Swapping() { g_swapping = false; }
+};
 
 void do_import(const std::string& from) {
     std::string err;
-    if (saves::import_save(from, &err))
-        g_must_quit = true;
-    else
-        toast(trf("saves.import.fail", err));
+    bool changed = false;
+    Swapping swapping;  // until g_must_quit is set
+    const bool ok = saves::import_save(from, &err, &changed);
+    if (changed) g_must_quit = true;  // also when it failed half way
+    if (!ok) toast(trf("saves.import.fail", err));
 }
 
 double g_backups_listed = -100;  // when the Saves page last read the backups (-100: at once)
@@ -1555,10 +1572,11 @@ void page_saves() {
         ImGui::TextWrapped("%s", tr("saves.restore.confirm"));
         if (button(tr("common.yes"))) {
             std::string err;
-            if (saves::restore_backup(g_confirm_restore, &err))
-                g_must_quit = true;
-            else
-                toast(err);
+            bool changed = false;
+            Swapping swapping;
+            const bool ok = saves::restore_backup(g_confirm_restore, &err, &changed);
+            if (changed) g_must_quit = true;  // also when it failed half way
+            if (!ok) toast(err);
             g_confirm_restore.clear();
             ImGui::CloseCurrentPopup();
         }
@@ -1749,6 +1767,7 @@ void settings_nav_item() { page_nav_item(); }  // theme_button draws its own foc
 void settings_show_online() { g_show_online = true; }
 void settings_must_quit() { g_must_quit = true; }
 bool settings_quit_pending() { return g_must_quit; }
+bool settings_swapping() { return g_swapping; }
 
 bool settings_draw(float scale, ImFont* title, float opening) {
     g_scale = scale, g_title_font = title;
@@ -2153,6 +2172,7 @@ bool settings_draw(float scale, ImFont* title, float opening) {
         if (theme_button(tr("common.yes"), ImVec2(yes_w, 0), kThemeCoral)) {
             game_clock_save();
             save_settings();
+            olsc_backup_on_exit();  // as when the window is closed
             plat::exit_process(0);
         }
         ImGui::SameLine(0, gap);

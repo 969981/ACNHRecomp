@@ -9,8 +9,8 @@
 // Like the Switch, the system side makes the backup, not the game: when the player has turned Island Backup on (the
 // game sets the system setting, cmd 14), the save is backed up if main.dat changed since the last Island Backup: at
 // boot (olsc Initialize, before the game writes), back at the title screen after Save and quit (cmd 13), and when the
-// window is closed (olsc_backup_on_exit, from the SDL quit event on Windows, Linux and macOS; Android has no such
-// event, so there it is only at boot and at the title screen).
+// player quits: the settings screen's Quit game, or the window closed (olsc_backup_on_exit, from the SDL quit event on
+// Windows, Linux and macOS; Android has no such event).
 //
 // A restore the game asks for (cmd 26) swaps the save under the running game, like the settings screen's restore: the
 // settings screen then opens and only offers to quit, so the game cannot write the old island over the restored one.
@@ -224,8 +224,10 @@ uint32_t make_backup() {
 uint32_t restore() {
     const State s = get_state();
     std::string err;
-    if (s.backup.empty() || !saves::restore_backup(s.backup, &err)) {  // backs up the current save before swapping
+    bool changed = false;
+    if (s.backup.empty() || !saves::restore_backup(s.backup, &err, &changed)) {  // backs up the current save first
         log("olsc: cannot restore the Island Backup %s: %s", s.backup.c_str(), err.c_str());
+        if (changed) ui::ui_must_quit();  // it failed half way: the game must not save over what is there
         return kBadBackup;
     }
     update_state([](State& st) { st.stamp = save_stamp(); });  // the restored save is the backup: nothing new
@@ -422,14 +424,16 @@ std::shared_ptr<Service> make_olsc(const char* name) {
 
 }  // namespace
 
-// The window is closing: the Island Backup now, on this thread, if the save changed. A main.dat written in the last
+// The window is closing, or the player chose Quit game: the Island Backup now, on this thread, if the save changed. A main.dat written in the last
 // 3 s may be a save still in progress, which would make a torn backup: the next boot backs it up instead.
 void olsc_backup_on_exit() {
     try {
-        if (!backup_due()) return;
+        // an import or a restore changed the save: not the island the player was on
+        if (ui::ui_quit_pending() || !backup_due()) return;
         const fs::path main = fs::u8path(saves::save_dir()) / "main.dat";
         std::error_code ec;
         const auto t = fs::last_write_time(main, ec);
+        if (ui::ui_quit_pending()) return;  // one that started meanwhile: backup_due waits for it
         if (ec || fs::file_time_type::clock::now() - t < std::chrono::seconds(3)) return;
         if (const uint32_t rc = transfer(make_backup)) log("olsc: Island Backup at exit failed (%#x)", rc);
     } catch (...) {

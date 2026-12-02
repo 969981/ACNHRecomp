@@ -42,6 +42,10 @@ namespace fs = std::filesystem;
 
 namespace gl {
 
+#ifndef _WIN32
+void (*g_tool_group)(int) = nullptr;
+#endif
+
 namespace {
 // A UTF-8 string as a path (fs::u8path is deprecated in C++20), and a path as UTF-8 with '/' separators: every path
 // given to a child process, opened or said goes through these, never path::string() (on Windows, the ANSI code page:
@@ -292,7 +296,13 @@ int run_once(const std::vector<std::string>& argv, const std::string& log, const
     if (out != INVALID_HANDLE_VALUE) CloseHandle(out);
     if (!ok) {
         if (job) CloseHandle(job);
-        note_failure(log, "cannot start " + argv[0] + " (Windows error " + std::to_string(err) + ")");
+        std::string why = "cannot start " + argv[0] + " (Windows error " + std::to_string(err) + ")";
+        if (err == 4551 || err == 1260)  // ERROR_SYSTEM_INTEGRITY_POLICY_VIOLATION, ERROR_ACCESS_DISABLED_BY_POLICY
+            why += std::string(": ") + kBlockedProgram + " (for example with Smart App Control or a rule of your PC's "
+                   "administrator). It can do that to programs that are not signed, like this one. This is not about your "
+                   "game files. Check that the package came from the project's GitHub page, with the SHA-256 it shows "
+                   "there. Turning off Windows' protection is not recommended";
+        note_failure(log, why);
         return -1;
     }
     if (job) {
@@ -361,6 +371,7 @@ int run_once(const std::vector<std::string>& argv, const std::string& log, const
         // Also from here: where posix_spawn returns before the child ran (a fork, bionic), the group exists at once.
         // Once the child has run exec, this fails (EACCES) and changes nothing.
         setpgid(pid, pid);
+        if (g_tool_group) g_tool_group(pid);
         // The group, else the child alone (no group: setpgid not run yet). A process group's id is not given to a new
         // process while the group has a member, so -pid names only these, also once the child itself is reaped.
         auto stop = [pid](int sig) {
@@ -379,6 +390,7 @@ int run_once(const std::vector<std::string>& argv, const std::string& log, const
             std::this_thread::sleep_for(std::chrono::milliseconds(10));  // a compile step ends within 10 ms of its child
         }
         if (signalled) kill(-pid, SIGKILL);  // a process of the group that outlived the child (ESRCH: none left)
+        if (g_tool_group) g_tool_group(-pid);
     } else {
         while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {
         }
@@ -899,6 +911,7 @@ int build(const Options& o, std::string& error) {
         if (!r.flush()) return error = "cannot write " + u8s(rsp), 1;
     }
     log("linking " + u8s(dir / t->lib_name));
+    if (o.progress) o.progress(srcs.size(), srcs.size() + 1, std::string("linking ") + t->lib_name);  // not the last file
     if (step({link[0], link[1], "@" + u8s(rsp)}, u8s(work / "link.log")) != 0)
         return error = failed("link: " + slurp_tail(u8s(work / "link.log"), 3000)), 1;
     if (!install_library(o.out, o.target, u8s(tmp), o.build_id, level, error)) return 1;

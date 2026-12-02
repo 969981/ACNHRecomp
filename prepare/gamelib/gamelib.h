@@ -20,6 +20,12 @@
 
 namespace gl {
 
+#ifndef _WIN32
+// Told each cancellable tool's process group when it starts and, negative, once it has ended. Set before any run()
+// (acnh_prepare --progress, whose helper ends those still running when acnh_prepare itself is killed).
+extern void (*g_tool_group)(int group);
+#endif
+
 struct Target {
     const char* name;      // "linux-x64": the folder under game/
     const char* triple;    // zig's -target
@@ -67,6 +73,8 @@ const char* abi();
 // The start of the error build() gives when the toolchain's own files are at fault (toolchain_broken): the preparation
 // then does not try main again without the 60 FPS variant (it would fail the same way, after a second full cycle).
 extern const char* const kToolchainFault;
+// In the error of a tool that a Windows policy blocked: the game files are not at fault, nor the 60 FPS variant.
+inline constexpr const char* kBlockedProgram = "Windows blocked this program";
 
 // Runs argv (argv[0] the program) with its output into log and env_extra ("NAME=value") added: the exit code, -1
 // when it could not start. posix_spawn (Android 9 and up, desktop Unix) or CreateProcessW. With `cancel`, the child is

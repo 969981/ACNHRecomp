@@ -32,13 +32,16 @@
 #include <cerrno>
 #include <cmath>
 #include <cctype>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #define VK_NO_PROTOTYPES
@@ -54,8 +57,10 @@
 #include "nfp_host.h"
 #include "platform.h"
 #include "config.h"
+#include "driver_trial.h"
 #include "platform_android.h"
 #include "ui/amiibo_importer.h"
+#include "ui/i18n.h"
 #include "ui/ui.h"
 
 #ifndef MAP_FIXED_NOREPLACE
@@ -67,6 +72,9 @@ void boot();
 }
 
 namespace nx::plat {
+
+void driver_trial_paused(bool paused);  // the GPU driver's trial, with load_vulkan
+void driver_trial_picture();
 
 std::string g_native_lib_dir;  // ApplicationInfo.nativeLibraryDir: Turnip and libadrenotools' hooks
 std::string g_cache_dir;       // the app's own internal folder
@@ -150,6 +158,7 @@ void start_thread(ThreadFn fn, void* arg, size_t stack_size) {
 
 void exit_thread() { pthread_exit(nullptr); }
 void exit_process(int code) {
+    if (code == 0) driver_trial_left();
     nx::log_flush();
     _exit(code);
 }
@@ -257,14 +266,18 @@ bool https_request(const std::string& method, const std::string& url,
         env->ExceptionClear();
         error = what;
         if (t) {
-            jclass tc = env->GetObjectClass(t);
-            if (jstring m = static_cast<jstring>(env->CallObjectMethod(t, env->GetMethodID(tc, "toString", "()Ljava/lang/String;")))) {
-                const char* c = env->GetStringUTFChars(m, nullptr);
-                if (c) error += std::string(": ") + c, env->ReleaseStringUTFChars(m, c);
-                env->DeleteLocalRef(m);
+            // The exception's class (java.net.SocketTimeoutException), never its message: this text goes into the log,
+            // which players post, and a connection's message can have the phone's own address.
+            jclass tc = env->GetObjectClass(t), cc = env->GetObjectClass(tc);
+            if (jmethodID name = env->GetMethodID(cc, "getName", "()Ljava/lang/String;")) {
+                if (jstring m = static_cast<jstring>(env->CallObjectMethod(tc, name)); m && !env->ExceptionCheck()) {
+                    const char* c = env->GetStringUTFChars(m, nullptr);
+                    if (c) error += std::string(": ") + c, env->ReleaseStringUTFChars(m, c);
+                    env->DeleteLocalRef(m);
+                }
             }
             if (env->ExceptionCheck()) env->ExceptionClear();
-            env->DeleteLocalRef(tc), env->DeleteLocalRef(t);
+            env->DeleteLocalRef(cc), env->DeleteLocalRef(tc), env->DeleteLocalRef(t);
         }
         return true;
     };
@@ -693,7 +706,7 @@ void* create_window() {
 
 void release_window(void* w) { ANativeWindow_release(static_cast<ANativeWindow*>(w)); }
 // The window is shown from the start here (the launcher's hand-over, NX_WINDOW_RECT, is Windows only).
-void picture_shown() {}
+void picture_shown() { driver_trial_picture(); }
 uint64_t wait_vblank() { return 0; }  // no display vblank to wait on here: hle_vi.cpp keeps its timed tick
 uint64_t display_generation() { return 0; }
 
@@ -898,8 +911,73 @@ bool driver_finds_gpu(void* gipa_ptr) {
     return n > 0;
 }
 
+// The trial of a driver chosen in the settings (driver_trial.h). It ends kTrialTime after the first picture; a start
+// that the player ended or left for another app before then doesn't count, nor one the memory limit ended.
+constexpr auto kTrialTime = std::chrono::seconds(20);
+std::mutex g_trial_mu;
+std::unique_ptr<nx::DriverTrial> g_trial;  // null: none
+std::string g_trial_notice;                // the driver was changed: told once there is a picture
+bool g_trial_paused = false;               // the app is in the background
+bool g_trial_seen = false;                 // it hasn't been since the first picture: the notice was on screen
+
+std::string custom_driver_id() {
+    const std::string so = custom_driver_file();
+    struct stat st {};
+    if (so.empty() || stat(so.c_str(), &st) != 0) return "";
+    return "custom:" + std::filesystem::path(so).filename().string() + ":" + std::to_string(st.st_size) + ":" +
+           std::to_string(st.st_mtime);
+}
+
+// The driver to load: `pick`, or another one when it ended the game too early too many times.
+std::string driver_trial_start(const std::string& pick) {
+    if (g_cache_dir.empty()) return pick;
+    const std::string custom = custom_driver_id();
+    std::lock_guard lk(g_trial_mu);
+    if (g_trial_paused) return pick;  // left already: Android may end the app
+    g_trial = std::make_unique<nx::DriverTrial>(g_cache_dir + "/driver_trial.txt");
+    const std::string to = g_trial->start(pick == "custom" && !custom.empty() ? custom : pick, custom);
+    if (g_trial->notice()) g_trial_notice = nx::ui::tr("video.gpu_driver.recovered");
+    if (to.empty()) return pick;
+    nx::log("vulkan: the game ended early %d times in a row with video.gpu_driver = %s: %s instead",
+            nx::DriverTrial::kStarts, pick.c_str(), to.c_str());
+    nx::config_set("video.gpu_driver", to);
+    if (!nx::config_save()) nx::log("vulkan: config.ini could not be saved");
+    return to;
+}
+
+void driver_trial_left() {
+    std::lock_guard lk(g_trial_mu);
+    if (g_trial) g_trial->left();
+}
+
+void driver_trial_paused(bool paused) {
+    std::lock_guard lk(g_trial_mu);
+    g_trial_paused = paused;
+    if (!paused) return;
+    g_trial_seen = false;
+    if (g_trial) g_trial->left();
+}
+
+void driver_trial_picture() {
+    std::string notice;
+    {
+        std::lock_guard lk(g_trial_mu);
+        notice.swap(g_trial_notice);
+        g_trial_seen = !g_trial_paused;
+        if (g_trial)
+            std::thread([] {
+                std::this_thread::sleep_for(kTrialTime);
+                std::lock_guard lk(g_trial_mu);
+                g_trial->worked();
+                if (g_trial_seen) g_trial->notice_shown();
+            }).detach();
+    }
+    if (!notice.empty()) nx::ui::ui_notice(notice, 10.0f);
+}
+
 void* load_vulkan() {
-    std::string pick = std::getenv("NX_GPU_DRIVER") ? std::getenv("NX_GPU_DRIVER") : nx::config_get("video.gpu_driver", "auto");
+    const char* env = std::getenv("NX_GPU_DRIVER");
+    std::string pick = env ? env : driver_trial_start(nx::config_get("video.gpu_driver", "auto"));
     char vk[PROP_VALUE_MAX] = {};
     __system_property_get("ro.hardware.vulkan", vk);
     const std::string turnip = g_native_lib_dir + "/libvulkan_freedreno.so";
@@ -1322,6 +1400,7 @@ void on_cmd(android_app* app, int32_t cmd) {
             input_lost();
             break;
         case APP_CMD_PAUSE:  // home, app switcher, screen off: the game holds (no window), so does its sound
+            nx::plat::driver_trial_paused(true);  // Android or the player may end the app from there: no fault of the driver
             audio_pause(true);
             rumble_resumed(false);
             input_lost();
@@ -1329,6 +1408,7 @@ void on_cmd(android_app* app, int32_t cmd) {
             nx::game_clock_save();  // a faster clock's gained time: Android may end the app from the background
             break;
         case APP_CMD_RESUME:
+            nx::plat::driver_trial_paused(false);
             keep_signal_handlers();  // back from Nextendo's sign-in screen, whose WebView may have set its own
             audio_pause(false);
             rumble_resumed(true);
@@ -1686,6 +1766,9 @@ extern "C" void android_main(android_app* app) {
     // config.ini (the settings screen's file, as on the other platforms): NX_* defaults for what config.txt left unset.
     // Without it the game language, frame generation and the frame rate chosen there were ignored on Android.
     nx::config_apply();
+    // For the texts before the settings screen is there (the GPU driver's notice). Here, on a thread Java knows: "auto"
+    // asks it for the phone's language, which would leave a game thread attached, and that aborts when it ends.
+    nx::ui::ui_set_language(nx::config_get("ui.language", "auto"));
     // The heap (scudo) zero-fills every allocation and gives freed pages back at once by default: in the replay, a
     // memset under each allocation and madvise churn (docs/nvn/android-perf/PLAN.md, phase 2). NX_MALLOC_TUNE=0: as
     // the system set it.

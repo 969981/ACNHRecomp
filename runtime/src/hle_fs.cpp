@@ -4,6 +4,7 @@
 //   cache: -> private/user/cache<index>
 //   add-on content (MountAddOnContent) -> private/aoc/<index>
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cerrno>
 #include <cstdio>
@@ -25,6 +26,7 @@
 #include <nx/guest.h>
 #include <nx/runtime.h>
 
+#include "guest_path.h"
 #include "nookkit.h"
 #include "platform.h"
 #include "types/fs.h"
@@ -228,7 +230,7 @@ fs::path romfs_root() {
     return p;
 }
 
-// "mount:/a/b" -> host path; empty when the mount is unknown.
+// "mount:/a/b" -> host path; empty when the mount is unknown, or the path would leave its folder (guest_path.h).
 fs::path resolve(const std::string& guest) {
     auto colon = guest.find(':');
     if (colon == std::string::npos) return {};
@@ -236,6 +238,11 @@ fs::path resolve(const std::string& guest) {
     if (it == g_mounts.end()) return {};
     std::string rest = guest.substr(colon + 1);
     while (!rest.empty() && (rest[0] == '/' || rest[0] == '\\')) rest.erase(0, 1);
+    if (!contain_guest_path(rest)) {
+        static std::atomic<int> lines{0};
+        if (lines++ < 10) log("fs: refused a path that leaves its folder: %s", guest.c_str());
+        return {};
+    }
     static const fs::path romfs = romfs_root();
     // The button icons of the chosen controller style (glyphs.cpp: a redrawn copy of the game's icon font).
     if (it->second == romfs && !rest.empty())
@@ -768,6 +775,20 @@ void MountCacheStorage(CPU& c) {  // (name, int index)
 // ---- add-on content (DLC): aoc/<index>/, from the game folder (one RomFS folder per add-on) -------------------------
 // nn::aoc answers with the indexes found there, nn::fs::MountAddOnContent mounts one of them. Without the folder the
 // game sees no add-on content, as on a console that never bought any.
+// Happy Home Paradise is add-on 1000 (the game mounts DLC01: from it only). 0.11 and 0.12.0 prepared it as aoc/1: read
+// as 1000 when it holds its RomFS directly (its Model folder, not empty: with a RomFS deeper in it, the game would take the add-on
+// for owned and not find its files) and aoc/1000 does not; left out when aoc/1000 is the one used.
+constexpr int kHappyHomeIndex = 1000;
+
+fs::path aoc_dir(int index) {
+    const fs::path aoc = data_root() / "aoc", p = aoc / std::to_string(index);
+    auto has_model = [](const fs::path& d) {
+        std::error_code ec;
+        return fs::directory_iterator(d / "Model", ec) != fs::directory_iterator();
+    };
+    return index == kHappyHomeIndex && !has_model(p) && has_model(aoc / "1") ? aoc / "1" : p;
+}
+
 std::vector<int> aoc_indexes() {
     std::vector<int> out;
     std::error_code ec;
@@ -776,7 +797,10 @@ std::vector<int> aoc_indexes() {
         std::string n = utf8(e.path().filename());
         if (!n.empty() && n.find_first_not_of("0123456789") == std::string::npos) out.push_back(std::stoi(n));
     }
+    if (std::error_code e2; fs::is_directory(aoc_dir(kHappyHomeIndex), e2))
+        std::replace(out.begin(), out.end(), 1, kHappyHomeIndex);
     std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
     return out;
 }
 
@@ -806,7 +830,7 @@ void QueryMountAddOnContentCacheSize(CPU& c) {  // Result (size_t*, int index)
 
 void MountAddOnContent(CPU& c) {  // Result (const char* name, int index, void* cache, size_t)
     std::lock_guard lk(g_fs);
-    fs::path p = data_root() / "aoc" / std::to_string(int(c.x[1]));
+    fs::path p = aoc_dir(int(c.x[1]));
     std::error_code ec;
     if (!fs::is_directory(p, ec)) {
         log("aoc: MountAddOnContent(%d): not imported", int(c.x[1]));
@@ -955,12 +979,14 @@ std::vector<std::string> romfs_mod_roots() {
 // As the game would read it without virtual files: from an enabled mod when one has it, else the RomFS (loose or
 // romfs.pak). Described here rather than in nx/runtime.h, whose text is part of NX_GAME_ABI.
 std::string read_game_file(const std::string& relative_to_romfs) {
-    std::string s;
-    fs::path p = romfs_root() / fs::u8path(relative_to_romfs);
+    std::string s, inside = relative_to_romfs;  // a name can come from a mod's .json (nookkit.cpp)
+    while (!inside.empty() && (inside[0] == '/' || inside[0] == '\\')) inside.erase(0, 1);
+    if (!contain_guest_path(inside)) return {};
+    fs::path p = romfs_root() / fs::u8path(inside);
     std::error_code ec;
     for (const fs::path& root : mod_roots())  // LayeredFS, as resolve()
-        if (fs::is_regular_file(root / fs::u8path(relative_to_romfs), ec)) {
-            p = root / fs::u8path(relative_to_romfs);
+        if (fs::is_regular_file(root / fs::u8path(inside), ec)) {
+            p = root / fs::u8path(inside);
             break;
         }
     std::string rel;

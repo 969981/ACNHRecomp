@@ -13,6 +13,8 @@
 //   pipeline.cpp     the setup as a child process (stages, progress, cancel) and starting the game
 #pragma once
 
+#include "ini.h"
+
 #include <cstdint>
 #include <string>
 #include <utility>
@@ -39,19 +41,6 @@ void pages_close_requested();                                // the window's clo
 bool pages_busy();                                           // something animates: draw at full rate
 
 // ---- a "section.key = value" file grouped under [section] headers, as config.cpp writes config.ini ----------
-
-class Ini {
-public:
-    void load(const std::string& path);  // a missing file is empty
-    bool save() const;
-    std::string get(const std::string& key, const std::string& fallback = "") const;
-    void set(const std::string& key, const std::string& value);
-    const std::string& path() const { return path_; }
-
-private:
-    std::string path_;
-    std::vector<std::pair<std::string, std::string>> entries_;  // file order
-};
 
 Ini& settings();  // launcher.ini (launcher_ini_path)
 
@@ -134,7 +123,8 @@ struct UpdateInfo {
     std::string asset_url, asset_sha256;  // its package for this computer and GitHub's SHA-256 of it ("" if none)
 };
 std::string current_version();  // "v0.6.1"
-void update_check_start();      // once per start, unless launcher.update_check = 0
+bool updated_elsewhere();       // RecompLauncher started this launcher: it installs the updates (recomplauncher.json)
+void update_check_start();      // once per start, unless launcher.update_check = 0 or updated_elsewhere()
 UpdateInfo update_info();
 // Installing the newer release over this one: its package downloaded, checked against GitHub's SHA-256, unpacked and
 // put in place of this folder's files (the ones in use renamed aside, removed at the next start); then a restart.

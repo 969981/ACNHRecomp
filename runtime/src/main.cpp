@@ -14,6 +14,8 @@
 
 #include "kernel.h"
 #include "platform.h"
+#include "save_lock.h"
+#include "save_storage.h"
 #include "types/module.h"
 
 #ifdef NX_GAME_DYNAMIC
@@ -154,6 +156,27 @@ static void nn_main(CPU& c) {
 #endif
     init_module(c, nx_module_main);
     game::after_init();
+    // Until the game ends: the launcher doesn't change islands meanwhile. One that is doing it now is waited for.
+    static SaveLock save_lock;
+    switch (save_lock.take(plat::data_root(), true, 30'000)) {
+        case SaveLock::Result::Held: break;
+        case SaveLock::Result::Busy:
+            log("save_lock: the launcher still uses the saves after 30 s");
+            plat::show_fatal("The Project Dodo launcher is still changing the island in play. Wait for it to finish, or "
+                             "close it, and start the game again. Nothing was changed.");
+            plat::exit_process(1);
+        case SaveLock::Result::Failed:
+            log("save_lock: %s", save_lock.error().c_str());
+            plat::show_fatal(("The game can't make sure that nothing else is changing the island, so it doesn't start. "
+                              "Nothing was changed.\n\n" + save_lock.error()).c_str());
+            plat::exit_process(1);
+        case SaveLock::Result::Unsupported: log("save_lock: this folder can't have locks"); break;
+    }
+    // Before the game makes an empty folder in its place, and starts a new island there.
+    if (std::string why; !save_storage::recover(plat::data_root(), &why)) {
+        plat::show_fatal(("The island in play isn't in its folder, so the game doesn't start.\n\n" + why).c_str());
+        plat::exit_process(1);
+    }
     save_unlink::run_if_requested();  // "Fix Save Linked Account" restarted us: before the game opens the save
     log("entering nnMain");
     discord_presence_start();  // [discord] in config.ini; enabled = 0 turns it off

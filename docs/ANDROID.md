@@ -18,7 +18,7 @@ XCI are ever used.
 1. With your emulator, extract the ExeFS and the RomFS of your own copy of the game, with update 3.0.3 (Ryujinx:
    right-click the game, *Extract Data* > *ExeFS*, then *RomFS*; yuzu or Eden: *Dump RomFS*, and *Dump ExeFS* in the
    debug settings), into one folder as `exefs/` and `romfs/`; the add-on (Happy Home Paradise), extracted the same
-   way, as `aoc/1/` beside them or picked on the phone.
+   way, as `aoc/1000/` beside them or picked on the phone.
 2. Copy that folder to the phone (about 11 GB; e.g. to `ACNH` on the memory card).
 3. Install `ACNHRecomp-<version>-android.apk` from the
    [releases](https://github.com/Nycolazs/ACNHRecomp/releases), open **Project Dodo**, choose *Choose the game folder*
@@ -214,7 +214,12 @@ Benchmarks: `NX_TIME_OFFSET=<seconds>` in `config.txt` moves the game's clock, f
 ## GPU driver
 
 *Settings > Video > GPU driver* (`video.gpu_driver` in `config.ini`, `NX_GPU_DRIVER` in `config.txt`) chooses the
-Vulkan driver; it applies after a restart:
+Vulkan driver; it applies after a restart. If the game ends by itself two starts in a row before it has run for 20
+seconds with another driver (from its first picture), it goes back to the last driver that worked, or to Automatic, and
+says so. Leaving the game or going to another app doesn't count, and neither does `NX_GPU_DRIVER`. A driver that
+shows a wrong picture (black or noise), or fails later, has to be changed by hand; one that ran for those 20 seconds
+counts as working. Android ending
+the game for lack of memory can look like a driver that ends it; the game's own memory limit doesn't count:
 
 - **Automatic** (default): the bundled Turnip on Adreno 6xx/7xx; the phone's own driver on Adreno 8xx (the bundled
   Turnip draws only noise there), on Mali and on Xclipse.

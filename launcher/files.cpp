@@ -13,6 +13,7 @@
 #include <fstream>
 #include <sstream>
 
+#include "ini_file.h"
 #include "ini_key.h"
 #include "inputs.h"
 #include "ui/i18n.h"
@@ -195,65 +196,6 @@ std::string translate(const std::string& key, const std::vector<std::string>& ar
 
 // ---- Ini ------------------------------------------------------------------------------------------------------
 
-void Ini::load(const std::string& path) {
-    path_ = path;
-    entries_.clear();
-    std::ifstream f(u8(path));
-    std::string line, section;
-    while (std::getline(f, line)) {
-        line = trim(line);
-        if (line.empty() || line[0] == '#' || line[0] == ';') continue;
-        if (line.front() == '[' && line.back() == ']') {
-            section = trim(line.substr(1, line.size() - 2));
-            continue;
-        }
-        size_t eq = line.find('=');
-        if (eq == std::string::npos) continue;
-        std::string k = trim(line.substr(0, eq)), v = trim(line.substr(eq + 1));
-        bool legacy = false;
-        k = nx::ini_full_key(section, k, &legacy);  // as the game reads it (runtime/src/ini_key.h)
-        if (legacy && get(k, "\x01") != "\x01") continue;
-        set(k, v);
-    }
-}
-
-bool Ini::save() const {
-    std::error_code ec;
-    fs::create_directories(u8(parent_dir(path_)), ec);
-    std::vector<std::string> sections;
-    for (const auto& [k, v] : entries_) {
-        std::string s = k.substr(0, k.find('.'));
-        if (std::find(sections.begin(), sections.end(), s) == sections.end()) sections.push_back(s);
-    }
-    std::ofstream f(u8(path_ + ".tmp"), std::ios::trunc);
-    if (!f) return false;
-    f << "# Project Dodo settings\n";
-    for (const auto& s : sections) {
-        f << "\n[" << s << "]\n";
-        for (const auto& [k, v] : entries_)
-            if (k.compare(0, s.size() + 1, s + ".") == 0) f << k.substr(s.size() + 1) << " = " << v << "\n";
-    }
-    f.close();
-    if (!f) return false;
-    fs::rename(u8(path_ + ".tmp"), u8(path_), ec);
-    return !ec;
-}
-
-std::string Ini::get(const std::string& key, const std::string& fallback) const {
-    for (const auto& [k, v] : entries_)
-        if (k == key) return v;
-    return fallback;
-}
-
-void Ini::set(const std::string& key, const std::string& value) {
-    for (auto& [k, v] : entries_)
-        if (k == key) {
-            v = value;
-            return;
-        }
-    entries_.emplace_back(key, value);
-}
-
 Ini& settings() {
     static Ini ini;
     return ini;
@@ -400,7 +342,8 @@ FileCheck check_file(Kind kind, const std::string& path) {
     size_t addons = 0;
     if (!g.aoc.empty())
         for (const auto& e : fs::directory_iterator(g.aoc, ec))
-            if (e.is_directory(ec)) addons++;
+            if (e.is_directory(ec) && str(e.path().filename()).find_first_not_of("0123456789") == std::string::npos)
+                addons++;  // not a <n>.old kept by the preparation
     std::string extra = addons ? trf("launcher.game.addons", std::to_string(addons)) : std::string();
     for (const KnownBuild& k : kBuilds)
         if (id == k.id) return ok(Status::Ok, trf("launcher.ok.game", k.version) + extra);

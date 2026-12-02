@@ -21,6 +21,8 @@
 
 namespace nx {
 
+void ssl_report();  // hle_ssl.cpp
+
 namespace {
 
 constexpr uint32_t kNifmNoNetwork = (3400u << 9) | 110u;  // nifm error "network not available"
@@ -95,6 +97,7 @@ void online_error(const std::string& code) {
         log("online: on Windows, its firewall may also drop the other player's packets (a declined or hidden prompt, or "
             "a block rule for this program's path): Windows Security > Firewall > Allow an app");
 #endif
+    ssl_report();
     hostnet_report();
     ui::ui_notice(ui::trf("online.error.notice", code));
 }
@@ -112,11 +115,16 @@ void show_error(CPU& c) {
         log("nn::err::%s variant %08x %08x %08x %08x (lr %s)", hle_current_name(), words[0], words[1], words[2],
             words[3], describe(c.x[30]).c_str());
         if (words[0] == 2) online_error(error_code_text(words[1], words[2]));  // as in players' logs: 2, 2618, 513
+        // 1: a Result (0x1778db in a player's log). Module 219 is ens, the game's own online requests (Orville, the
+        // design portal); other modules' Results can be about something else.
+        if (words[0] == 1 && (words[1] & 0x1ff) == 219) online_error(result_code_text(words[1]));
         return;
     }
     // Online errors (2306-xxxx, 2618-xxxx): the Nextendo wiki's error pages explain them by code.
     log("nn::err::%s(%#llx)%s", hle_current_name(), (unsigned long long)code,
         nextendo::is_nextendo() ? (nextendo::signed_in() ? " [Nextendo signed in]" : " [Nextendo not signed in]") : "");
+    if (std::strstr(hle_current_name(), "ShowErrorENS_6Result") && (code & 0x1ff) == 219)
+        online_error(result_code_text(uint32_t(code)));  // the same, given as a Result alone
     if (std::strstr(hle_current_name(), "9ErrorCode")) online_error(error_code_text(uint32_t(code), uint32_t(code >> 32)));
 }
 

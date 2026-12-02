@@ -1,6 +1,9 @@
 <div align="center">
 
-<img src="./assets/acnhrecomp.png" alt="The Project Dodo emblem" height="160">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/logo-dark.svg">
+  <img src="./assets/logo.svg" alt="Project Dodo's logo: a cream dodo on a green tile" height="200">
+</picture>
 
 # Project Dodo — New Horizons Recomp
 
@@ -209,7 +212,34 @@ with Nextendo; 2.0.7 and 1.0.0 play
 with picture, sound and the mouse; any other version is built as it is ([docs/VERSIONS.md](docs/VERSIONS.md)). The
 setup links to this folder instead of copying it: keep it where it is.
 
-### Computer
+### To play
+
+With a package from the [releases](#downloads), you don't need a compiler, nor what
+[building from source](#to-build-from-source) needs.
+
+| System | What the package needs |
+|---|---|
+| Windows 10 or 11, x64 | A CPU with SSE4.2 (faster with AVX2); a GPU whose driver has Vulkan 1.3 |
+| Linux, x86-64 | The same, and glibc 2.35 or newer (Ubuntu 22.04, Fedora 36, Debian 12 and newer) |
+| macOS 15 or newer | Apple Silicon (M1 or newer). Intel Macs aren't supported |
+| Android 10 or newer | Snapdragon with an Adreno 6xx or newer GPU and an ARMv8.2 processor ([docs/ANDROID.md](docs/ANDROID.md)). Some Mali phones work, but they have known problems ([#94](https://github.com/Nycolazs/ProjectDodo/issues/94)) |
+
+**Space:** the game's files are about 10.5 GB, and preparing needs more. On a computer, the launcher checks the free
+space before it starts. On a phone, preparing needs about 15 GB free, or about 5 GB when the extracted folder itself
+becomes the game folder.
+
+**There are no tested minimum or recommended specifications for 30 or 60 FPS yet**, nor a tested minimum of memory.
+The speed depends a lot on the place. These are what players reported, or what their logs showed, with 0.12.0. They
+are examples, not promises:
+
+| Hardware | Result |
+|---|---|
+| i5-10400F, RX 6600 (Bazzite) | 60 FPS by the waterfalls, in Happy Home Paradise too; some flicker (like [#79](https://github.com/Nycolazs/ProjectDodo/issues/79)) |
+| i7-9700, RTX 2070 (Windows, 2560×1440) | 59 FPS or more in about 80% of the readings; drops in some places, where the processor seems to be the limit ([#97](https://github.com/Nycolazs/ProjectDodo/issues/97)) |
+| POCO F4 (Snapdragon 870) | About 15 FPS in heavy scenes |
+| Moto G15 (Mali) | Preparing and the game work; speed not reported |
+
+### To build from source
 
 | | Linux (x86-64) | macOS (Apple Silicon, untested) |
 |---|---|---|
@@ -321,6 +351,29 @@ driver is the one requirement. The packages are made by the repository's **Build
 `tools/package_release_*.sh`; the icons are in `assets/`).
 
 The sections below are for building from this repository instead (developers, other versions of the game).
+
+### With RecompLauncher
+
+From the first release after 0.12.0, the desktop packages also work with
+[RecompLauncher](https://recomplauncher.com), a launcher for PC recomps made by someone else. It installs and updates
+the package, prepares the game from your own extracted copy (a folder with `exefs/` and `romfs/`, update 3.0.3; the
+add-on is optional), starts it, and shows some of its settings. `recomplauncher.json` tells it how. **Packages (NSP,
+XCI) and keys are never asked for.** This has not been tried with RecompLauncher itself yet, on any system.
+
+- **It prepares a game folder of its own** (`recompdata/game` in its folder for the game), so an island you already
+  have is not in it. Use **Back up now** or **Export** in the old game's *Saves* page, then **Import** it in the new
+  one. Keep the old game folder until your island is there.
+- **Saves:** RecompLauncher makes its own copies of your saves and profiles, this computer's list of players
+  (`users.txt`) and `config.ini`, and of the saves in its cloud too when you sign in to it. Your Nextendo account's file
+  and keys are not in what it is given to copy. Before you uninstall the game in RecompLauncher, copy
+  `recompdata/game/user` somewhere else, and choose to keep your saves: its copies don't include the backups
+  (`user/backups`).
+- **Keep your extracted files.** After the preparation, RecompLauncher's *Free Up Space* can move the folders you chose
+  for your copy and the add-on **to the trash, whole**. A later version may need them again (to convert the shaders).
+- **Privacy:** `users.txt` can hold the first 10 characters of your account name on this computer. The game's log can
+  hold that name, folder names and your Nextendo user name. A report that you send from RecompLauncher can include the
+  log by itself, and more of it than its window shows. Look at `recompdata/game/nx_play.log` before you send one.
+- **Updates:** when RecompLauncher starts Project Dodo's own launcher, that one leaves updates to it.
 
 ### From the repository, with the launcher
 
@@ -443,7 +496,7 @@ Useful environment variables (they take precedence over `config.ini`):
 | `NX_AUDIO_REVERB=0` | Bypass the audio reverb |
 | `NX_MUTE=1` | No sound |
 | `NX_LOG=<file>` | Runtime log (default `private/acnh/nx_play.log`) |
-| `NX_MEM_LIMIT_GB=<n>` | Stop the process above this memory use (Linux preset default: 10) |
+| `NX_MEM_LIMIT_GB=<n>` | Stop the process above this memory use (default on Linux: 10) |
 | `NX_HEADLESS=1` | No window (automated tests) |
 
 Debugging switches are listed in [docs/STATUS.md](docs/STATUS.md).
@@ -497,6 +550,7 @@ restart are marked on the screen. Environment variables set on the command line 
 | `input.swap_xy` | `0`, `1` (Android: a controller whose X and Y arrive swapped) | |
 | `controls.glyphs` | `auto`, `switch`, `xbox`, `playstation` | |
 | `input.rumble` | `0`, `1` | |
+| `input.background` | `0`, `1` | Controllers work while another window is in front (not on Android; off by default) |
 | `input.deadzone` | `5`-`50` (percent) | |
 | `input.key.<action>` | An SDL key name | |
 
@@ -561,8 +615,17 @@ As on the Switch, *New Horizons* keeps one island per console. The save lives in
 `private/acnh/user/device_save/`. The game writes its first save at the end of the first day.
 
 The **launcher** can keep several **save profiles** under `private/acnh/user/profiles/` (each holds a copy of
-`device_save`). The profile you select on the home screen is swapped into `user/device_save` before Play. That is
+`device_save`). When you choose another profile, its island takes the place of `user/device_save`. That is
 separate from automatic **backups** in `user/backups/` (import, restore, and “Back up now” in the game settings).
+The island in play changes when you choose, make or import a profile, or delete the one in play. Opening the launcher
+and *Play* don't choose another one; they only finish sorting out a switch that was cut short. If it isn't known which
+profile the island in play is of, it gets a profile of its own, and the launcher says so. These changes don't work
+while the game is open, or while another launcher is changing the saves (where the folder's file system has locks; on
+others, close them yourself).
+When a profile's copy is replaced, the one before goes to `user/replaced/`. **Project Dodo never deletes anything
+there**, as nothing in a save tells two islands of the same name apart. The Saves window says how much space it takes:
+only delete copies there yourself when you are sure that you don't need them. To get one back, close everything and
+copy the `device_save` folder inside it somewhere else: the launcher can import that.
 Quit the game before switching profiles.
 
 From the **Saves** page you can import a save from:
@@ -577,7 +640,7 @@ From the **Saves** page you can import a save from:
 - **Before every import or restore, the current save is backed up** to `user/backups/<island> <id>/`, a folder per
   island (two islands with the same name share one). Per island, the 10 newest backups are kept, and "Back up now"
   makes one on demand. The game's own *Island Backup* makes automatic ones (`.auto`) at the start, at the title screen
-  and when quitting (not on Android), of which the 3 newest are kept apart from the others. The Saves tab lists every
+  and when quitting (on Android only with *Quit game* in the settings), of which the 3 newest are kept apart from the others. The Saves tab lists every
   island's backups.
 - Imports are staged next to the save folder and moved in at once, so a failure never leaves a half-written save.
 - After an import or restore, **quit and restart the game**, so it does not write the old island over the new one.

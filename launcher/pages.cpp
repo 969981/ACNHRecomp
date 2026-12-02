@@ -40,7 +40,9 @@
 #include "imgui_internal.h"
 
 #include "mod_manager.h"
+#include "save_log.h"
 #include "save_profiles.h"
+#include "save_storage.h"
 
 #include "ui/i18n.h"
 #include "ui/theme.h"
@@ -250,7 +252,10 @@ std::string g_save_profile_active;
 bool g_saves_open = false;
 double g_saves_since = 0;
 std::string g_saves_delete_id;
-void select_save_profile(const std::string& id);
+std::string g_saves_partial_id;  // its save isn't whole: waits for the player's yes to start a new island
+nx::save_storage::Replaced g_saves_replaced;  // the copies kept in user/replaced/
+bool g_profiles_notice = false;  // g_banner says something about the islands: no start by itself
+void select_save_profile(const std::string& id, bool start_empty = false);
 std::vector<nx::mod_manager::ModInfo> g_mods;
 bool g_mods_open = false;
 double g_mods_since = 0;
@@ -358,11 +363,13 @@ void toast(const std::string& t) {
 
 // ---- persistence ----------------------------------------------------------------------------------------------
 
+// What the pages started with, or last saved: only the player's changes are saved (Ini::set_changed).
+std::string g_shown_game, g_shown_ptbr, g_shown_install;
 void save_files() {
     Ini& s = settings();
-    s.set("files.game", g_game.path);
-    s.set("files.ptbr", g_ptbr.path);
-    s.set("launcher.install", g_install);
+    s.set_changed("files.game", g_game.path, g_shown_game);
+    s.set_changed("files.ptbr", g_ptbr.path, g_shown_ptbr);
+    s.set_changed("launcher.install", g_install, g_shown_install);
     s.save();
 }
 
@@ -404,41 +411,22 @@ void refresh_mods() {
     g_mods = nx::mod_manager::list_mods(g_build.data);
 }
 
+// The profiles, and whose island is in play. The game folder knows (user/profiles/active.txt): launcher.save_profile
+// only says what it was. Nothing here changes islands: that setting can be another game folder's, or an old one.
 void refresh_save_profiles() {
     g_save_profiles.clear();
     g_save_profile_active.clear();
     if (*g_build_problem != 0) return;
-    std::string err;
-    if (!nx::save_profiles::ensure_migrated(g_build.data, &err)) {
+    std::string err, own;
+    if (!nx::save_profiles::ensure_migrated(g_build.data, &err, &own)) {
         g_banner = trf("launcher.profiles.switch_failed", err);
+        g_profiles_notice = true;
         return;
     }
-    std::string want = settings().get("launcher.save_profile");
-    if (want.empty()) want = nx::save_profiles::read_active_id(g_build.data);
-    if (want.empty()) want = "default";
     g_save_profiles = nx::save_profiles::list_profiles(g_build.data);
-    bool want_ok = false;
-    for (const nx::save_profiles::ProfileInfo& p : g_save_profiles)
-        if (p.id == want) want_ok = true;
-    if (!want_ok) {
-        want = nx::save_profiles::read_active_id(g_build.data);
-        if (want.empty()) want = "default";
-        settings().set("launcher.save_profile", want);
-        settings().save();
-    }
-    std::string active = nx::save_profiles::read_active_id(g_build.data);
-    if (want != active) {
-        if (!nx::save_profiles::activate_profile(g_build.data, want, &err)) {
-            g_banner = trf("launcher.profiles.switch_failed", err);
-            return;
-        }
-        settings().set("launcher.save_profile", want);
-        settings().save();
-    }
     g_save_profile_active = nx::save_profiles::read_active_id(g_build.data);
-    if (g_save_profile_active.empty()) g_save_profile_active = want;
-    if (g_save_profiles.empty()) g_save_profiles = nx::save_profiles::list_profiles(g_build.data);
-    if (settings().get("launcher.save_profile").empty()) {
+    if (!own.empty()) g_banner = trf("launcher.profiles.own", own), g_profiles_notice = true;
+    if (!g_save_profile_active.empty() && settings().get("launcher.save_profile") != g_save_profile_active) {
         settings().set("launcher.save_profile", g_save_profile_active);
         settings().save();
     }
@@ -588,6 +576,7 @@ void apply_picks() {
                 std::string err;
                 std::string id = nx::save_profiles::create_empty_profile(g_build.data, &err);
                 if (id.empty()) {
+                    refresh_save_profiles();
                     g_banner = trf("launcher.saves.import_failed", err);
                     break;
                 }
@@ -1784,7 +1773,10 @@ void page_build() {
         set_build(g_rebuild ? g_build.data : g_install, true);
         load_game_ini();
         g_page = Page::Done;
-        if (g_express) g_express = false, play();
+        if (g_express) {
+            g_express = false;
+            if (!g_profiles_notice) play();
+        }
         return;
     }
     const bool failed = s.finished && !s.cancelled, stopped = s.finished && s.cancelled;
@@ -2343,7 +2335,10 @@ void prep_stage_list(const PrepareState& s, bool failed) {
 // The heading's text when the preparation stopped on an error: where, and what to do.
 std::string prep_failure_text(const PrepareState& s) {
     if (s.rc == 2) return tr("launcher.prep.refused");
-    const char* hint = s.stage == kPrepCompile ? tr("launcher.prep.hint.compile")
+    // not the RomFS's fault, nor an antivirus's for sure: the details below say what it is
+    const bool blocked = prepare_blocked(s.error);
+    const char* hint = blocked ? tr("launcher.prep.hint.other")
+                     : s.stage == kPrepCompile ? tr("launcher.prep.hint.compile")
                      : s.stage == kPrepShaders ? tr("launcher.prep.hint.shaders") : tr("launcher.prep.hint.other");
     return trf("launcher.prep.failed", prep_stage_label(s.stage)) + " " + hint;
 }
@@ -2453,12 +2448,34 @@ void play() {
         return;
     }
     std::string err;
-    std::string profile = settings().get("launcher.save_profile", g_save_profile_active);
-    if (profile.empty()) profile = "default";
-    if (!nx::save_profiles::activate_profile(g_build.data, profile, &err)) {
-        g_banner = trf("launcher.profiles.switch_failed", err);
+    // The island in play, whatever profile is shown: Play never changes it. Only what a switch cut short left is
+    // settled here. The player reads what happened, and presses Play again.
+    static std::string told;
+    std::string unsettled, own;
+    const bool settled = nx::save_profiles::ensure_migrated(g_build.data, &unsettled, &own);
+    if (!own.empty()) {
+        refresh_save_profiles();
+        g_banner = trf("launcher.profiles.own", own), g_profiles_notice = true;
         return;
     }
+    if (!settled) {
+        nx::log("save_profiles: %s", unsettled.c_str());
+    }
+    // Without its folder, the game would start a new island there. When it isn't known which island is in play (a
+    // switch was cut short), it would save over one that the player may not mean.
+    namespace st = nx::save_storage;
+    const st::InPlay now = st::in_play(g_build.data);
+    const bool never = now == st::InPlay::Aside || now == st::InPlay::Unreadable ||
+                       (now == st::InPlay::Present && st::holds(st::device_dir(g_build.data)) == st::Holds::Unknown) ||
+                       (!settled && nx::save_profiles::switch_pending(g_build.data));
+    if (never && unsettled.empty())  // it changed since ensure_migrated
+        unsettled = st::path_utf8(st::device_dir(g_build.data)) + " can't be read or isn't there";
+    if (never || (!settled && unsettled != told)) {
+        told = unsettled;
+        g_banner = trf("launcher.profiles.unsettled", unsettled), g_profiles_notice = true;
+        return;
+    }
+    if (settled) told.clear();
     if (launch_game(g_build, err, g_window))
         g_opening_since = ImGui::GetTime(), start_sound_play();
     else
@@ -2582,13 +2599,22 @@ void hero(int icon, ImU32 color, float r) {
     ImGui::Dummy(ImVec2(w, 2 * r + S(14)));
 }
 
-void select_save_profile(const std::string& id) {
+void select_save_profile(const std::string& id, bool start_empty) {
     if (id == g_save_profile_active) return;
     std::string err;
-    if (!nx::save_profiles::activate_profile(g_build.data, id, &err)) {
+    bool partial = false;
+    g_saves_partial_id.clear();
+    if (!nx::save_profiles::activate_profile(g_build.data, id, &err, {}, start_empty, &partial)) {
+        refresh_save_profiles();  // what is in play now
+        if (partial) {  // asked on the Saves window
+            if (!g_profiles_notice) g_banner.clear();  // an older error; a notice about the islands stays
+            g_saves_partial_id = id, g_saves_open = true;
+            return;
+        }
         g_banner = trf("launcher.profiles.switch_failed", err);
         return;
     }
+    g_profiles_notice = false;
     settings().set("launcher.save_profile", id);
     settings().save();
     g_save_profile_active = id;
@@ -2862,6 +2888,9 @@ void addons_popup() {
 }
 
 void saves_popup() {
+    static bool saves_shown = false;  // counted once each time it opens: there can be many files
+    if (g_saves_open && !saves_shown) g_saves_replaced = nx::save_storage::replaced(g_build.data);
+    saves_shown = g_saves_open;
     if (g_saves_open) ImGui::OpenPopup("saves");
     ImGui::PushStyleVar(ImGuiStyleVar_Alpha, out_cubic((ImGui::GetTime() - g_saves_since) / 0.18));
     // Hide ImGui's square nav outline for the whole popup; tiles draw a rounded focus outline below.
@@ -2881,6 +2910,12 @@ void saves_popup() {
         ImGui::PushStyleColor(ImGuiCol_Text, col4(kInkSoft));
         ImGui::TextWrapped("%s", tr("launcher.profiles.hint"));
         ImGui::PopStyleColor();
+        if (!g_banner.empty()) {  // the page that shows it is behind this window: why a switch was refused, ...
+            ImGui::Dummy(ImVec2(0, S(4)));
+            ImGui::PushStyleColor(ImGuiCol_Text, col4(rgb(170, 70, 70)));
+            ImGui::TextWrapped("%s", g_banner.c_str());
+            ImGui::PopStyleColor();
+        }
         ImGui::Dummy(ImVec2(0, S(10)));
 
         const char* new_l = tr("launcher.profiles.new");
@@ -2888,6 +2923,8 @@ void saves_popup() {
         const char* close_l = tr("launcher.addons.close");
         float footer = S(56) + ImGui::GetFrameHeight();
         if (!g_saves_delete_id.empty()) footer += S(72);
+        if (!g_saves_partial_id.empty()) footer += S(96);
+        if (g_saves_replaced.count) footer += S(48);
         float grid_h = std::max(S(140), ImGui::GetContentRegionAvail().y - footer);
 
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(S(12), S(12)));
@@ -2905,8 +2942,9 @@ void saves_popup() {
             float avail = ImGui::GetContentRegionAvail().x, gap = S(12);
             const int cols = 2;
             float tile_w = (avail - gap * float(cols - 1)) / float(cols);
-            // Size tiles so roughly two rows fit in the visible grid.
-            float tile_h = std::max(S(100), (grid_h - S(24) - gap) / 2.f);
+            // Size tiles so roughly two rows fit in the visible grid, but never so low that the buttons cover the date:
+            // the grid scrolls.
+            float tile_h = std::max(S(118), (grid_h - S(24) - gap) / 2.f);
             float action_w = std::min(S(110), std::max(S(72), (tile_w - S(28)) / 2.f));
 
             for (size_t i = 0; i < g_save_profiles.size(); ++i) {
@@ -3011,6 +3049,26 @@ void saves_popup() {
         }
         ImGui::EndChild();
 
+        if (g_saves_replaced.count) {
+            ImGui::PushStyleColor(ImGuiCol_Text, col4(kInkSoft));
+            ImGui::TextWrapped("%s", trn("launcher.saves.replaced", {std::to_string(g_saves_replaced.count),
+                                                                     human_size(g_saves_replaced.bytes)}).c_str());
+            ImGui::PopStyleColor();
+        }
+        if (!g_saves_partial_id.empty()) {
+            ImGui::Dummy(ImVec2(0, S(6)));
+            ImGui::PushStyleColor(ImGuiCol_Text, col4(kInkSoft));
+            ImGui::TextWrapped("%s", trf("launcher.saves.partial_confirm", g_saves_partial_id).c_str());
+            ImGui::PopStyleColor();
+            ImGui::PushID("partial");
+            if (button(tr("launcher.saves.start_new"), kRed)) {
+                const std::string id = g_saves_partial_id;
+                select_save_profile(id, true);
+            }
+            ImGui::SameLine();
+            if (button(tr("common.no"), kWhite)) g_saves_partial_id.clear();
+            ImGui::PopID();
+        }
         if (!g_saves_delete_id.empty()) {
             ImGui::Dummy(ImVec2(0, S(6)));
             ImGui::PushStyleColor(ImGuiCol_Text, col4(kInkSoft));
@@ -3021,12 +3079,16 @@ void saves_popup() {
                 std::string id = g_saves_delete_id;
                 g_saves_delete_id.clear();
                 if (nx::save_profiles::delete_profile(g_build.data, id, &err)) {
+                    if (!g_profiles_notice) g_banner.clear();  // an older error; a notice about the islands stays
+                    if (g_saves_partial_id == id) g_saves_partial_id.clear();
                     refresh_save_profiles();
                     settings().set("launcher.save_profile", g_save_profile_active);
                     settings().save();
                     toast(tr("launcher.saves.deleted"));
-                } else
+                } else {
+                    refresh_save_profiles();
                     g_banner = trf("launcher.saves.delete_failed", err);
+                }
             }
             ImGui::SameLine();
             if (button(tr("common.no"), kWhite)) g_saves_delete_id.clear();
@@ -3037,9 +3099,10 @@ void saves_popup() {
         if (button(new_l, kBlue, true, pair_w)) {
             std::string err;
             std::string id = nx::save_profiles::create_empty_profile(g_build.data, &err);
-            if (id.empty())
+            if (id.empty()) {
+                refresh_save_profiles();
                 g_banner = trf("launcher.profiles.switch_failed", err);
-            else
+            } else
                 select_save_profile(id);
         }
         ImGui::SameLine();
@@ -3047,7 +3110,7 @@ void saves_popup() {
         align_right({close_l});
         if (button(close_l, kWhite) || ImGui::IsKeyPressed(ImGuiKey_Escape) ||
             ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false))
-            g_saves_open = false, g_saves_delete_id.clear(), ImGui::CloseCurrentPopup();
+            g_saves_open = false, g_saves_delete_id.clear(), g_saves_partial_id.clear(), ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
     ImGui::PopStyleColor();
@@ -3654,12 +3717,15 @@ void page_settings() {
     // The launcher's own: new releases looked for at each start (launcher.ini), and the version in use.
     {
         Ini& li = settings();
-        bool check = li.get("launcher.update_check", "1") != "0";
-        bool changed = toggle(tr("launcher.update.check"), &check);
-        if (changed) {
-            li.set("launcher.update_check", check ? "1" : "0");
-            li.save();
-            if (check) update_check_start();
+        if (updated_elsewhere()) {
+            text_small(tr("launcher.update.recomplauncher"));
+        } else {
+            bool check = li.get("launcher.update_check", "1") != "0";
+            if (toggle(tr("launcher.update.check"), &check)) {
+                li.set("launcher.update_check", check ? "1" : "0");
+                li.save();
+                if (check) update_check_start();
+            }
         }
         bool autostart = li.get("launcher.autostart", "1") != "0";
         bool autostart_changed = toggle(tr("launcher.autostart.setting"), &autostart);
@@ -3977,6 +4043,7 @@ void pages_init(SDL_Window* window) {
     g_install = s.get("launcher.install", default_install_dir());
     if (std::string g = s.get("files.game"); is_dir(g)) set_item(g_game, Kind::Game, g);
     if (std::string z = s.get("files.ptbr"); is_file(z)) set_item(g_ptbr, Kind::Mod, z);
+    g_shown_game = g_game.path, g_shown_ptbr = g_ptbr.path, g_shown_install = g_install;
     std::string build = s.get("launcher.build");
     if (!build.empty()) {
         set_build(build, false);
@@ -4141,14 +4208,14 @@ bool pages_draw(float scale, ImFont* title, ImFont* icons) {
     if (first) {
         first = false;
         if (g_express) pick(kPickGame);
-        if (g_autostart_at == -2) g_autostart_at = ImGui::GetTime() + 3;
+        if (g_autostart_at == -2) g_autostart_at = g_profiles_notice ? -1 : ImGui::GetTime() + 3;
         update_check_start();
     }
     g_autostart_ui = g_autostart_at >= 0;
     if (g_autostart_at >= 0) {
         // A new release found stops it too: the notice stays on the home page to be read.
         bool stop = g_page != Page::Home || ImGui::IsMouseClicked(0) || ImGui::IsMouseClicked(1) ||
-                    update_info().available;
+                    update_info().available || g_profiles_notice;
         for (int k = ImGuiKey_NamedKey_BEGIN; !stop && k < ImGuiKey_NamedKey_END; k++)
             if (ImGui::IsKeyPressed(ImGuiKey(k), false) && !(k >= ImGuiKey_ReservedForModCtrl && k <= ImGuiKey_ReservedForModSuper))
                 stop = true;
