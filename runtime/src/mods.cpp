@@ -230,7 +230,7 @@ std::string files_of(const std::string& mod) {
         if (it->path().extension() != ".luau") continue;
         const auto time = it->last_write_time(gone).time_since_epoch().count();
         const auto name = it->path().u8string();
-        files.insert(std::string(name.begin(), name.end()) + " " + std::to_string(time) + " " + std::to_string(it->file_size(gone)));
+        files.insert(std::string(name.begin(), name.end()) + " " + std::to_string(static_cast<long long>(time)) + " " + std::to_string(it->file_size(gone)));
     }
     std::string all;
     for (const std::string& file : files) all += file + "\n";
