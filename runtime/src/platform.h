@@ -202,8 +202,9 @@ void set_picture_box(float x, float y, float w, float h);
 // doing so now (it turned a key into a character lately), and while it is the keys stop driving the pad.
 void set_keyboard(uint64_t modifiers, const uint8_t keys[32]);
 bool keyboard_typing();
-// A game that can tell when its text entry is open says so each frame (games/acnh/v2_0_7.cpp): that decides typing
-// from then on, not the GetKeyCode guess (the game turns keys into characters whether its text entry is up or not).
+// A game that can tell when its text entry is open says so each frame (a text-entry hook in games/acnh/): that
+// decides typing from then on, not the GetKeyCode guess (the game turns keys into characters whether its text entry is
+// up or not).
 void keyboard_text_entry(bool open);
 bool keyboard_state_known();
 // The system's own text for the game's text entry (hle_hid.cpp GetKeyCode): each key press, whether text input was on

@@ -69,7 +69,7 @@ std::string wanted_mode() {
 }
 
 // ---- the game's cameras (game threads) ---------------------------------------------------------------------------
-// sead::LookAtCamera: pos +0x38, at +0x44, up +0x50; doUpdateMatrix (main+37e4624, 3.0.3 +37e4634) makes the view
+// sead::LookAtCamera: pos +0x38, at +0x44, up +0x50; doUpdateMatrix (main+37e4634) makes the view
 // matrix from them: z = normalize(pos - at), x = normalize(up x z), y = z x x, rows (axis, -axis . pos).
 struct LookAt {
     float pos[3], at[3], up[3];
@@ -169,7 +169,7 @@ std::shared_ptr<const TemporalFrame> snapshot() {
     return fr;
 }
 
-// main+37e4624 (3.0.2) / +37e4634 (3.0.3): sead::LookAtCamera::doUpdateMatrix(this = x0, Matrix34f* dst = x1).
+// main+37e4634: sead::LookAtCamera::doUpdateMatrix(this = x0, Matrix34f* dst = x1).
 void lookat_update(CPU& c) {
     if (!temporal_on()) return;
     const uint64_t cam = c.x[0];
@@ -183,8 +183,7 @@ void lookat_update(CPU& c) {
 
 }  // namespace
 
-NX_HOOK(0x37e4634, lookat_update);  // 3.0.3 (games/acnh/hooks-3.0.3.txt)
-void temporal_lookat_hook(CPU& c) { lookat_update(c); }  // 3.0.2's, shared with native60_diag.cpp
+NX_HOOK(0x37e4634, lookat_update);
 
 namespace {
 enum class Backend { None, Fsr, Dlss };

@@ -30,7 +30,7 @@ check(m["format"] == 1 and "game" not in m, "format 1, the copy in inputs")
 for i in m["inputs"]:
     check([f["type"] for f in i["formats"]] == ["folder"], f"input {i['id']}: a folder")
     check("shared" not in i and i.get("role") in ("game", "dlc"), f"input {i['id']}: no keys")
-builds = dict((v, b) for b, v in re.findall(r'\{"([0-9A-F]{32})", "([0-9.]+)"\}', text("launcher/files.cpp")))
+builds = dict((v, b) for b, v in re.findall(r'^([0-9A-F]{32})\s+([0-9.]+)', text("games/acnh/versions.txt"), re.M))
 check(m["inputs"][0]["check"]["nup_build_id"] == builds["3.0.3"], "the copy's build id is 3.0.3's")
 
 # RecompLauncher copies what is in "saves" and "config", to the player's account too: the saves and the player's

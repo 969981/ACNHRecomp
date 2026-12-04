@@ -79,18 +79,9 @@ uint64_t rd64(const uint8_t* p) { return uint64_t(rd32(p)) | uint64_t(rd32(p + 4
 
 // ---- the game folder -----------------------------------------------------------------------------------------
 
-// The builds of main the project knows (games/acnh/versions.txt: the first 16 bytes of main's ModuleId, at 0x40 of
-// the NSO): the version players know them by. Any other build is set up too, without the fixes at known addresses.
-struct KnownBuild {
-    const char* id;
-    const char* version;
-};
-constexpr KnownBuild kBuilds[] = {
-    {"FCD2BB238ABE99E925B4E452DF1F41F1", "3.0.2"},
-    {"FF1D1C05670DB6021C85B624A710B963", "3.0.3"},
-    {"0948E48778171EE6D5D7A65813ED5FCC", "2.0.7"},
-    {"7FC1BAFF976AECA414520CB89F4616CB", "1.0.0"},
-};
+// The build of main the project supports (games/acnh/versions.txt: the first 16 bytes of main's ModuleId, at 0x40 of
+// the NSO).
+constexpr const char* kBuild303 = "FF1D1C05670DB6021C85B624A710B963";
 
 // A child folder of `dir` named `name` in any case ("exefs", "ExeFS"), or "".
 fs::path child_dir(const fs::path& dir, const char* name) {
@@ -345,8 +336,7 @@ FileCheck check_file(Kind kind, const std::string& path) {
             if (e.is_directory(ec) && str(e.path().filename()).find_first_not_of("0123456789") == std::string::npos)
                 addons++;  // not a <n>.old kept by the preparation
     std::string extra = addons ? trf("launcher.game.addons", std::to_string(addons)) : std::string();
-    for (const KnownBuild& k : kBuilds)
-        if (id == k.id) return ok(Status::Ok, trf("launcher.ok.game", k.version) + extra);
+    if (id == kBuild303) return ok(Status::Ok, trf("launcher.ok.game", "3.0.3") + extra);
     return ok(Status::Warning, tr("launcher.warn.game_version") + extra);
 }
 
@@ -449,22 +439,19 @@ std::vector<Found> search_files(Kind kind, const std::vector<std::string>& near)
 
 BuildContents build_contents(const std::string& data) {
     BuildContents c;
-    // version.ini (tools/acnh_version.py): "version = 2.0.7"
+    // version.ini (tools/acnh_version.py): "version = 3.0.3"
     std::ifstream ini(u8(data + "/version.ini"));
     for (std::string l; std::getline(ini, l);) {
         size_t eq = l.find('=');
         if (eq != std::string::npos && trim(l.substr(0, eq)) == "version") c.version = trim(l.substr(eq + 1));
     }
-    // A prepared game folder (ACNHRecomp's or ACNHRecomp-Importer's): its game.ini has main's build id, the version
-    // from kBuilds
+    // A prepared game folder (ACNHRecomp's or ACNHRecomp-Importer's): its game.ini has main's build id
     if (c.version.empty()) {
         std::ifstream gi(u8(data + "/game.ini"));
         for (std::string l; std::getline(gi, l);) {
             size_t eq = l.find('=');
             if (eq == std::string::npos || trim(l.substr(0, eq)) != "build_id") continue;
-            std::string id = trim(l.substr(eq + 1));
-            for (const KnownBuild& k : kBuilds)
-                if (id == k.id) c.version = k.version;
+            if (trim(l.substr(eq + 1)) == kBuild303) c.version = "3.0.3";
         }
     }
     // The add-on content: aoc/<index>/, linked from the game folder (runtime/src/hle_fs.cpp mounts the same folders).

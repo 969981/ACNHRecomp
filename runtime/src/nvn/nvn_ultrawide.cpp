@@ -423,9 +423,9 @@ void uw_scan(uint64_t present) {
 }
 
 // ---- camera aspect -----------------------------------------------------------------------------------------------
-// The game draws its views through sead::PerspectiveProjection objects (acnh_types.h). ACNH 3.0.2's vtable is
+// The game draws its views through sead::PerspectiveProjection objects (acnh_types.h). Its vtable is
 // main+0x4a65608 (with NX_UW_SCAN every {fovy, sin, cos, tan, 16/9} on the heap sits 0xB0 into an object with that
-// vptr); its slot 11, doUpdateMatrix (main+37e5958), makes the projection matrix from near, tan(fovy / 2), aspect and
+// vptr); its slot 11, doUpdateMatrix (main+37e5968), makes the projection matrix from near, tan(fovy / 2), aspect and
 // offset whenever the object is dirty. An instruction hook on its first instruction (games/acnh/hooks.txt, x0 = this)
 // sets the aspect to k * 16/9 before the matrix is made: the Hor+ view (same vertical field of view, wider horizontal);
 // a narrower picture (k < 1) also gets a taller field of view, tan(fovy' / 2) = tan(fovy / 2) / k (Vert+). The fields
@@ -435,7 +435,7 @@ void uw_scan(uint64_t present) {
 // (shadow and cube-map views) is left alone; a field of view the game changes is followed. (Before the hook, the
 // objects were found by a heap scan every 2 s: 0.7-1.8 s of a core each time.)
 namespace {
-constexpr uint64_t kProjectionVtable = 0x4a65608;  // sead::PerspectiveProjection's vptr (main+, 3.0.2)
+constexpr uint64_t kProjectionVtable = 0x4a65608;  // sead::PerspectiveProjection's vptr (main+)
 constexpr uint64_t kLayerRenderer = 0x59e9268;     // agl::lyr::Renderer::sInstance (main+)
 struct Camera {
     bool skip = false;                     // not widened (see projection_update)
@@ -540,7 +540,7 @@ bool camera_off() {
     return off;
 }
 
-// main+37e5958, sead::PerspectiveProjection::doUpdateMatrix(this = x0, Matrix44f* dst = x1), before its first load.
+// main+37e5968, sead::PerspectiveProjection::doUpdateMatrix(this = x0, Matrix44f* dst = x1), before its first load.
 void projection_update(CPU& c) {
     const uint64_t object = c.x[0];
     if (camera_off() || !is_projection(object)) return;
@@ -549,9 +549,9 @@ void projection_update(CPU& c) {
     auto it = g_cams.find(object);
     if (it == g_cams.end()) {
         it = g_cams.emplace(object, Camera{}).first;
-        // The HUD's minimap renders the island through a camera of its own (updated from main+376d214 in 3.0.2,
-        // +0x10 in 3.0.3): widened, the map came out squeezed into the right of its frame. NX_UW_SKIP_LR=<offset>:
-        // another call site's cameras left alone too (bisecting).
+        // The HUD's minimap renders the island through a camera of its own (updated from main+376d224): widened, the
+        // map came out squeezed into the right of its frame. NX_UW_SKIP_LR=<offset>: another call site's cameras left
+        // alone too (bisecting).
         static const uint64_t skip_lr = std::getenv("NX_UW_SKIP_LR") ? std::strtoull(std::getenv("NX_UW_SKIP_LR"), nullptr, 16) : 0;
         const uint64_t lr = c.x[30] - kModuleBase;
         if (lr == 0x376d214 || lr == 0x376d224 || (skip_lr && lr == skip_lr)) it->second.skip = true;
@@ -572,7 +572,7 @@ void projection_update(CPU& c) {
     rewrite(object, it->second, k, false);  // made right after this: no need to mark it
 }
 
-// main+37e572c (3.0.3: +37e573c), sead::Projection::project(this, Vector3f* dst, const Vector3f& view_pos) once dst
+// main+37e573c, sead::Projection::project(this, Vector3f* dst, const Vector3f& view_pos) once dst
 // holds the point on screen (-1..1), before its epilogue (this = x20, dst = x19). The game places 2D things over the
 // world with it (the tool ring around the player); with temporal AA's jitter in the matrix they shook a pixel each
 // frame. The jitter is taken back out: an offset o makes the matrix's [0][2] / [1][2] 2 * o, which moves a point by
@@ -590,10 +590,8 @@ void projection_project(CPU& c) {
     dst[1] += 2.0f * (p->offset[1] - cam.offset_base[1]);
 }
 }  // namespace
-NX_HOOK(0x37e5958, projection_update);
-NX_HOOK(0x37e5968, projection_update);  // 3.0.3 (games/acnh/hooks-3.0.3.txt): the same function 0x10 further
-NX_HOOK(0x37e572c, projection_project);
-NX_HOOK(0x37e573c, projection_project);  // 3.0.3
+NX_HOOK(0x37e5968, projection_update);
+NX_HOOK(0x37e573c, projection_project);
 
 // ---- depth of field: the detect pass's texel grid -----------------------------------------------------------------
 // agl's DepthOfField draw (main+3834ac0) gives dof_mipmap_detect (fragment shader cca9d76236e34e13) the scene
@@ -620,10 +618,10 @@ void dof_detect_texel_size(CPU& c) {
     c.v[0].f32[0] = w, c.v[1].f32[0] = h, c.v[2].f32[0] = 1.0f / w, c.v[3].f32[0] = 1.0f / h;
 }
 }  // namespace
-NX_HOOK(0x38365a8, dof_detect_texel_size);  // 3.0.3 (games/acnh/hooks-3.0.3.txt); not in the other versions' lists
+NX_HOOK(0x38365a8, dof_detect_texel_size);
 
 // ---- UI projection -------------------------------------------------------------------------------------------------
-// sead::OrthoProjection (vtable main+0x4a65688): its doUpdateMatrix (main+37e5b5c, slot 11) makes the matrix from those
+// sead::OrthoProjection (vtable main+0x4a65688): its doUpdateMatrix (main+37e5b6c, slot 11) makes the matrix from those
 // whenever the object is dirty. The game's 2D layers (nn::ui2d layouts) are drawn through such projections of the 16:9
 // screen in layout units (-960..960 by 540..-540). An instruction hook on its first instruction (x0 = this) widens a
 // 16:9 one by k (or makes it taller by 1 / k), about its middle: the layouts then span the whole target, unstretched,
@@ -631,7 +629,7 @@ NX_HOOK(0x38365a8, dof_detect_texel_size);  // 3.0.3 (games/acnh/hooks-3.0.3.txt
 // change of k, and values the game sets again are followed. Projections of other shapes (shadow maps, square targets)
 // are left alone. NX_UW_ORTHO=0: off (the UI is then squeezed by its draws, nvn_draw.cpp).
 namespace {
-constexpr uint64_t kOrthoVtable = 0x4a65688;  // sead::OrthoProjection's vptr (main+, 3.0.2)
+constexpr uint64_t kOrthoVtable = 0x4a65688;  // sead::OrthoProjection's vptr (main+)
 struct Ortho {
     uint32_t set[4] = {};  // top, bottom, left, right written last
     float base[4] = {};    // the game's own
@@ -678,7 +676,7 @@ bool ortho_off() {
     return off;
 }
 
-// main+37e5b5c, sead::OrthoProjection::doUpdateMatrix(this = x0, Matrix44f* dst = x1), before its first load.
+// main+37e5b6c, sead::OrthoProjection::doUpdateMatrix(this = x0, Matrix44f* dst = x1), before its first load.
 void ortho_update(CPU& c) {
     const uint64_t object = c.x[0];
     if (ortho_off() || !is_ortho(object)) return;
@@ -698,8 +696,7 @@ void ortho_update(CPU& c) {
     rewrite_ortho(object, it->second, k, false);  // made right after this
 }
 }  // namespace
-NX_HOOK(0x37e5b5c, ortho_update);
-NX_HOOK(0x37e5b6c, ortho_update);  // 3.0.3 (games/acnh/hooks-3.0.3.txt): the same function 0x10 further
+NX_HOOK(0x37e5b6c, ortho_update);
 
 bool uw_ortho_on() { return !ortho_off(); }
 
@@ -770,7 +767,7 @@ void uw_cameras(uint64_t present) {
 }
 
 // ---- UI layouts ----------------------------------------------------------------------------------------------------
-// The UI is nn::ui2d. Its panes (ACNH 3.0.2's nn::ui2d::Pane, acnh_types.h, vtable main+474d1f8; Picture
+// The UI is nn::ui2d. Its panes (nn::ui2d::Pane, acnh_types.h, vtable main+474d1f8; Picture
 // main+474d418, Window main+474de58): Pane::Calculate (main+27d4c0, slot
 // 0x98; Picture, Window and TextBox call it first) makes the global matrix from them (main+27d74c): a pane whose
 // basePosition bits 4-5 / 6-7 name its parent's left/right or top/bottom edge is placed from the parent's size.

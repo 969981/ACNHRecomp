@@ -1,11 +1,9 @@
 // Animal Crossing: New Horizons (01006F8002326000): what the shared runtime needs to know about the game.
-// Any version builds (games/acnh/versions.txt, docs/VERSIONS.md); the addresses below are 3.0.2's (3.0.3 shares the
-// Phive guard's). The hooks only run in a build recompiled with a hook list that has them, and what runs without a
-// hook is applied only when main is a known build.
+// Made for update 3.0.3; the addresses below are its main's. The hooks run in main recompiled with games/acnh/hooks.txt,
+// and what runs without a hook is applied only when main is 3.0.3's.
 // The game draws through NVN; what we know about it is in docs/ACNH.md.
 #include <atomic>
 #include <cstring>
-#include <string_view>
 
 #include <nx/game.h>
 #include <nx/guest.h>
@@ -27,7 +25,7 @@ void smaa_install(uint64_t main);              // smaa.cpp
 const game::Info game::kInfo = {"acnh", "Animal Crossing: New Horizons", 0x01006F8002326000ull,
                                 "io.github.acnhrecomp", "private/acnh",
                                 0 /* main.npdm: no system resource */,
-                                // guiTouchManager::update (main+31c3b50) moves every touch 15 up: the UI then hits
+                                // guiTouchManager::update (main+31c3b60) moves every touch 15 up: the UI then hits
                                 // what the mouse points at.
                                 15};
 
@@ -38,19 +36,16 @@ uint64_t main_base() {
     return m ? m->base : 0;
 }
 
-// The known build whose budget table is in place (read before widen_budgets changes it), or null.
+// 3.0.3's budget table when it is in place (read before widen_budgets changes it), else null.
 const BudgetTable* budget_build() {
     static const BudgetTable* found = [] {
         const LoadedModule* m = module_at(find_symbol("nnMain"));
         if (!m) return static_cast<const BudgetTable*>(nullptr);
-        uint64_t base = m->base;
-        for (const BudgetTable& b : kBudgetTables) {
-            if (b.offset + sizeof b.values > m->size) continue;  // a smaller main (1.0.0 ends before 3.0.2's table)
-            bool same = std::memcmp(as<void>(base + b.offset), b.values, sizeof b.values) == 0;
-            if (same && b.code_at) same = ld<uint32_t>(base + b.code_at) == b.code_word;
-            if (same) return &b;
-        }
-        return static_cast<const BudgetTable*>(nullptr);
+        const BudgetTable& b = kBudget303;
+        if (b.offset + sizeof b.values > m->size) return static_cast<const BudgetTable*>(nullptr);
+        bool same = std::memcmp(as<void>(m->base + b.offset), b.values, sizeof b.values) == 0 &&
+                    ld<uint32_t>(m->base + b.code_at) == b.code_word;
+        return same ? &b : static_cast<const BudgetTable*>(nullptr);
     }();
     return found;
 }
@@ -94,21 +89,17 @@ NX_HOOK(0x6d659c, phive_half_built);
 void game::after_init() {
     const BudgetTable* b = budget_build();
     if (b) widen_budgets(*b);
-    else log("acnh: memory budget table of this build not known: left alone (docs/VERSIONS.md)");
-    // The play report wait's address and PlayReportMgr's layout are 3.0.3's (play_report_wait.cpp)
-    if (b && std::string_view(b->version) == "3.0.3") play_report_wait_install(main_base());
+    else log("acnh: main is not 3.0.3's: its memory budget table is left alone");
+    if (b) play_report_wait_install(main_base());
     else log("acnh: main is not 3.0.3's: the play report wait keeps its half-second sleeps");
-    // The font manager's update is 3.0.3's (font_swap.cpp)
-    if (b && std::string_view(b->version) == "3.0.3") font_swap_install(main_base());
+    if (b) font_swap_install(main_base());
     else log("acnh: main is not 3.0.3's: the button icons stay the boot ones");
-    // The sound system's address is 3.0.3's (audio_mute.cpp)
-    if (b && std::string_view(b->version) == "3.0.3") audio_mute_install(main_base());
+    if (b) audio_mute_install(main_base());
     else log("acnh: main is not 3.0.3's: the music, effects and dialog volumes are the game's own");
-    // agl's SMAA is turned on at 3.0.3's addresses (smaa.cpp)
-    if (b && std::string_view(b->version) == "3.0.3") smaa_install(main_base());
+    if (b) smaa_install(main_base());
     resource_sizes_install(*module_at(main_base()));
     // Script mods know 3.0.3's main only (modkit/games/acnh: its classes' vtables, fields and functions)
-    if (b && std::string_view(b->version) == "3.0.3")
+    if (b)
         mods_load(b->version, main_base(), kModkitLibs, sizeof kModkitLibs / sizeof *kModkitLibs);
     else
         log("acnh: main is not 3.0.3's: script mods are not loaded");

@@ -346,7 +346,7 @@ void read_pad(PadState& p) {
     // deleted the name being typed, a letter each time the thumb crossed that line (Discord, 0.8 and 0.9). So it runs
     // only past the ring (kRunOn) and after a moment there (kRunDelayNs): a push across a menu or the keyboard is
     // over before that. It stops back inside the ring (kRunOff), not at the same line, so a thumb resting near it does
-    // not press B again and again. Never while the game says its text entry is open (2.0.7: games/acnh/v2_0_7.cpp);
+    // not press B again and again. Never while the game says its text entry is open (plat::keyboard_text_entry);
     // input.touch_run = 0 (Settings > Controls) turns it off.
     constexpr float kRunOn = 1.3f, kRunOff = 1.1f;
     constexpr uint64_t kRunDelayNs = 250'000'000;
