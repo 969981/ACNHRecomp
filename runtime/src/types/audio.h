@@ -20,10 +20,22 @@ struct AudioOutParameter {
 };
 static_assert(sizeof(AudioOutParameter) == 0x8);
 
-// nn::audio::server's renderer. Its render system's execution mode moves between SDKs (hle_audio.cpp).
+struct RenderMode {
+    uint32_t execution_mode;
+    uint32_t rendering_device;
+};
+
+// nn::audio::server's render system: ExecuteAudioRendererRendering starts with ldp w8, w9, [x0, #0x48] and renders
+// only when both are 1 (manual mode, CPU device)
+struct AudioRenderSystem {
+    uint8_t _unk_0[0x48];
+    RenderMode mode;
+};
+static_assert(offsetof(AudioRenderSystem, mode) == 0x48);
+
 struct AudioRendererImpl {
     uint8_t _unk_0[0x60];
-    uint8_t system[1];  // the AudioRenderSystem (ExecuteAudioRendererRendering: add x0, x0, #0x60)
+    AudioRenderSystem system;  // AudioRendererImpl::ExecuteAudioRendererRendering: add x0, x0, #0x60
 };
 static_assert(offsetof(AudioRendererImpl, system) == 0x60);
 
@@ -90,11 +102,6 @@ static_assert(offsetof(DeviceSinkCommand, name) == 0x20);
 static_assert(offsetof(DeviceSinkCommand, buffers) == 0x128);
 static_assert(offsetof(DeviceSinkCommand, inputs) == 0x134);
 static_assert(sizeof(DeviceSinkCommand) == 0x148);  // its header's size
-
-struct RenderMode {
-    uint32_t execution_mode;
-    uint32_t rendering_device;
-};
 
 // os::SystemEventType of an inter-process event
 struct SystemEvent {

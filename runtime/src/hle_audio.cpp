@@ -280,10 +280,6 @@ void CreateAudioRendererManagerByHipc(CPU& c) {
 // the frame's commands and runs the sdk's own DSP command processor on the calling thread, and its render system
 // signals its own event, which has no kernel object in process. A guest thread of ours renders every
 // 5 ms and signals the game's event itself, then sends the frame's final mix to the host device.
-// Wonder's sdk (SDK 16.2) has no symbols for these, so they were fixed offsets; SDK 20 (ACNH) exports both, and the
-// symbol wins when it is there.
-constexpr uint64_t kRendererVtable = 0xd04910;     // sdk 16.2: vtable of the sf object wrapping AudioRendererImpl
-constexpr uint64_t kExecuteRendering = 0x20cac8;   // sdk 16.2: AudioRendererImpl::ExecuteAudioRendererRendering
 constexpr const char* kRendererVtableSym =
     "_ZTVN2nn2sf6detail38ObjectImplFactoryWithStatefulAllocatorINS0_13InterfaceInfoINS_5audio6detail14IAudioRenderer"
     "EE4_tABINS7_5_tO2NINS4_6server24AudioRendererManagerImpl17AudioRendererImplEE4typeES6_E4typeENS0_24StatefulAllocat"
@@ -305,21 +301,17 @@ bool renderer_running() {
     return !g_renderers.empty();
 }
 
-uint64_t sdk_base() {
-    static uint64_t base = [] {
-        const LoadedModule* m = module_at(find_symbol("nvnBootstrapLoader"));
-        return m ? m->base : 0;
-    }();
-    return base;
-}
-
 uint64_t renderer_vtable() {
-    static uint64_t v = [] { uint64_t a = find_symbol(kRendererVtableSym); return a ? a : sdk_base() + kRendererVtable; }();
+    static uint64_t v = find_symbol(kRendererVtableSym);
     return v;
 }
 
 uint64_t execute_rendering() {
-    static uint64_t f = [] { uint64_t a = find_symbol(kExecuteRenderingSym); return a ? a : sdk_base() + kExecuteRendering; }();
+    static uint64_t f = [] {
+        uint64_t a = find_symbol(kExecuteRenderingSym);
+        if (!a) fatal("audio: the sdk does not export %s", kExecuteRenderingSym);
+        return a;
+    }();
     return f;
 }
 
@@ -696,28 +688,11 @@ void OpenAudioRenderer(CPU& c) {
     log("audio: renderer opened (result %llx), impl %llx", (unsigned long long)rc, (unsigned long long)impl);
     if (!impl) return;
     // ExecuteAudioRendererRendering only renders in the manual execution mode on the CPU rendering device
-    // (AudioRenderSystem::GetExecutionMode / GetRenderingDevice == 1, at render system + 0x2d0 / + 0x2d4); the game
-    // opens the renderer in the automatic mode, where the ADSP renders on its own. Our 5 ms thread is that ADSP, so
-    // the renderer is switched to manual/CPU; otherwise every call failed with 0x40299 and nothing was ever rendered
-    // (streamed music never advanced, and the opening cutscene waited for it forever).
-    // Where the two fields are moves between SDKs (16.2: +0x2d0; 20.5: +0x48; ACNH 1.0.0: +0x2d8; 2.0.7: +0x2b8).
-    // The sdks that export AudioRenderSystem::GetExecutionMode have it as `ldr w0, [x0, #off]`; SDK 20.5 has no such
-    // symbol and AudioRenderSystem::ExecuteAudioRendererRendering starts by loading both with `ldp w8, w9,
-    // [x0, #off]`. The offset is read from whichever is there. Writing at a stale offset corrupts the render system
-    // (StartAudioRenderer then deadlocks on a mutex).
-    uint64_t system = uint64_t(as<AudioRendererImpl>(impl)->system);
-    uint64_t mode_off = 0x2d0;
-    if (uint64_t f = find_symbol("_ZNK2nn5audio6server17AudioRenderSystem16GetExecutionModeEv");
-        f && (ld<uint32_t>(f) & 0xFFC003FF) == 0xB9400000) {  // ldr w0, [x0, #imm12 * 4]
-        mode_off = uint64_t((ld<uint32_t>(f) >> 10) & 0xFFF) * 4;
-    } else if (uint64_t g = find_symbol("_ZN2nn5audio6server17AudioRenderSystem29ExecuteAudioRendererRenderingEv")) {
-        uint32_t w = ld<uint32_t>(g);
-        if ((w & 0xFFC003E0) == 0x29400000)  // ldp wT1, wT2, [x0, #imm7 * 4]
-            mode_off = uint64_t(int64_t(int32_t(w << 10) >> 25) * 4);
-    }
-    auto* mode = as<RenderMode>(system + mode_off);
-    log("audio: execution mode %u, rendering device %u (render system +%#llx) -> 1, 1",
-        mode->execution_mode, mode->rendering_device, (unsigned long long)mode_off);
+    // (AudioRenderSystem::mode, both 1); the game opens the renderer in the automatic mode, where the ADSP renders on
+    // its own. Our 5 ms thread is that ADSP, so the renderer is switched to manual/CPU; otherwise every call fails
+    // with 0x40299 and nothing is rendered.
+    auto* mode = &as<AudioRendererImpl>(impl)->system.mode;
+    log("audio: execution mode %u, rendering device %u -> 1, 1", mode->execution_mode, mode->rendering_device);
     *mode = {.execution_mode = 1, .rendering_device = 1};
     {
         std::lock_guard lk(g_renderers_lock);
