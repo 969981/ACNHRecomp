@@ -11,6 +11,7 @@
 #include <nx/runtime.h>
 
 #include "platform.h"
+#include "save_storage.h"
 
 namespace nx {
 
@@ -34,8 +35,10 @@ std::string hex_uid(uint64_t lo, uint64_t hi) {
 }
 
 void save_locked() {
-    std::ofstream f(users_path(), std::ios::trunc);
-    for (auto& u : g_users) f << hex_uid(u.lo, u.hi) << ' ' << u.nickname << '\n';
+    std::string text;
+    for (auto& u : g_users) text += hex_uid(u.lo, u.hi) + ' ' + u.nickname + '\n';
+    std::string why;
+    if (!save_storage::write_whole(users_path(), text, &why)) log("users: %s", why.c_str());
 }
 
 // The first user's nickname: NX_USER_NAME, else the host account's name, else "Player" (at most 10 characters,

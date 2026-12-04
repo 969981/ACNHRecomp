@@ -16,10 +16,7 @@
 #include "json.h"
 #include "save_log.h"
 #include "save_storage.h"
-
-#if defined(NX_HAVE_ZLIB)
-#include <zlib.h>
-#endif
+#include "zip.h"
 
 namespace fs = std::filesystem;
 
@@ -226,23 +223,13 @@ bool write_game_mods_key(const std::string& data_root, const std::string& text, 
     }
     if (sections.empty() && !value.empty()) sections.push_back("game");
 
-    fs::path tmp = u8_path(path_utf8(path) + ".tmp");
-    std::ofstream o(tmp, std::ios::trunc);
-    if (!o) return set_err(error, "cannot write config.ini"), false;
-    o << "# Project Dodo settings\n";
+    std::string o = "# Project Dodo settings\n";
     for (const std::string& s : sections) {
-        o << "\n[" << s << "]\n";
+        o += "\n[" + s + "]\n";
         for (const auto& [k, v] : entries)
-            if (k.compare(0, s.size() + 1, s + ".") == 0) o << k.substr(s.size() + 1) << " = " << v << "\n";
+            if (k.compare(0, s.size() + 1, s + ".") == 0) o += k.substr(s.size() + 1) + " = " + v + "\n";
     }
-    o.close();
-    if (!o) return set_err(error, "cannot write config.ini"), false;
-    fs::rename(tmp, path, ec);
-    if (ec) {
-        fs::remove(tmp, ec);
-        return set_err(error, "cannot replace config.ini: " + ec.message()), false;
-    }
-    return true;
+    return nx::save_storage::write_whole(path, o, error);
 }
 
 fs::path find_child(const fs::path& dir, bool (*named)(const std::string&)) {
@@ -357,124 +344,10 @@ bool ends_with_zip(const std::string& s) {
     return s.size() >= 4 && lower(s.substr(s.size() - 4)) == ".zip";
 }
 
-// ---- zip (slim copy of saves.cpp helpers; launcher-safe) --------------------
-
-uint16_t rd16(const unsigned char* p) { return uint16_t(p[0] | p[1] << 8); }
-uint32_t rd32(const unsigned char* p) { return uint32_t(p[0] | p[1] << 8 | p[2] << 16) | uint32_t(p[3]) << 24; }
-
-uint32_t crc32_of(const std::string& data) {
-    static const auto tbl = [] {
-        std::array<uint32_t, 256> t{};
-        for (uint32_t i = 0; i < 256; ++i) {
-            uint32_t c = i;
-            for (int k = 0; k < 8; ++k) c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
-            t[i] = c;
-        }
-        return t;
-    }();
-    uint32_t c = 0xFFFFFFFFu;
-    for (unsigned char b : data) c = tbl[(c ^ b) & 0xFF] ^ (c >> 8);
-    return c ^ 0xFFFFFFFFu;
-}
-
-bool read_at(std::ifstream& f, uint64_t off, size_t size, std::string& out) {
-    out.resize(size);
-    f.clear();
-    f.seekg(std::streamoff(off));
-    if (size) f.read(out.data(), std::streamsize(size));
-    return bool(f);
-}
-
-struct ZipEntry {
-    std::string name;
-    uint16_t flags = 0, method = 0;
-    uint32_t crc = 0, csize = 0, usize = 0, offset = 0;
-};
-
-bool safe_zip_name(std::string& n) {
-    std::replace(n.begin(), n.end(), '\\', '/');
-    if (n.empty() || n[0] == '/' || n.find(':') != std::string::npos) return false;
-    size_t pos = 0;
-    while (pos <= n.size()) {
-        size_t slash = n.find('/', pos);
-        if (slash == std::string::npos) slash = n.size();
-        if (slash - pos == 2 && n.compare(pos, 2, "..") == 0) return false;
-        pos = slash + 1;
-    }
-    return true;
-}
-
-bool zip_list(const fs::path& zip, std::vector<ZipEntry>& out, std::string* error) {
-    std::ifstream f(zip, std::ios::binary);
-    if (!f) return set_err(error, "cannot open " + path_utf8(zip)), false;
-    f.seekg(0, std::ios::end);
-    uint64_t size = uint64_t(f.tellg());
-    if (size < 22) return set_err(error, "not a zip file"), false;
-    size_t tail = size_t(std::min<uint64_t>(size, 22 + 0xFFFF));
-    std::string buf;
-    if (!read_at(f, size - tail, tail, buf)) return set_err(error, "cannot read the zip file"), false;
-    const auto* b = reinterpret_cast<const unsigned char*>(buf.data());
-    size_t eocd = std::string::npos;
-    for (size_t i = tail - 22 + 1; i-- > 0;)
-        if (rd32(b + i) == 0x06054b50) {
-            eocd = i;
-            break;
-        }
-    if (eocd == std::string::npos) return set_err(error, "not a zip file"), false;
-    uint16_t count = rd16(b + eocd + 10);
-    uint32_t cd_size = rd32(b + eocd + 12), cd_off = rd32(b + eocd + 16);
-    if (count == 0xFFFF || cd_size == 0xFFFFFFFF || cd_off == 0xFFFFFFFF)
-        return set_err(error, "zip64 not supported"), false;
-    if (uint64_t(cd_off) + cd_size > size) return set_err(error, "damaged zip file"), false;
-    std::string cd;
-    if (!read_at(f, cd_off, cd_size, cd)) return set_err(error, "cannot read the zip file"), false;
-    const auto* c = reinterpret_cast<const unsigned char*>(cd.data());
-    size_t pos = 0;
-    for (uint16_t i = 0; i < count; ++i) {
-        if (pos + 46 > cd.size() || rd32(c + pos) != 0x02014b50) return set_err(error, "damaged zip file"), false;
-        ZipEntry e;
-        e.flags = rd16(c + pos + 8);
-        e.method = rd16(c + pos + 10);
-        e.crc = rd32(c + pos + 16);
-        e.csize = rd32(c + pos + 20);
-        e.usize = rd32(c + pos + 24);
-        size_t nlen = rd16(c + pos + 28), xlen = rd16(c + pos + 30), clen = rd16(c + pos + 32);
-        e.offset = rd32(c + pos + 42);
-        if (pos + 46 + nlen + xlen + clen > cd.size()) return set_err(error, "damaged zip file"), false;
-        e.name.assign(cd, pos + 46, nlen);
-        pos += 46 + nlen + xlen + clen;
-        if (!safe_zip_name(e.name)) return set_err(error, "unsafe path in zip: " + e.name), false;
-        if (!e.name.empty() && e.name.back() == '/') continue;
-        if (e.name.rfind("__MACOSX/", 0) == 0) continue;
-        out.push_back(std::move(e));
-    }
-    return true;
-}
-
-bool zip_inflate(const std::string& in, std::string& out, std::string* error) {
-#if defined(NX_HAVE_ZLIB)
-    z_stream z{};
-    if (inflateInit2(&z, -MAX_WBITS) != Z_OK) return set_err(error, "zlib failed"), false;
-    z.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(in.data()));
-    z.avail_in = uInt(in.size());
-    z.next_out = reinterpret_cast<Bytef*>(out.data());
-    z.avail_out = uInt(out.size());
-    int r = inflate(&z, Z_FINISH);
-    bool ok = r == Z_STREAM_END && z.total_out == out.size();
-    inflateEnd(&z);
-    if (!ok) set_err(error, "damaged zip file (inflate)");
-    return ok;
-#else
-    (void)in;
-    (void)out;
-    return set_err(error, "deflated zip needs zlib; use an uncompressed zip or a folder"), false;
-#endif
-}
-
 // The shortest path prefix ending at .../<named>/ (case-insensitive), at most kMaxWrappers folders deep.
-Found zip_find_prefix(const std::vector<ZipEntry>& entries, bool (*named)(const std::string&), std::string* prefix) {
+Found zip_find_prefix(const std::vector<zip::Entry>& entries, bool (*named)(const std::string&), std::string* prefix) {
     std::set<std::string> prefixes;
-    for (const ZipEntry& e : entries) {
+    for (const zip::Entry& e : entries) {
         const std::string& n = e.name;
         size_t start = 0;
         for (int depth = 0; depth <= kMaxWrappers; ++depth) {
@@ -500,10 +373,10 @@ Found zip_find_prefix(const std::vector<ZipEntry>& entries, bool (*named)(const 
 }
 
 // The path prefix of the script mod in the zip: the folder of the shallowest main.luau, as zip_find_prefix.
-Found zip_find_script(const std::vector<ZipEntry>& entries, std::string* prefix) {
+Found zip_find_script(const std::vector<zip::Entry>& entries, std::string* prefix) {
     Found found = Found::None;
     std::ptrdiff_t depth = kMaxWrappers + 1;
-    for (const ZipEntry& e : entries) {
+    for (const zip::Entry& e : entries) {
         const size_t slash = e.name.rfind('/');
         const std::string folder = slash == std::string::npos ? std::string() : e.name.substr(0, slash + 1);
         const auto d = std::count(folder.begin(), folder.end(), '/');
@@ -516,35 +389,13 @@ Found zip_find_script(const std::vector<ZipEntry>& entries, std::string* prefix)
 }
 
 // The files of the pack around `prefix` (the folder that holds romfs/), relative to it.
-std::vector<std::string> zip_pack_files(const std::vector<ZipEntry>& entries, const std::string& prefix) {
+std::vector<std::string> zip_pack_files(const std::vector<zip::Entry>& entries, const std::string& prefix) {
     size_t slash = prefix.size() >= 2 ? prefix.rfind('/', prefix.size() - 2) : std::string::npos;
     std::string pack = slash == std::string::npos ? std::string() : prefix.substr(0, slash + 1);
     std::vector<std::string> out;
-    for (const ZipEntry& e : entries)
+    for (const zip::Entry& e : entries)
         if (e.name.compare(0, pack.size(), pack) == 0) out.push_back(e.name.substr(pack.size()));
     return out;
-}
-
-bool zip_read(std::ifstream& f, const ZipEntry& e, uint64_t& total, std::string& plain, std::string* error) {
-    if (e.flags & 1) return set_err(error, "encrypted zip entries are not supported"), false;
-    if (e.method != 0 && e.method != 8) return set_err(error, "unsupported zip compression in " + e.name), false;
-    total += e.usize;
-    if (total > kMaxZipBytes) return set_err(error, "zip too large for a mod"), false;
-    std::string head, data;
-    if (!read_at(f, e.offset, 30, head) || rd32(reinterpret_cast<const unsigned char*>(head.data())) != 0x04034b50)
-        return set_err(error, "damaged zip file"), false;
-    const auto* h = reinterpret_cast<const unsigned char*>(head.data());
-    uint64_t at = uint64_t(e.offset) + 30 + rd16(h + 26) + rd16(h + 28);
-    if (!read_at(f, at, e.csize, data)) return set_err(error, "damaged zip file"), false;
-    if (e.method == 0) {
-        if (e.csize != e.usize) return set_err(error, "damaged zip file"), false;
-        plain.swap(data);
-    } else {
-        plain.assign(e.usize, '\0');
-        if (!zip_inflate(data, plain, error)) return false;
-    }
-    if (crc32_of(plain) != e.crc) return set_err(error, "damaged zip file (CRC mismatch in " + e.name + ")"), false;
-    return true;
 }
 
 std::string read_file(const fs::path& p) {
@@ -568,23 +419,23 @@ bool is_script_file(const std::string& rel) {
     return l == kMetadata || l.rfind("romfs/", 0) == 0 || (l.size() > 5 && l.compare(l.size() - 5, 5, ".luau") == 0);
 }
 
-bool zip_extract_prefix(const fs::path& zip, const std::vector<ZipEntry>& entries, const std::string& prefix,
+bool zip_extract_prefix(const fs::path& zip, const std::vector<zip::Entry>& entries, const std::string& prefix,
                         const fs::path& dest, std::string* error, bool (*wanted)(const std::string&) = nullptr) {
     std::ifstream f(zip, std::ios::binary);
     if (!f) return set_err(error, "cannot open " + path_utf8(zip)), false;
     uint64_t total = 0;
     std::string plain;
-    for (const ZipEntry& e : entries) {
+    for (const zip::Entry& e : entries) {
         if (e.name.compare(0, prefix.size(), prefix) != 0) continue;
         if (wanted && !wanted(e.name.substr(prefix.size()))) continue;
-        if (!zip_read(f, e, total, plain, error) || !write_file(dest / u8_path(e.name.substr(prefix.size())), plain, error))
+        if (!zip::read(f, e, total, kMaxZipBytes, plain, error) || !write_file(dest / u8_path(e.name.substr(prefix.size())), plain, error))
             return false;
     }
     return true;
 }
 
 // The metadata beside what `prefix` is (romfs/, NookKit/), when there is any.
-bool zip_extract_metadata(const fs::path& zip, const std::vector<ZipEntry>& entries, const std::string& prefix,
+bool zip_extract_metadata(const fs::path& zip, const std::vector<zip::Entry>& entries, const std::string& prefix,
                           const fs::path& staging, std::string* error) {
     const size_t slash = prefix.size() >= 2 ? prefix.rfind('/', prefix.size() - 2) : std::string::npos;
     const std::string pack = slash == std::string::npos ? std::string() : prefix.substr(0, slash + 1);
@@ -684,8 +535,8 @@ bool import_from_folder(const std::string& data_root, const fs::path& src, std::
 // A zip: as a folder (main.luau, else romfs/, else NookKit/, else its *.json files).
 bool import_from_zip(const std::string& data_root, const fs::path& zip, std::string* out_id, bool* had_exefs,
                      std::string* error) {
-    std::vector<ZipEntry> entries;
-    if (!zip_list(zip, entries, error)) return false;
+    std::vector<zip::Entry> entries;
+    if (!zip::list(zip, entries, error)) return false;
     std::string prefix;
     Found script = zip_find_script(entries, &prefix);
     if (script == Found::Several) return set_err(error, "several main.luau in the zip; it must hold one mod"), false;
@@ -718,10 +569,10 @@ bool import_from_zip(const std::string& data_root, const fs::path& zip, std::str
     std::ifstream f(zip, std::ios::binary);
     uint64_t total = 0;
     std::vector<std::pair<std::string, std::string>> jsons;
-    for (const ZipEntry& e : entries) {
+    for (const zip::Entry& e : entries) {
         if (!ends_with_json(e.name) || lower(e.name.substr(e.name.rfind('/') + 1)) == kMetadata) continue;
         std::string plain;
-        if (!zip_read(f, e, total, plain, error)) return false;
+        if (!zip::read(f, e, total, kMaxZipBytes, plain, error)) return false;
         jsons.emplace_back(e.name.substr(e.name.rfind('/') + 1), std::move(plain));
     }
     if (jsons.empty()) return set_err(error, "no romfs/ folder in the zip"), false;

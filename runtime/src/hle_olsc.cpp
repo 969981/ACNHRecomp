@@ -30,6 +30,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -40,6 +41,7 @@
 #include "ipc.h"
 #include "kernel.h"
 #include "platform.h"
+#include "save_storage.h"
 #include "saves.h"
 #include "types/olsc.h"
 #include "ui/ui.h"
@@ -102,16 +104,11 @@ void save_state(const State& s) {
     const fs::path p = state_path();
     std::error_code ec;
     fs::create_directories(p.parent_path(), ec);
-    fs::path tmp = p;
-    tmp += ".new";  // not ".tmp": saves.cpp deletes those there as abandoned backups
-    {
-        std::ofstream out(tmp, std::ios::trunc);
-        out << "setting=" << s.setting << "\ncustom=" << s.custom << "\nbackup=" << s.backup << "\ntime=" << s.time
-            << "\nbackup_custom=" << s.backup_custom << "\nstamp=" << s.stamp << "\n";
-        if (!out) return;
-    }
-    fs::rename(tmp, p, ec);
-    if (ec) log("olsc: cannot write %s", utf8(p).c_str());
+    std::ostringstream out;
+    out << "setting=" << s.setting << "\ncustom=" << s.custom << "\nbackup=" << s.backup << "\ntime=" << s.time
+        << "\nbackup_custom=" << s.backup_custom << "\nstamp=" << s.stamp << "\n";
+    // ".new", not ".tmp": saves.cpp deletes those there as abandoned backups
+    if (!save_storage::write_whole(p, out.str(), nullptr, false, ".new")) log("olsc: cannot write %s", utf8(p).c_str());
 }
 
 void update_state(const std::function<void(State&)>& f) {

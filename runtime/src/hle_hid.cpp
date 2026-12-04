@@ -20,6 +20,7 @@
 #include "finger_queue.h"
 #include "mods.h"
 #include "platform.h"
+#include "save_storage.h"
 #include "types/hid.h"
 
 namespace nx::nvn {
@@ -102,12 +103,8 @@ void poll_live(std::vector<Scripted>& script) {
     // driver waits for its input to have played out in game frames, whatever the frame rate.
     static const bool frame_file = std::getenv("NX_LIVE_FRAME") != nullptr;
     if (frame_file) {
-        static const std::string out = data_root() + "/live_frame", tmp = out + ".tmp";
-        if (FILE* f = fopen_utf8(tmp, "wb")) {
-            std::fprintf(f, "%llu\n", (unsigned long long)g_frame.load());
-            std::fclose(f);
-            std::rename(tmp.c_str(), out.c_str());
-        }
+        static const auto out = std::filesystem::u8path(data_root() + "/live_frame");
+        save_storage::write_whole(out, std::to_string(g_frame.load()) + "\n");
     }
     if (!live_files()) return;
     static const std::string path = data_root() + "/input_live";

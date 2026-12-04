@@ -11,8 +11,11 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <string>
 #include <system_error>
+
+#include "save_storage.h"
 
 namespace nx {
 
@@ -89,20 +92,9 @@ private:
         return good_;
     }
     bool save() const {
-        std::filesystem::path tmp = file_;
-        tmp += ".tmp";
-        std::error_code ec;
-        {
-            std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-            f << good_ << '\n' << trying_ << '\n' << starts_ << '\n' << notice_ << '\n';
-            f.close();
-            if (!f) {
-                std::filesystem::remove(tmp, ec);
-                return false;
-            }
-        }
-        std::filesystem::rename(tmp, file_, ec);
-        return !ec;
+        std::ostringstream f;
+        f << good_ << '\n' << trying_ << '\n' << starts_ << '\n' << notice_ << '\n';
+        return save_storage::write_whole(file_, f.str());
     }
 };
 

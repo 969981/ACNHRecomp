@@ -1,8 +1,6 @@
 // <data root>/config.ini: see config.h.
 #include "config.h"
 
-#include <cerrno>
-
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
@@ -21,6 +19,7 @@
 #include "ini_file.h"
 #include "ini_key.h"
 #include "platform.h"
+#include "save_storage.h"
 
 #if !defined(_WIN32)
 extern char** environ;
@@ -390,38 +389,18 @@ bool config_save() {
         std::string s = e.key.substr(0, e.key.find('.'));
         if (std::find(sections.begin(), sections.end(), s) == sections.end()) sections.push_back(s);
     }
-    std::string tmp = path() + ".tmp";
-    FILE* f = plat::fopen_utf8(tmp, "wb");
-    if (!f) {  // logged once per reason: settings that "don't stay" (a folder that can't be written) show up in nx.log
-        static int logged = 0;
-        if (logged != errno) logged = errno, log("config: cannot write %s (%s): settings are not saved", tmp.c_str(), std::strerror(errno));
-        return false;
-    }
-    std::fprintf(f, "# Project Dodo settings (edited by the settings screen; F1 or Minus+Plus in game)\n");
+    std::string text = "# Project Dodo settings (edited by the settings screen; F1 or Minus+Plus in game)\n";
     for (const auto& s : sections) {
-        std::fprintf(f, "\n[%s]\n", s.c_str());
+        text += "\n[" + s + "]\n";
         for (const auto& e : g_entries)
-            if (e.key.compare(0, s.size() + 1, s + ".") == 0)
-                std::fprintf(f, "%s = %s\n", e.key.substr(s.size() + 1).c_str(), e.value.c_str());
+            if (e.key.compare(0, s.size() + 1, s + ".") == 0) text += e.key.substr(s.size() + 1) + " = " + e.value + "\n";
     }
-    // A full disk can show in an earlier write only, and not in fclose.
-    bool ok = std::fflush(f) == 0 && !std::ferror(f);
-    ok = std::fclose(f) == 0 && ok;
-    if (!ok) {
-        std::error_code ec;
-        std::filesystem::remove(std::filesystem::u8path(tmp), ec);
-        static bool logged_write = false;
-        if (!logged_write) logged_write = true, log("config: cannot write all of %s: settings are not saved", tmp.c_str());
-    }
-    if (ok) {  // std::filesystem::rename replaces the old file on Windows too (std::rename fails there if it exists)
-        std::error_code ec;
-        std::filesystem::rename(std::filesystem::u8path(tmp), std::filesystem::u8path(path()), ec);
-        ok = !ec;
-        static int logged_rename = 0;  // once per reason: the faster clock saves every 10 s
-        if (ec && logged_rename != ec.value())
-            logged_rename = ec.value(), log("config: cannot replace %s (%s): settings are not saved", path().c_str(), ec.message().c_str());
-    }
-    return ok;
+    std::string why;
+    if (save_storage::write_whole(std::filesystem::u8path(path()), text, &why)) return true;
+    // Logged once per reason (the faster clock saves every 10 s): settings that "don't stay" show up in nx.log.
+    static std::string logged;
+    if (logged != why) logged = why, log("config: %s: settings are not saved", why.c_str());
+    return false;
 }
 
 std::string config_get(const std::string& key, const std::string& fallback) {

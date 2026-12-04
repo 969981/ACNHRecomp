@@ -32,6 +32,7 @@
 // An integer is an Int (an Int64 past 32 bits), a number with a point or an exponent a Float.
 #include "nookkit.h"
 #include "json.h"
+#include "zip.h"
 
 #include <zstd.h>
 
@@ -527,14 +528,7 @@ std::string yaz0(const std::string& in, const std::string& header) {
     return out;
 }
 
-uint32_t crc32(const std::string& s) {
-    uint32_t c = 0xFFFFFFFF;
-    for (char ch : s) {
-        c ^= uint8_t(ch);
-        for (int k = 0; k < 8; k++) c = c >> 1 ^ (0xEDB88320 & (0 - (c & 1)));
-    }
-    return ~c;
-}
+using zip::crc32;
 
 bool decode_patch(const std::string& source, const Json& p, std::string& file, FilePatch& out, std::string& error) {
     if (p.kind != Json::Object) return error = "a patch isn't an object", false;

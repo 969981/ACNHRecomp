@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace nx::save_storage {
@@ -33,6 +34,10 @@ bool same_tree(const std::filesystem::path& a, const std::filesystem::path& b);
 // folder's own list of names (a rename).
 bool sync_tree(const std::filesystem::path& d, std::string* error);
 bool sync_dir(const std::filesystem::path& d, std::string* error);
+// `data` as the file `to`, whole or not at all: written beside it as <to><suffix>, then renamed over it. `sync`: on the
+// disk too (sync_dir) before the rename. On failure the old file stays and the temporary one is removed.
+bool write_whole(const std::filesystem::path& to, std::string_view data, std::string* error = nullptr, bool sync = false,
+                 const char* suffix = ".tmp");
 
 // Moves profile_dir's device_save (and its .size) to user/replaced/<profile>-<time>-<n>/ before something takes its
 // place. The program never deletes what is there: nothing in a save tells two islands of the same name apart, nor

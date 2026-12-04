@@ -15,6 +15,7 @@
 #include "nvn_pipeline.h"
 #include "nvn_vk.h"
 #include "platform.h"
+#include "save_storage.h"
 
 namespace nx::nvn {
 
@@ -74,15 +75,10 @@ void pipeline_cache_save() {
         size_t n = 0;
         if (p_vkGetPipelineCacheData(vk_device(), g_cache, &n, nullptr) == VK_SUCCESS && n > g_saved_size) {
             std::vector<uint8_t> data(n);
-            if (p_vkGetPipelineCacheData(vk_device(), g_cache, &n, data.data()) == VK_SUCCESS) {
-                std::string tmp = g_path + ".tmp";
-                if (FILE* f = plat::fopen_utf8(tmp, "wb")) {
-                    bool ok = std::fwrite(data.data(), 1, n, f) == n;
-                    ok = std::fclose(f) == 0 && ok;
-                    std::remove(g_path.c_str());
-                    if (ok && std::rename(tmp.c_str(), g_path.c_str()) == 0) g_saved_size = n;
-                }
-            }
+            if (p_vkGetPipelineCacheData(vk_device(), g_cache, &n, data.data()) == VK_SUCCESS &&
+                save_storage::write_whole(std::filesystem::u8path(g_path),
+                                          std::string_view(reinterpret_cast<const char*>(data.data()), n)))
+                g_saved_size = n;
         }
         g_saving = false;
     }).detach();

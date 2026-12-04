@@ -14,6 +14,7 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -22,6 +23,7 @@
 
 #include "config.h"
 #include "platform.h"
+#include "save_storage.h"
 #include "ui/ui.h"
 
 namespace nx {
@@ -170,20 +172,11 @@ size_t host_load_data(void*, const char* mod, char* text, size_t size) {
 // Whole or not at all: a new file, then in the old one's place
 void host_save_data(void*, const char* mod, const char* text, size_t size) {
     const auto path = data_file(mod);
-    auto part = path;
-    part += ".part";
     std::error_code ec;
     std::filesystem::create_directories(path.parent_path(), ec);
-    {
-        std::ofstream file(part, std::ios::binary | std::ios::trunc);
-        file.write(text, std::streamsize(size));
-        if (!file.flush()) {
-            log("mods: %s's game.data was not saved", mod);
-            return;
-        }
-    }
-    std::filesystem::rename(part, path, ec);
-    if (ec) log("mods: %s's game.data was not saved: %s", mod, ec.message().c_str());
+    std::string why;
+    if (!save_storage::write_whole(path, std::string_view(text, size), &why, false, ".part"))
+        log("mods: %s's game.data was not saved: %s", mod, why.c_str());
 }
 
 std::string field(std::string text) {
