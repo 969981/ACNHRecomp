@@ -711,7 +711,6 @@ bool export_save(const std::string& to, std::string* written, std::string* error
                 return set(error, "folder not found: " + utf8(dest.parent_path())), false;
             fs::path tmp = u8(to + ".tmp");
             if (!zip_write(src, tmp, error)) return fs::remove(tmp, ec), false;
-            fs::remove(dest, ec);  // rename does not replace an existing file on Windows
             fs::rename(tmp, dest, ec);
             if (ec) return fs::remove(tmp, ec), set(error, "cannot write " + to), false;
         } else {
