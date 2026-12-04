@@ -113,11 +113,12 @@ std::string auto_empty(const std::string& v) { return v == "auto" ? "" : v; }
 std::string off_empty(const std::string& v) { return v == "off" ? "" : v; }
 std::string game_empty(const std::string& v) { return v == "game" ? "" : v; }
 
-// pt-BR is not a console language: the fan translation replaces the European Spanish files, so the console
-// language becomes "es" and the translation's files are layered over the RomFS (hle_fs.cpp, game.mods).
+// pt-BR / vi are not console languages: pt-BR layers over European Spanish ("es") and Vietnamese layers over
+// European Dutch ("nl"); the selected translation's files are layered over the RomFS (hle_fs.cpp, game.mods).
 std::string game_language(const std::string& v) {
     if (v.empty() || v == "auto") return "";
     if (v == "pt-BR") return "es";
+    if (v == "vi") return "nl";
     return v;
 }
 std::string handheld(const std::string& v) { return v == "handheld" ? "1" : "0"; }
@@ -202,8 +203,8 @@ const Preset* preset_named(const std::string& name) {
     return nullptr;
 }
 
-// "auto" (or no setting): the system's locale picks among the game's languages; Portuguese gets the pt-BR fan
-// translation when it is installed (the game itself has no Portuguese), else English.
+// "auto" (or no setting): the system's locale picks among the game's languages; Portuguese / Vietnamese get their
+// fan translation when installed (the game itself has neither), else English.
 std::string system_game_language() {
     // Android keeps the phone's language in the Java locale, not in LANG. Desktop builds report "" here and use the
     // variables below.
@@ -237,6 +238,11 @@ std::string system_game_language() {
         std::error_code ec;
         bool ptbr = std::filesystem::is_directory(std::filesystem::u8path(plat::data_root() + "/mods/ptbr/romfs"), ec);
         return ptbr ? "pt-BR" : "en-US";
+    }
+    if (lang == "vi") {
+        std::error_code ec;
+        bool vi = std::filesystem::is_directory(std::filesystem::u8path(plat::data_root() + "/mods/vi/romfs"), ec);
+        return vi ? "vi" : "en-US";
     }
     if (lang == "en") return region == "us" || region.empty() ? "en-US" : "en-GB";
     if (lang == "fr") return region == "ca" ? "fr-CA" : "fr";
@@ -354,28 +360,39 @@ void config_apply() {
             set_env_default(m.env, v);
         }
     }
-    // The pt-BR translation is a mod that goes with the language, and only with it: it replaces both Spanish
-    // languages' texts, so left in game.mods (by an older setup or by hand) the game showed Portuguese with Spanish
-    // chosen (#147). game.mods can list more, comma separated.
+    // The fan translations are mods that go with their language, and only with it: pt-BR's replaces both Spanish
+    // languages' texts and the Vietnamese one the Dutch texts, so left in game.mods (by an older setup or by hand) the
+    // game showed Portuguese with Spanish chosen (#147). game.mods can list more, comma separated.
+    struct Translation {
+        const char* mod;
+        const char* language;
+    };
+    static constexpr Translation kTranslations[] = {{"ptbr", "pt-BR"}, {"vi", "vi"}};
     std::string mods;
     {
         std::string listed;
-        bool seen = false;
+        bool seen[std::size(kTranslations)] = {};
         if (ConfigEntry* e = find("game.mods")) listed = e->value;
         for (size_t at = 0; at <= listed.size();) {
             const size_t comma = std::min(listed.find(',', at), listed.size());
             std::string name = listed.substr(at, comma - at);
             name.erase(0, name.find_first_not_of(" \t"));
             name.erase(name.find_last_not_of(" \t") + 1);
-            const bool keep = !name.empty() && (name != "ptbr" || game_lang == "pt-BR");  // where it was listed
-            if (keep && (name != "ptbr" || !seen)) mods += (mods.empty() ? "" : ",") + name;
-            seen |= name == "ptbr";
+            size_t t = 0;
+            while (t < std::size(kTranslations) && name != kTranslations[t].mod) t++;
+            const bool translation = t < std::size(kTranslations);
+            const bool keep = !name.empty() && (!translation || game_lang == kTranslations[t].language);  // where listed
+            if (keep && (!translation || !seen[t])) mods += (mods.empty() ? "" : ",") + name;
+            if (translation) seen[t] = true;
             at = comma + 1;
         }
-        if (game_lang == "pt-BR" && !seen) mods += mods.empty() ? "ptbr" : ",ptbr";
-        if (seen && game_lang != "pt-BR")
-            log("config: the pt-BR translation is listed in game.mods, but the game language is %s: not used",
-                game_lang.c_str());
+        for (size_t t = 0; t < std::size(kTranslations); t++) {
+            const Translation& tr = kTranslations[t];
+            if (game_lang == tr.language && !seen[t]) mods += (mods.empty() ? "" : ",") + std::string(tr.mod);
+            if (seen[t] && game_lang != tr.language)
+                log("config: the %s translation is listed in game.mods, but the game language is %s: not used",
+                    tr.language, game_lang.c_str());
+        }
     }
     if (const char* sf = std::getenv("NX_SPEEDFIX"); sf && sf[0] == '1')  // its parameter files go with its code
         mods = mods.empty() ? "speedfix60" : mods + ",speedfix60";

@@ -235,6 +235,9 @@ const Entry kEn[] = {
      "Lets you jump over rivers from the start, without the vaulting pole: the jump reaches across water, as "
      "with the river-jump mod. Applied in memory over the game's parameters, or the 60 FPS fix's. Takes effect "
      "at the next start."},
+    {"game.language.vi_note", "Vietnamese is a fan translation layered over the Dutch (Europe) texts."},
+    {"game.language.vi_missing",
+     "The Vietnamese translation package is not installed. Install it into mods/vi/romfs or via tools/setup_acnh.py --mod vi=<zip>."},
     {"ui.language", "Menu language"},
     {"ui.language.desc", "Language of this settings screen."},
     {"game.section.time", "Time"},
@@ -3271,6 +3274,9 @@ const Entry kVi[] = {
     {"game.language.ptbr_missing", "Chưa cài đặt gói bản dịch pt-BR. Hãy cài bằng lệnh tools/setup_acnh.py --mod ptbr=<zip>."},
     {"game.river_jump", "Nhảy qua sông"},
     {"game.river_jump.desc", "Cho phép nhảy qua sông ngay từ đầu, không cần sào nhảy: cú nhảy vươn qua mặt nước, giống bản mod nhảy qua sông. Được áp dụng trong bộ nhớ lên các thông số của trò chơi, hoặc của bản sửa 60 FPS. Có hiệu lực từ lần khởi động tiếp theo."},
+    {"game.language.vi_note", "Tiếng Việt là bản dịch cộng đồng được nạp đè lên gói ngôn ngữ tiếng Hà Lan (châu Âu)."},
+    {"game.language.vi_missing",
+     "Chưa cài gói Việt hóa. Hãy cài vào thư mục mods/vi/romfs hoặc dùng tools/setup_acnh.py --mod vi=<zip>."},
     {"ui.language", "Ngôn ngữ giao diện cài đặt"},
     {"ui.language.desc", "Ngôn ngữ hiển thị của màn hình cài đặt này."},
     {"game.section.time", "Thời gian"},
