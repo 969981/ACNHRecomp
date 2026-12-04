@@ -191,4 +191,29 @@ struct ClearContext {
     uint32_t buffer_index;  // from ClearTarget::base_index
 };
 
+// The play report thread (a sead::Thread, vtable main+4aa8798). Reports queue in a ring; its 'save' message
+// (main+3e29e74) hands each one to nn::prepo, then clears flags 0x1 (main+3e29d40).
+struct PlayReportThread {
+    uint8_t _unk_0[0x118];
+    int32_t written;  // ring index of the next report queued
+    int32_t taken;    // and of the next one handed on
+    uint32_t flags;   // 0x1 reports queued
+};
+static_assert(offsetof(PlayReportThread, written) == 0x118);
+static_assert(offsetof(PlayReportThread, taken) == 0x11c);
+static_assert(offsetof(PlayReportThread, flags) == 0x120);
+
+// Owns the play report thread (sInstance at main+5a05628)
+struct PlayReportMgr {
+    uint8_t _unk_0[8];
+    PlayReportThread* thread;
+    uint8_t _unk_10[8];
+    int64_t wait_from;  // system tick the last wait for the thread started (main+3e26e50)
+    uint8_t _unk_20[0x90];
+    uint32_t flags;  // 0x4 reports kept (main+3e29d40), 0x10 a wait is on (main+3e26e50)
+};
+static_assert(offsetof(PlayReportMgr, thread) == 0x8);
+static_assert(offsetof(PlayReportMgr, wait_from) == 0x18);
+static_assert(offsetof(PlayReportMgr, flags) == 0xb0);
+
 }  // namespace acnh

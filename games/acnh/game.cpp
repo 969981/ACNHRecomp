@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
+#include <string_view>
 
 #include <nx/game.h>
 #include <nx/guest.h>
@@ -18,6 +19,7 @@
 namespace nx {
 
 void resource_sizes_install(const LoadedModule& main);  // resource_sizes.cpp
+void play_report_wait_install(uint64_t main);  // play_report_wait.cpp
 
 const game::Info game::kInfo = {"acnh", "Animal Crossing: New Horizons", 0x01006F8002326000ull,
                                 "io.github.acnhrecomp", "private/acnh",
@@ -141,6 +143,9 @@ void game::after_init() {
     else log("acnh: memory budget table of this build not known: left alone (docs/VERSIONS.md)");
     if (b) bind_clears(*b);
     else log("acnh: main is not a known build: the clear-on-bind fix is left out (docs/VERSIONS.md)");
+    // The play report wait's address and PlayReportMgr's layout are 3.0.3's (play_report_wait.cpp)
+    if (b && std::string_view(b->version) == "3.0.3") play_report_wait_install(main_base());
+    else log("acnh: main is not 3.0.3's: the play report wait keeps its half-second sleeps");
     resource_sizes_install(*module_at(main_base()));
     mods_load(b ? b->version : "unknown", main_base(), kModkitLibs, sizeof kModkitLibs / sizeof *kModkitLibs);
 }

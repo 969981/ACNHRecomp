@@ -135,8 +135,9 @@ void nan_coords_module(std::vector<uint32_t>& code);  // NaN texture coordinates
 uint32_t vertex_int_kind(uint32_t nvn_format);
 bool patch_int_inputs(const std::vector<uint32_t>& in, const uint8_t kinds[16], std::vector<uint32_t>& out);
 // Constant buffer reads with a computed index (c[k][index]) are clamped to the 64 KB a bank can hold, and the
-// set 0 bindings read that way are returned: those are bound zero-padded to 64 KB (nvn_spirv_patch.cpp).
-bool clamp_uniform_indices(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, uint64_t* bindings);
+// set 0 bindings read that way are returned: those are bound zero-padded to 64 KB (nvn_spirv_patch.cpp). With no
+// `out`, only the bindings.
+bool clamp_uniform_indices(const std::vector<uint32_t>& in, std::vector<uint32_t>* out, uint64_t* bindings);
 // Storage buffer bindings the shader writes (nvn_spirv_patch.cpp).
 uint64_t written_storage_bindings(const ShaderInfo* s);
 uint64_t dynamic_uniform_bindings(const ShaderInfo* s);

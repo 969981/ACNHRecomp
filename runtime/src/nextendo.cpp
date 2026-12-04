@@ -766,16 +766,24 @@ bool refresh_session() {
     // threads can all ask at once. A caller that waited finds the token already fresh.
     static std::mutex refresh_mu;
     static uint64_t last_refresh = 0;  // under refresh_mu
+    static bool last_ok = false;
+    // A refresh token the server answered invalid_grant for never works again (until the next sign-in): asking again
+    // only makes whoever waits on it, such as the island load's EnsureIdTokenCacheAsync, wait for the answer.
+    static std::string refused;
     std::lock_guard rl(refresh_mu);
     Account a = account();
     if (a.refresh_token.empty()) return signed_in();
-    if (now_unix() - last_refresh < 60) return !a.access_token.empty();  // refreshed a moment ago, maybe while we waited
+    if (a.refresh_token == refused) return false;
+    if (now_unix() - last_refresh < 60) return last_ok;  // refreshed a moment ago, maybe while we waited
     last_refresh = now_unix();
     const std::string form = "grant_type=refresh_token&client_id=" + percent_encode(client_id()) +
                              "&refresh_token=" + percent_encode(a.refresh_token);
     Account n = a;  // identity, nex token and nsa survive a refresh
-    if (!exchange_token(form, n)) {
-        log("nextendo: access token refresh failed: %s", last_error().c_str());
+    last_ok = exchange_token(form, n);
+    if (!last_ok) {
+        const std::string e = last_error();
+        if (e.size() >= 15 && e.compare(e.size() - 15, 15, ": invalid_grant") == 0) refused = a.refresh_token;
+        log("nextendo: access token refresh failed: %s", e.c_str());
         return false;
     }
     set_account(n);

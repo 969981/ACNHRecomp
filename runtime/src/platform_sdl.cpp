@@ -101,7 +101,7 @@ bool sdl_start() {
     SDL_SetAppMetadata(NX_PRODUCT_NAME, NX_VERSION_STRING, "io.github.acnhrecomp");
     // Controllers while another window is in front: only when the player asks (F1 > Controls; off by default).
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, nx::config_get_bool("input.background", false) ? "1" : "0");
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_AUDIO)) {
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO)) {  // gamepads: sdl_main_loop
         std::fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
         return false;
     }
@@ -732,6 +732,9 @@ int vulkan_create_surface(void* instance, void* native_window, uint64_t* surface
 
 
 void sdl_main_loop() {
+    // Gamepads once the game runs: their subsystem takes ~0.3 s to start on Windows (device enumeration), which the
+    // boot then no longer waits for. On this thread, the one that samples them (sample_input).
+    if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) nx::fatal("SDL_InitSubSystem(gamepad): %s", SDL_GetError());
     for (;;) {
         SDL_Event e;
         while (SDL_PollEvent(&e)) {

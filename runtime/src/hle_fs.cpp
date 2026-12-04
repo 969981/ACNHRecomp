@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <map>
 #include <unordered_map>
+#include <unordered_set>
 #include <set>
 #include <memory>
 #include <mutex>
@@ -223,9 +224,30 @@ const std::vector<fs::path>& mod_roots() {
 // for (games/acnh/resource_sizes.cpp): one mod's knows nothing of the others' files.
 fs::path layered_file(const std::string& relative_to_romfs) {
     if (nookkit::resource_sizes_hooked && relative_to_romfs == "System/Resource/ResourceSizeTable.srsizetable") return {};
-    std::error_code ec;
-    for (const fs::path& root : mod_roots())
-        if (fs::path p = root / fs::u8path(relative_to_romfs); fs::is_regular_file(p, ec)) return p;
+    // '/' separators; ASCII case folded on Windows, whose file system matches names that way.
+    auto key = [](std::string s) {
+        std::replace(s.begin(), s.end(), '\\', '/');
+#ifdef _WIN32
+        for (char& ch : s)
+            if (ch >= 'A' && ch <= 'Z') ch = char(ch - 'A' + 'a');
+#endif
+        return s;
+    };
+    
+    static const std::vector<std::unordered_set<std::string>> files = [&] {
+        std::vector<std::unordered_set<std::string>> v;
+        for (const fs::path& root : mod_roots()) {
+            std::unordered_set<std::string>& set = v.emplace_back();
+            std::error_code ec;
+            for (fs::recursive_directory_iterator it(root, fs::directory_options::follow_directory_symlink, ec), end;
+                 !ec && it != end; it.increment(ec))
+                if (it->is_regular_file(ec)) set.insert(key(utf8(it->path().lexically_relative(root))));
+        }
+        return v;
+    }();
+    const std::string k = key(relative_to_romfs);
+    for (size_t i = 0; i < files.size(); i++)
+        if (files[i].count(k)) return mod_roots()[i] / fs::u8path(relative_to_romfs);
     return {};
 }
 
