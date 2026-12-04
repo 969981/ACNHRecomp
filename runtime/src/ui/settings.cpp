@@ -44,6 +44,7 @@
 #include "mods.h"
 #include "platform.h"
 #include "saves.h"
+#include "users.h"
 #include "ui/amiibo_importer.h"
 #include "ui/i18n.h"
 #include "ui/theme.h"
@@ -1474,6 +1475,41 @@ void do_import(const std::string& from) {
 
 double g_backups_listed = -100;  // when the Saves page last read the backups (-100: at once)
 
+// The island's players: the Switch users (users.cpp), one resident each. The game takes its user before its window
+// opens (svc_account.cpp, preselected_user_storage), so a pick counts from the next start, as on the console.
+void players_section(float bw) {
+    static UserInfo next = user_boot();
+    const UserInfo now = user_last_opened();
+    auto pick = [&](const UserInfo& u) {
+        user_set_next(u.lo, u.hi);
+        next = u;
+        if (u.lo != now.lo || u.hi != now.hi) toast(trf("saves.players.picked", u.nickname));
+    };
+    ImGui::Dummy(ImVec2(0, 6 * g_scale));
+    ImGui::TextUnformatted(tr("saves.players"));
+    ImGui::TextWrapped("%s", tr("saves.players.desc"));
+    const auto all = users_all();
+    for (const UserInfo& u : all) {
+        const bool is_now = u.lo == now.lo && u.hi == now.hi, is_next = u.lo == next.lo && u.hi == next.hi;
+        ImGui::PushID(int(u.lo));
+        ImGui::BulletText("%s", u.nickname.c_str());
+        if (is_now || is_next) {
+            ImGui::SameLine();
+            ImGui::TextDisabled("%s", tr(is_now ? "saves.players.now" : "saves.players.next"));
+        }
+        if (!is_next) {
+            ImGui::SameLine();
+            if (ImGui::SmallButton(tr("saves.players.pick"))) pick(u);
+            page_nav_item();
+        }
+        ImGui::PopID();
+    }
+    ImGui::BeginDisabled(all.size() >= kMaxUsers);
+    if (button(tr("saves.players.add"), bw))
+        if (UserInfo u = user_create(); u.valid()) pick(u);
+    ImGui::EndDisabled();
+}
+
 void page_saves() {
     bool has = saves::has_save();
     row("saves.current", nullptr, [&](float) {
@@ -1496,6 +1532,7 @@ void page_saves() {
         g_backups_listed = -100;  // the new one in the list now, not up to 2 s later
     }
     ImGui::EndDisabled();
+    players_section(bw);
     ImGui::Dummy(ImVec2(0, 4 * g_scale));
     ImGui::TextWrapped("%s", tr("saves.import.desc"));
     ImGui::TextColored(ImVec4(0.75f, 0.35f, 0.3f, 1), "%s", tr("saves.import.warning"));

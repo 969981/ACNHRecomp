@@ -66,6 +66,7 @@ constexpr uint32_t kPreselectedUserMagic = 0xC79497CA;
 
 std::shared_ptr<Service> preselected_user_storage() {
     UserInfo u = user_boot();
+    user_opened(u.lo, u.hi);  // who plays now, even after the settings screen picks the next start's user
     const PreselectedUser user = {.magic = kPreselectedUserMagic, .selected = 1, .uid = {u.lo, u.hi}};
     log("account: preselected user %s", u.nickname.c_str());
     const auto* p = reinterpret_cast<const uint8_t*>(&user);

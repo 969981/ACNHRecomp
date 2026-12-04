@@ -117,7 +117,29 @@ UserInfo user_create() {
     return n;
 }
 
-UserInfo user_boot() { return user_last_opened(); }
+namespace {
+std::filesystem::path next_path() { return std::filesystem::u8path(plat::data_root()) / "user" / "next_user.txt"; }
+}  // namespace
+
+UserInfo user_boot() {
+    auto all = users_all();
+    if (const char* e = std::getenv("NX_USER")) {
+        int n = std::atoi(e);
+        if (n >= 1 && size_t(n) <= all.size()) return all[size_t(n) - 1];
+    }
+    std::ifstream f(next_path());
+    std::string uid;
+    if (f >> uid)
+        for (auto& u : all)
+            if (hex_uid(u.lo, u.hi) == uid) return u;
+    return all.front();
+}
+
+void user_set_next(uint64_t lo, uint64_t hi) {
+    std::error_code ec;
+    std::filesystem::create_directories(next_path().parent_path(), ec);
+    std::ofstream(next_path(), std::ios::trunc) << hex_uid(lo, hi) << '\n';
+}
 
 void user_opened(uint64_t lo, uint64_t hi) {
     UserInfo u;
@@ -128,14 +150,11 @@ void user_opened(uint64_t lo, uint64_t hi) {
 }
 
 UserInfo user_last_opened() {
-    auto all = users_all();
-    std::lock_guard lk(g_users_mtx);
-    if (g_have_last) return g_last;
-    if (const char* e = std::getenv("NX_USER")) {
-        int n = std::atoi(e);
-        if (n >= 1 && size_t(n) <= all.size()) return all[size_t(n) - 1];
+    {
+        std::lock_guard lk(g_users_mtx);
+        if (g_have_last) return g_last;
     }
-    return all.front();
+    return user_boot();
 }
 
 std::string user_save_dir(uint64_t lo, uint64_t hi) {
