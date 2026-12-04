@@ -334,41 +334,15 @@ uint64_t find_renderer(uint64_t handle) {
 }
 
 // ---- the renderer's final mix to the host device ----
-// The command list ends with a DeviceSink command (id 19) naming the final mix's buffers, but the sdk's DSP command
-// processor skips it: on the console the ADSP's sink stage hands those buffers to the output device. So
-// CommandListProcessor::Process is wrapped: after the real one has run the list, the sink's input mix buffers (s32
-// samples in the PCM16 range, one buffer per channel) are summed into g_render.mix; the render thread converts each
-// 5 ms frame to s16 stereo and queues it on the device. Command header: {u32 magic 0xcafebabe; u8 enabled; s8 id;
-// s16 size; u32 estimated time}. DeviceSink (CommandBuffer::Generate<DeviceSink>, sdk+211e10): +0x128 the mix
-// buffers (or the upsampler's), +0x130 input count, +0x134 s16 buffer index per input.
-constexpr uint8_t kCmdDownMix6chTo2ch = 17, kCmdDeviceSink = 19;  // SDK 16.2
-
-// Command ids moved in later SDKs (20.5: DeviceSink is 20, same layout). CommandGenerator::GenerateDeviceSinkCommand
-// ends by calling CommandBuffer's generator, which writes the header: `mov w8, #id` then `strb w8, [x20, #5]`.
-// The id is read from there; DownMix6chTo2ch keeps its distance to it (two below).
-uint8_t device_sink_id() {
-    static uint8_t id = [] {
-        uint64_t f = find_symbol("_ZN2nn5audio6server16CommandGenerator25GenerateDeviceSinkCommandEiPNS1_12SinkInfoBaseE");
-        if (!f) return kCmdDeviceSink;
-        uint64_t gen = 0;
-        for (uint64_t pc = f; pc < f + 0x100; pc += 4) {
-            uint32_t w = ld<uint32_t>(pc);
-            if ((w & 0xFC000000) == 0x94000000) gen = pc + uint64_t(int64_t(int32_t(w << 6) >> 4));  // bl
-            if (w == 0xD65F03C0) break;                                                           // ret
-        }
-        uint32_t last = ~0u;
-        for (uint64_t pc = gen; gen && pc < gen + 0x80; pc += 4) {
-            uint32_t w = ld<uint32_t>(pc);
-            if ((w & 0xFFE0001F) == 0x52800008) last = (w >> 5) & 0xFFFF;  // mov w8, #imm16
-            if (w == 0x39001688 && last < 0x100) {                           // strb w8, [x20, #5]
-                log("audio: DeviceSink command id %u", last);
-                return uint8_t(last);
-            }
-        }
-        return kCmdDeviceSink;
-    }();
-    return id;
-}
+// The command list ends with a DeviceSink command (id 20) naming the final mix's buffers, but the sdk's DSP command
+// processor skips it (DispatchCommand's default case): on the console the ADSP's sink stage hands those buffers to the
+// output device. So CommandListProcessor::Process is wrapped: after the real one has run the list, the sink's input
+// mix buffers (s32 samples in the PCM16 range, one buffer per channel) are summed into g_render.mix; the render thread
+// converts each 5 ms frame to s16 stereo and queues it on the device. Command header: {u32 magic 0xcafebabe;
+// u8 enabled; s8 id; s16 size; u32 estimated time}. DeviceSink (CommandGenerator::GenerateDeviceSinkCommand,
+// sdk+2333f0): +0x128 the mix buffers (or the upsampler's), +0x130 input count, +0x134 s16 buffer index per input.
+// GenerateDeviceSinkCommand writes DownMix6chTo2ch (18) and Upsample (17) before it, as DispatchCommand numbers them.
+constexpr uint8_t kCmdDownMix6chTo2ch = 18, kCmdDeviceSink = 20;
 constexpr int kFrame = 240;          // samples per 5 ms at 48 kHz
 constexpr int kBlocks = 64;          // 320 ms of output blocks
 constexpr uint32_t kMaxQueued = 12;  // 60 ms in the device queue: past that, frames are dropped
@@ -425,8 +399,8 @@ void capture_device_sink(uint64_t address) {  // after Process
         const auto* header = as<CommandHeader>(cmd);
         if (header->magic != 0xcafebabe) break;
         if (!header->enabled) continue;
-        if (header->id == device_sink_id() - (kCmdDeviceSink - kCmdDownMix6chTo2ch)) downmixed = true;
-        if (header->id != device_sink_id()) continue;
+        if (header->id == kCmdDownMix6chTo2ch) downmixed = true;
+        if (header->id != kCmdDeviceSink) continue;
 
         const auto* sink = as<DeviceSinkCommand>(cmd);
         uint64_t buffers = sink->buffers;
