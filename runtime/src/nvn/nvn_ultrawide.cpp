@@ -600,6 +600,33 @@ NX_HOOK(0x37e5968, projection_update);  // 3.0.3 (games/acnh/hooks-3.0.3.txt): t
 NX_HOOK(0x37e572c, projection_project);
 NX_HOOK(0x37e573c, projection_project);  // 3.0.3
 
+// ---- depth of field: the detect pass's texel grid -----------------------------------------------------------------
+// agl's DepthOfField draw (main+3834ac0) gives dof_mipmap_detect (fragment shader cca9d76236e34e13) the scene
+// colour's size as c3[7] = (1/w, 1/h, w, h), from its TextureData. The shader snaps its UV to that texel grid,
+// gathers the 2x2 depth there and weights the colour texels at the same grid points with it. On a screen target of
+// another size the grid misses the texel centres, the weights land on other texels than the colours, and the sharp
+// foreground leaks into the background blur as blocky specks along its edges. Hooked where the four are stored
+// (stp s0, s1 at main+38365a8: s0 w, s1 h, s2 1/w, s3 1/h; x27 the draw's input): the target's own size.
+namespace {
+void dof_detect_texel_size(CPU& c) {
+    if (!readable(c.x[27], sizeof(agl::DepthOfFieldInput))) return;
+    const agl::TextureData* td = as<agl::DepthOfFieldInput>(c.x[27])->color;
+    if (!readable(uint64_t(td), sizeof(agl::TextureData))) return;
+    auto* pool = get<DescriptorPool>(recorded_texture_pool());
+    if (!pool) return;
+    uint64_t guest = 0;
+    {
+        std::shared_lock lk(objects_lock());
+        if (auto it = pool->textures.find(td->texture_id); it != pool->textures.end()) guest = it->second;
+    }
+    const Texture* t = guest ? get<Texture>(guest) : nullptr;
+    if (!t || !t->uw || c.v[0].f32[0] != float(t->base_w) || c.v[1].f32[0] != float(t->base_h)) return;
+    const float w = float(t->width), h = float(t->height);
+    c.v[0].f32[0] = w, c.v[1].f32[0] = h, c.v[2].f32[0] = 1.0f / w, c.v[3].f32[0] = 1.0f / h;
+}
+}  // namespace
+NX_HOOK(0x38365a8, dof_detect_texel_size);  // 3.0.3 (games/acnh/hooks-3.0.3.txt); not in the other versions' lists
+
 // ---- UI projection -------------------------------------------------------------------------------------------------
 // sead::OrthoProjection (vtable main+0x4a65688): its doUpdateMatrix (main+37e5b5c, slot 11) makes the matrix from those
 // whenever the object is dirty. The game's 2D layers (nn::ui2d layouts) are drawn through such projections of the 16:9

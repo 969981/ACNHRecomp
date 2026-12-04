@@ -443,6 +443,7 @@ std::string explain_handle(uint64_t handle);             // why a handle has no 
 void command_memory_released(uint64_t gpu, uint64_t size);  // a pool finalized: the lists recorded in it go
 // Appends to the command buffer (guest NVNcommandBuffer*) being recorded; `blob` is copied into the list.
 void record(uint64_t cmdbuf, Cmd cmd, const void* blob = nullptr, size_t size = 0);
+uint64_t recorded_texture_pool();  // the last pool a command buffer was given (nvnCommandBufferSetTexturePool)
 
 // ---- the GPU (nvn_vk.cpp) -------------------------------------------------------------------------------------
 

@@ -94,7 +94,10 @@ void BindVertexBuffer(CPU& c) {
     record(c.x[0], cmd);
 }
 
+std::atomic<uint64_t> g_texture_pool{0};
+
 void SetTexturePool(CPU& c) {
+    g_texture_pool.store(c.x[1], std::memory_order_relaxed);
     Cmd cmd{Cmd::SetTexturePool};
     cmd.a[0] = c.x[1];
     record(c.x[0], cmd);
@@ -301,6 +304,7 @@ void GetCurrentTimestampInNanoseconds(CPU& c) { c.x[0] = plat::monotonic_ns(); }
 }  // namespace
 
 uint64_t recorded_draws() { return g_recorded_draws; }
+uint64_t recorded_texture_pool() { return g_texture_pool.load(std::memory_order_relaxed); }
 
 NX_HLE("nvnCommandBufferBindProgram", BindProgram);
 NX_HLE("nvnCommandBufferBindUniformBuffer", BindUniformBuffer);
