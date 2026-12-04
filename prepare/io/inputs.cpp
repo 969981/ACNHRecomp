@@ -81,9 +81,6 @@ const Text kTexts[] = {
     {"prepare.exefs.other_game", Severity::Error,
      "This ExeFS is of another program ({}), not Animal Crossing: New Horizons (01006F8002326000)"},
     {"prepare.exefs.version", Severity::Info, "Animal Crossing: New Horizons {}"},
-    {"prepare.exefs.version_302", Severity::Warning,
-     "Version 3.0.2: still accepted for the game folders made from it, but Project Dodo is made for update 3.0.3. "
-     "Install update 3.0.3 in your emulator and extract the ExeFS and RomFS again"},
     {"prepare.exefs.needs_303", Severity::Error,
      "This ExeFS is version {}: Project Dodo needs update 3.0.3. Install update 3.0.3 in your emulator, then extract "
      "the ExeFS and RomFS again (with the update applied)"},
@@ -553,8 +550,6 @@ private:
         const std::string main_path = r_.modules.empty() ? std::string() : r_.modules[0].path;
         if (r_.version == kSupportedVersion)
             add("prepare.exefs.version", {r_.version}, main_path);
-        else if (r_.version == "3.0.2")
-            add("prepare.exefs.version_302", {}, main_path);
         else if (!r_.version.empty())
             add("prepare.exefs.needs_303", {r_.version}, main_path);
         else

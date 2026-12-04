@@ -30,9 +30,9 @@ ACNHRecomp-Importer v1.0.7 (`src/nxcore_api.cpp`): its stages after the extracti
 
 | Stage | |
 |---|---|
-| Check | `io/` `probe()` of the picks (3.0.3 needed, 3.0.2 accepted with a note), the game folder (empty or prepared before; never inside the RomFS), the free space, zig against its `sizes.txt`, the shader tool |
+| Check | `io/` `probe()` of the picks (3.0.3 needed), the game folder (empty or prepared before; never inside the RomFS), the free space, zig against its `sizes.txt`, the shader tool |
 | ExeFS | `exefs/main, sdk, subsdk0, main.npdm` copied; `analysis/<module>.bin`, the flat image ending where the data segment ends (the loader's size rule), and `analysis/main.npdm` |
-| Recompile | `gen/<module>/` (`recomp/`), main with the hooks of its version and, on 3.0.2 / 3.0.3, the native 60 FPS variant (tmouh's SpeedFix as a second body); if the variant does not recompile, main without it |
+| Recompile | `gen/<module>/` (`recomp/`), main with its hooks and the native 60 FPS variant (tmouh's SpeedFix as a second body); if the variant does not recompile, main without it |
 | Shaders | the shader tool: `spirv_harness --prepare <romfs> analysis/main.bin --out .import/shaders_extracted --spirv spirv --jobs N --no-val`; kept only when converted for this main and holding `spirv/programs.tsv` and `compute.tsv` (`.import/shaders.build_id`; a folder from before it: `game.ini`'s build id, when it was complete), else `spirv/` and `spirv.pak` are made again |
 | Packs | `romfs.pak` from the player's RomFS (packages left out; not with `--in-place`; kept when packed for this main, `.import/romfs.pak.build_id`, from a RomFS of the same files), `aoc/<index>/` copies of the add-ons, `spirv.pak` (the packed `.spv` then go; `spirv/summary.txt` and `results.tsv` stay). The folder's own `romfs.pak` as the RomFS is refused when packed for another main (a change of version cut short) |
 | Compile | `game/<platform>/` for each platform chosen (`gamelib/`); if it fails with the variant, main again without it and every platform again, except when the toolchain itself is at fault; a library of a platform not chosen, built from another main, is removed; then `gen/` goes |

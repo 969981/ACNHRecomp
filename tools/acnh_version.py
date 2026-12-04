@@ -6,10 +6,10 @@ usage: acnh_version.py <data folder> [--get <key>]
 Reads main's build id from <folder>/exefs/main, and the update's title version from the game.ini the game folder may
 carry next to its exefs/ (written by the tool that prepared it; nothing else is read). The result goes to
 <folder>/version.ini:
-    build_id = FCD2BB238ABE99E925B4E452DF1F41F1
-    version = 3.0.2                 (from versions.txt, else from the title version, else "unknown")
-    title_version = 2162688         (-1: not known)
-    hooks = games/acnh/hooks.txt    (- for a build versions.txt does not list: no hooks)
+    build_id = FF1D1C05670DB6021C85B624A710B963
+    version = 3.0.3                 (from versions.txt, else "release N" from the title version, else "unknown")
+    title_version = ...             (-1: not known)
+    hooks = games/acnh/hooks.txt    (- for a build versions.txt does not list: not supported)
 --get <key> prints one value of the result (tools/setup_acnh.py reads hooks and version this way).
 """
 import os
@@ -17,8 +17,6 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TABLE = os.path.join(ROOT, "games", "acnh", "versions.txt")
-# Title versions whose number is known (release << 16). The base game is always 0.
-NAMES = {0: "1.0.0", 29 << 16: "2.0.7", 33 << 16: "3.0.2"}
 
 
 def build_id(path):
@@ -71,7 +69,7 @@ def main():
     if known:
         version, hooks = known
     else:
-        version = NAMES.get(tv, f"release {tv >> 16}" if tv > 0 else "unknown")
+        version = f"release {tv >> 16}" if tv > 0 else "unknown"
         hooks = "-"
     res = {"build_id": bid, "version": version, "title_version": str(tv), "hooks": hooks}
     if get:
@@ -81,7 +79,7 @@ def main():
         f.write("# Written by tools/acnh_version.py: the version this folder holds and its build profile.\n")
         f.writelines(f"{k} = {v}\n" for k, v in res.items())
     os.replace(ini_path + ".tmp", ini_path)
-    profile = f"hooks from {hooks}" if known else "not in games/acnh/versions.txt: built without hooks (docs/VERSIONS.md)"
+    profile = f"hooks from {hooks}" if known else "not 3.0.3: not supported"
     print(f"version {version} (main build id {bid}): {profile}")
 
 

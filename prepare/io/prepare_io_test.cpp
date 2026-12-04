@@ -160,18 +160,13 @@ static void test_good_and_versions() {
     ProbeResult q = probe({s(g)}, fast);
     CHECK(q.ok && q.version == "3.0.3" && !q.romfs.walked);
 
-    // 3.0.2: accepted, with a note. 2.0.7 and unknown builds: refused, update 3.0.3 needed.
+    // Any other build (3.0.2's main here): refused, update 3.0.3 needed.
     const fs::path v2 = g_tmp / "v302";
-    make_exefs(v2 / "exefs", g_ids["3.0.2"]);
+    make_exefs(v2 / "exefs", "FCD2BB238ABE99E925B4E452DF1F41F1");
     make_romfs(v2 / "romfs");
     r = probe({s(v2)}, quiet());
-    CHECK(r.ok && r.version == "3.0.2" && r.has("prepare.exefs.version_302"));
-    CHECK(r.find("prepare.exefs.version_302")->severity == Severity::Warning);
-
-    make_exefs(v2 / "exefs", g_ids["2.0.7"]);
-    r = probe({s(v2)}, quiet());
-    CHECK(!r.ok && r.version == "2.0.7" && args_are(r, "prepare.exefs.needs_303", {"2.0.7"}));
-    CHECK(r.find("prepare.exefs.needs_303")->text.find("3.0.3") != std::string::npos);
+    CHECK(!r.ok && r.version.empty() && args_are(r, "prepare.exefs.unknown_build", {"FCD2BB238ABE99E925B4E452DF1F41F1"}));
+    CHECK(r.find("prepare.exefs.unknown_build")->text.find("3.0.3") != std::string::npos);
 
     make_exefs(v2 / "exefs", "00112233445566778899AABBCCDDEEFF");
     r = probe({s(v2)}, quiet());
@@ -367,7 +362,7 @@ static void test_layouts() {
 
     // A game folder prepared before: extract/romfs, or romfs.pak.
     const fs::path old = g_tmp / "oldfolder";
-    make_exefs(old / "exefs", g_ids["3.0.2"]);
+    make_exefs(old / "exefs", g_ids["3.0.3"]);
     make_romfs(old / "extract" / "romfs");
     r = probe({s(old)}, quiet());
     CHECK(r.ok && r.romfs.path == s(old / "extract" / "romfs"));
@@ -787,7 +782,7 @@ int main(int argc, char** argv) {
     // The build ids the project knows, from the file the library carries a copy of.
     Bytes vt = read_all(fs::path(g_src) / "games" / "acnh" / "versions.txt");
     for (const KnownVersion& v : known_versions(std::string(vt.begin(), vt.end()))) g_ids[v.version] = v.build_id;
-    CHECK(g_ids.count("3.0.3") && g_ids.count("3.0.2") && g_ids.count("2.0.7"));
+    CHECK(g_ids.size() == 1 && g_ids.count("3.0.3"));
     CHECK(known_versions().size() == known_versions(std::string(vt.begin(), vt.end())).size());
 
     struct {
