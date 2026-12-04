@@ -43,15 +43,34 @@ std::string shader_hash(const uint8_t* code, uint32_t size);          // the fir
 
 constexpr uint32_t kShaderControlMagic = 0x98761234;
 
+// The section as the driver reads it (its getters at sdk+4cafa8..4cb37c)
+struct ShaderControlSection {
+    uint32_t magic;  // kShaderControlMagic
+    uint8_t _unk_4[0x6f4];
+    uint32_t program_size;   // SPH + instructions, from program_start
+    uint32_t const_size;     // constant data (c[1]) bytes, 0 = none
+    uint32_t const_offset;   // its offset in the code block (0x100-aligned)
+    uint32_t code_size;      // the whole code block, the bytes the hash covers
+    uint32_t program_start;  // 0x30 graphics (SPH there), 0x100 compute
+    uint8_t _unk_70c[0x3c];
+    uint32_t local_size[3];  // compute work-group size
+    uint32_t shared_size;    // compute shared memory bytes (0 = none)
+};
+static_assert(offsetof(ShaderControlSection, program_size) == 0x6f8);
+static_assert(offsetof(ShaderControlSection, program_start) == 0x708);
+static_assert(offsetof(ShaderControlSection, local_size) == 0x748);
+static_assert(offsetof(ShaderControlSection, shared_size) == 0x754);
+
+// What the rest reads of it (ShaderControlSection)
 struct ShaderControl {
-    bool valid = false;           // magic present
-    uint32_t program_size = 0;    // +0x6f8: SPH + instructions, from program_start
-    uint32_t const_size = 0;      // +0x6fc: constant data (c[1]) bytes, 0 = none
-    uint32_t const_offset = 0;    // +0x700: its offset in the code block (0x100-aligned)
-    uint32_t code_size = 0;       // +0x704: the whole code block, the bytes the hash covers
-    uint32_t program_start = 0;   // +0x708: 0x30 graphics (SPH there), 0x100 compute
-    uint32_t local_size[3] = {};  // +0x748: compute work-group size
-    uint32_t shared_size = 0;     // +0x754: compute shared memory bytes (0 = none)
+    bool valid = false;  // magic present
+    uint32_t program_size = 0;
+    uint32_t const_size = 0;
+    uint32_t const_offset = 0;
+    uint32_t code_size = 0;
+    uint32_t program_start = 0;
+    uint32_t local_size[3] = {};
+    uint32_t shared_size = 0;
 };
 
 ShaderControl read_control(const uint8_t* control);

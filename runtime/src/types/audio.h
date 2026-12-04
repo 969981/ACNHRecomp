@@ -20,7 +20,33 @@ struct AudioOutParameter {
 };
 static_assert(sizeof(AudioOutParameter) == 0x8);
 
-// nn::audio::dsp: what the processor runs, a list header (0x20 bytes) then the commands
+// nn::audio::server's renderer. Its render system's execution mode moves between SDKs (hle_audio.cpp).
+struct AudioRendererImpl {
+    uint8_t _unk_0[0x60];
+    uint8_t system[1];  // the AudioRenderSystem (ExecuteAudioRendererRendering: add x0, x0, #0x60)
+};
+static_assert(offsetof(AudioRendererImpl, system) == 0x60);
+
+// nn::sf's object around it: its IAudioRenderer methods read the impl's fields 0x10 further (sdk+22c8a4)
+struct AudioRendererObject {
+    uint64_t vtable;
+    uint8_t _unk_8[0x8];
+    AudioRendererImpl impl;
+};
+static_assert(offsetof(AudioRendererObject, impl) == 0x10);
+
+// nn::audio::dsp: what the processor runs, this header then the commands (CommandListProcessor::Setup)
+struct CommandListHeader {
+    uint32_t _unk_0;
+    uint32_t command_count;
+    uint64_t mix_buffers;
+    uint32_t mix_buffer_count;
+    uint32_t sample_count;
+    uint32_t sample_rate;
+    uint8_t _unk_1c[0x4];
+};
+static_assert(sizeof(CommandListHeader) == 0x20);
+
 struct CommandListProcessor {
     uint64_t list;
     uint64_t cursor;  // at the end, after Process

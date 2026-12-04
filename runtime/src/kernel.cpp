@@ -482,11 +482,11 @@ static std::shared_ptr<KThread> new_thread(uint64_t entry, uint64_t arg, uint64_
     t->prio = prio;
     t->core = core;
     t->tls = kernel_alloc(0x1000);  // one TLS page per thread (0x200 used)
-    // Static TLS block for the thread (what rtld and the libc provide on Horizon): the thread pointer, stored at
-    // TLS region +0x1F0 where nn::os loads TPIDR_EL0 from. main's TLS is 0x440 bytes of .tbss at tp+0x10.
+    // Static TLS block for the thread (what rtld and the libc provide on Horizon): the thread pointer, in the TLS
+    // region where nn::os loads TPIDR_EL0 from. main's TLS is 0x440 bytes of .tbss after the control block.
     uint64_t block = kernel_alloc(0x4000);
     init_tls_block(block);  // main's .tdata initial values (Wonder: 16 bytes, {-1, 0}); the rest is .tbss, zero
-    st<uint64_t>(t->tls + 0x1F0, block);
+    as<ThreadLocalRegion>(t->tls)->thread_pointer = block;
     t->ctx.tpidr = block;
     t->ctx.x[0] = arg;
     t->ctx.x[31] = sp;
@@ -708,7 +708,7 @@ static void svc_impl(CPU& c, uint32_t imm, uint64_t pc) {
             break;
         }
         case 0x21:  // SendSyncRequest(handle)
-            rc = ipc_request(c, uint32_t(c.x[0]), t_self->tls, 0x100);
+            rc = ipc_request(c, uint32_t(c.x[0]), t_self->tls, sizeof(ThreadLocalRegion::message_buffer));
             break;
         case 0x22:  // SendSyncRequestWithUserBuffer(buf, size, handle)
             rc = ipc_request(c, uint32_t(c.x[2]), c.x[0], c.x[1]);

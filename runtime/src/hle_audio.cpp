@@ -278,7 +278,7 @@ void CreateAudioRendererManagerByHipc(CPU& c) {
 // renderer's system event, which paces the game's sound thread. In process nothing does that on its own: the
 // renderer object (AudioRendererManagerImpl::AudioRendererImpl) has ExecuteAudioRendererRendering, which generates
 // the frame's commands and runs the sdk's own DSP command processor on the calling thread, and its render system
-// (impl + 0x60) signals its own event, which has no kernel object in process. A guest thread of ours renders every
+// signals its own event, which has no kernel object in process. A guest thread of ours renders every
 // 5 ms and signals the game's event itself, then sends the frame's final mix to the host device.
 // Wonder's sdk (SDK 16.2) has no symbols for these, so they were fixed offsets; SDK 20 (ACNH) exports both, and the
 // symbol wins when it is there.
@@ -326,15 +326,16 @@ uint64_t execute_rendering() {
 // The AudioRendererImpl behind an AudioRendererHandle: an sf object whose vtable pointer is that one, within two
 // pointer hops of the handle.
 uint64_t find_renderer(uint64_t handle) {
-    uint64_t vptr = renderer_vtable() + 0x10;
+    uint64_t vptr = renderer_vtable() + sizeof(VtablePrefix);
     auto valid = [](uint64_t p) { return p >= kModuleBase && p < kKernelBase + kKernelSize && (p & 7) == 0; };
+    auto impl = [](uint64_t p) { return uint64_t(&as<AudioRendererObject>(p)->impl); };
     for (uint64_t a = 0; a < 0x40; a += 8) {
         uint64_t p = ld<uint64_t>(handle + a);
         if (!valid(p)) continue;
-        if (ld<uint64_t>(p) == vptr) return p + 0x10;
+        if (as<AudioRendererObject>(p)->vtable == vptr) return impl(p);
         for (uint64_t b = 0; b < 0x40; b += 8) {
             uint64_t q = ld<uint64_t>(p + b);
-            if (valid(q) && ld<uint64_t>(q) == vptr) return q + 0x10;
+            if (valid(q) && as<AudioRendererObject>(q)->vtable == vptr) return impl(q);
         }
     }
     return 0;
@@ -424,7 +425,7 @@ void render_block_done(void* ctx) {
 
 void capture_device_sink(uint64_t address) {  // after Process
     const auto* proc = as<CommandListProcessor>(address);
-    uint64_t cmd = proc->list + 0x20;
+    uint64_t cmd = proc->list + sizeof(CommandListHeader);
     uint32_t count = proc->command_count, samples = proc->sample_count, rate = proc->sample_rate;
     uint32_t frames = rate == 48000 ? samples : kFrame;  // other rates: the upsampler's 48 kHz buffers
     bool downmixed = false;
@@ -702,10 +703,9 @@ void OpenAudioRenderer(CPU& c) {
     // Where the two fields are moves between SDKs (16.2: +0x2d0; 20.5: +0x48; ACNH 1.0.0: +0x2d8; 2.0.7: +0x2b8).
     // The sdks that export AudioRenderSystem::GetExecutionMode have it as `ldr w0, [x0, #off]`; SDK 20.5 has no such
     // symbol and AudioRenderSystem::ExecuteAudioRendererRendering starts by loading both with `ldp w8, w9,
-    // [x0, #off]`. The offset is read from whichever is there. Writing at a stale offset corrupts the render system (a
-    // mutex: StartAudioRenderer then deadlocks; in ACNH 2.0.7 every frame failed with 0x40299 and the sound handles
-    // the game stops and waits for never stopped: the island never finished loading).
-    uint64_t system = impl + 0x60;
+    // [x0, #off]`. The offset is read from whichever is there. Writing at a stale offset corrupts the render system
+    // (StartAudioRenderer then deadlocks on a mutex).
+    uint64_t system = uint64_t(as<AudioRendererImpl>(impl)->system);
     uint64_t mode_off = 0x2d0;
     if (uint64_t f = find_symbol("_ZNK2nn5audio6server17AudioRenderSystem16GetExecutionModeEv");
         f && (ld<uint32_t>(f) & 0xFFC003FF) == 0xB9400000) {  // ldr w0, [x0, #imm12 * 4]

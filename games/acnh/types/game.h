@@ -216,4 +216,18 @@ static_assert(offsetof(PlayReportMgr, thread) == 0x8);
 static_assert(offsetof(PlayReportMgr, wait_from) == 0x18);
 static_assert(offsetof(PlayReportMgr, flags) == 0xb0);
 
+// What the camp's amiibo scan asks before it scans (main+3365d00)
+struct AmiiboReader {
+    uint8_t _unk_0[0xc28];
+    bool ready;  // set once a request went through; then the gate (main+33f5208) returns 1 without asking again
+};
+static_assert(offsetof(AmiiboReader, ready) == 0xc28);
+
+// The camp scene's state that runs the amiibo gate (main+33f5208, from State_71033EF3D8)
+struct CampAmiiboScene {
+    uint8_t _unk_0[0x1c1d8];
+    AmiiboReader reader;
+};
+static_assert(offsetof(CampAmiiboScene, reader) == 0x1c1d8);
+
 }  // namespace acnh

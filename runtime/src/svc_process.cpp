@@ -8,6 +8,7 @@
 #include <nx/runtime.h>
 
 #include "kernel.h"
+#include "types/svc.h"
 
 namespace nx {
 
@@ -107,7 +108,9 @@ void set_tls_template(uint64_t start, uint64_t end) {
 }
 
 void init_tls_block(uint64_t block) {
-    if (!g_tls_template.empty()) std::memcpy(reinterpret_cast<void*>(block + 0x10), g_tls_template.data(), g_tls_template.size());
+    if (!g_tls_template.empty())
+        std::memcpy(reinterpret_cast<void*>(block + sizeof(ThreadControlBlock)), g_tls_template.data(),
+                    g_tls_template.size());
 }
 
 }  // namespace nx

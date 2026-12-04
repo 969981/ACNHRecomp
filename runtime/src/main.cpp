@@ -70,19 +70,19 @@ NX_GAME_API void msr(CPU& c, uint32_t sysreg, uint64_t value) {
 }
 
 // ---- module initializers --------------------------------------------------------------------------------------
-// Each module's DT_INIT (at +0x30 in both main and sdk, see .dynamic) registers the module with the libc
+// Each module's DT_INIT registers the module with the libc
 // (__nnmusl_init_dso: TLS, unwind info) and runs its init_array, unless the registration reports 1: then the
 // constructors are left to the loader and we run them. Registration only works once the program has given nn::os
 // a TLS allocator (SetMemoryAllocatorForThreadLocal, in nninitStartup), so rtld's initializer callback does nothing
 // and the modules are initialized right before nnMain, SDK first. Static TLS itself comes from the kernel
-// (kernel.cpp: a block per thread at TLS region +0x1F0, where nn::os loads TPIDR_EL0 from).
-// DT_INIT sat at +0x30 in SDK 9 and 16 modules; SDK 20 moved it (ACNH: main +0x10, sdk +0x400, subsdk0 +0x20), so it
-// is read from the module's .dynamic: the MOD0 header (offset at image +4) gives .dynamic relative to itself.
+// (kernel.cpp: a block per thread in ThreadLocalRegion::thread_pointer, where nn::os loads TPIDR_EL0 from).
+// DT_INIT is read from the module's .dynamic (ACNH: main +0x10, sdk +0x400, subsdk0 +0x20): the MOD0 header (offset
+// at image +4) gives .dynamic relative to itself.
 static uint64_t dt_init(const ModuleInfo& m) {
     uint64_t mod0 = m.base + as<ModuleStart>(m.base)->mod0_offset;
     for (auto* d = as<Dynamic>(mod0 + int64_t(as<Mod0>(mod0)->dynamic_offset)); d->tag; d++)
         if (d->tag == 12) return m.base + d->value;  // DT_INIT
-    return m.base + 0x30;
+    fatal("%s: no DT_INIT in .dynamic", m.name);
 }
 
 static void call_preserving(CPU& c, uint64_t target) {
