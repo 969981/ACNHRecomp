@@ -8,7 +8,7 @@
 
 namespace nx::nextendo {
 
-enum class Mode { Nextendo, Local };
+enum class Mode { Nextendo, Local, Rustendo };  // Rustendo: rustendo.h
 
 struct Account {
     bool signed_in = false;
