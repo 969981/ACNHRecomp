@@ -2,6 +2,7 @@
 // island is lost, nor its latest progress. With synthetic saves.
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -24,6 +25,9 @@ void log(const char*, ...) {}
 
 static int failures = 0;
 static std::string g_case;
+// Part `g_part` of `g_parts` (ctest runs them at once): every case or loop iteration, in turn, is one part's.
+static int g_part = 0, g_parts = 1, g_next = 0;
+static bool mine() { return g_next++ % g_parts == g_part; }
 #define CHECK(c) ((c) ? void() : void((std::printf("FAIL %s:%d [%s]: %s\n", __FILE__, __LINE__, g_case.c_str(), #c), failures++)))
 
 static std::string read(const fs::path& p) {
@@ -89,9 +93,10 @@ struct World {
     }
 };
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 3) g_part = std::atoi(argv[1]), g_parts = std::atoi(argv[2]);
     g_case = "first use";
-    {
+    if (mine()) {
         World w;
         save(w.live, "A", 3);
         CHECK(w.ensure() && w.active() == "default" && what(w.copy("default")) == "A 3" && what(w.live) == "A 3");
@@ -104,12 +109,12 @@ int main() {
         CHECK(!w.activate("none") && !w.activate("../x") && w.active() == "default" && what(w.live) == "A 4");
     }
     g_case = "no save at all";
-    {
+    if (mine()) {
         World w;
         CHECK(w.ensure() && w.active() == "default" && w.ensure() && !w.has("A 1"));
     }
     g_case = "switches and sizes";
-    {
+    if (mine()) {
         World w;
         w.two();
         CHECK(w.activate("default") && what(w.live) == "A 1" && what(w.copy("island-2")) == "B 5");
@@ -131,6 +136,7 @@ int main() {
     for (const std::string& text : {std::string(), std::string("\n"), std::string("../x\n"), std::string("gone\n"), std::string("is"),
                                     std::string(200, 'x'), std::string("\0\0\0", 3)})
         for (const char* want : {"default", "island-2"}) {
+            if (!mine()) continue;
             g_case = "bad active.txt '" + text.substr(0, 8) + "' -> " + want;
             World w;
             w.two();
@@ -142,7 +148,7 @@ int main() {
             CHECK(w.activate("island-3") && what(w.live) == "B 5");
         }
     g_case = "active.txt is missing";
-    {
+    if (mine()) {
         World w;
         w.two();
         fs::remove(w.marker());
@@ -163,6 +169,7 @@ int main() {
     }
     g_case = "active.txt can't be read";
     for (const char* want : {"default", "island-2"}) {
+        if (!mine()) continue;
         World w;
         w.two();
         fs::remove(w.marker());
@@ -175,7 +182,7 @@ int main() {
         CHECK(w.activate("default") && what(w.copy("island-2")) == "B 5" && what(w.live) == "A 1");
     }
     g_case = "active.txt names the wrong profile";
-    {
+    if (mine()) {
         World w;
         w.two();
         put(w.marker(), "default\n");
@@ -187,7 +194,7 @@ int main() {
         CHECK(w.has("A 1") && w.has("B 5"));
     }
     g_case = "the profile's folder is gone";
-    {
+    if (mine()) {
         World w;
         w.two();
         fs::remove_all(w.profiles / "island-2");
@@ -195,7 +202,7 @@ int main() {
         CHECK(w.activate("default") && what(w.live) == "A 1" && w.has("B 5"));
     }
     g_case = "ids with spaces and accents";
-    {
+    if (mine()) {
         World w;
         save(w.copy("My island"), "A", 1), save(w.copy("\xc3\x8ele"), "B", 1), save(w.live, "A", 7);
         w.mark("My island");
@@ -214,7 +221,7 @@ int main() {
 #endif
     }
     g_case = "a save that isn't whole";
-    {
+    if (mine()) {
         World w;
         w.two();
         fs::remove(w.copy("default") / "mainHeader.dat");
@@ -228,7 +235,7 @@ int main() {
         CHECK(w.activate("island-2") && w.has("A 1") && w.has("C 1") && what(w.live) == "B 5");
     }
     g_case = "import and delete";
-    {
+    if (mine()) {
         World w;
         w.two();
         save(w.root / "from", "C", 9);
@@ -284,6 +291,7 @@ int main() {
     for (const auto& [name, cut] : steps)
         for (bool played : {false, true})
             for (const char* want : {"default", "island-2"}) {
+                if (!mine()) continue;
                 g_case = std::string("cut short: ") + name + (played ? ", played" : "") + ", then " + want;
                 World w;
                 w.two();
@@ -305,7 +313,7 @@ int main() {
                 }
             }
     g_case = "cut short: an empty profile brought in";
-    {
+    if (mine()) {
         World w;
         w.two();
         CHECK(sp::create_empty_profile(w.r) == "island-3");
@@ -318,7 +326,7 @@ int main() {
     }
 
     g_case = "an older backup of the island in play";
-    {
+    if (mine()) {
         World w;
         w.two();
         save(w.root / "from", "B", 3);
@@ -330,7 +338,7 @@ int main() {
         CHECK(w.has("B 5") && w.has("B 1") && w.has("B 3") && w.has("A 1"));
     }
     g_case = "another island of the same name imported over one";
-    {
+    if (mine()) {
         World w;
         w.two();
         save(w.copy("default"), "A", 300);
@@ -347,6 +355,7 @@ int main() {
     g_case = "a leftover device_save.old";
     for (const char* old : {"A 1", "B 5", "B 1", "Z 9"})  // a profile's copy, the one in play's, its copy's, nobody's
         for (bool empty : {false, true}) {  // what is in play
+            if (!mine()) continue;
             World w;
             w.two();
             if (empty) fs::remove_all(w.profiles / "island-2"), fs::create_directories(w.profiles / "island-2"),
@@ -357,7 +366,7 @@ int main() {
             CHECK(w.kept() == (old[0] == 'Z' || (empty && old[0] == 'B') ? 1 : 0));
         }
     g_case = "a .old where the folder in play can't be emptied";
-    {
+    if (mine()) {
         World w;
         w.two();
         save(w.old(), "B", 4);
@@ -367,7 +376,7 @@ int main() {
         CHECK(w.ensure() && w.active() == "island-3" && w.activate("island-2") && what(w.live) == "B 5");
     }
     g_case = "what is in play";
-    {
+    if (mine()) {
         World w;
         CHECK(st::in_play(w.r) == st::InPlay::None && st::recover(w.r));
         put(w.live, "a file");
@@ -381,7 +390,7 @@ int main() {
         CHECK(st::in_play(w.r) == st::InPlay::Present && st::recover(w.r));
     }
     g_case = "device_save.size";
-    {
+    if (mine()) {
         World w;
         w.two();
         fs::remove(w.user / "device_save.size");
@@ -390,7 +399,7 @@ int main() {
         CHECK(!fs::exists(w.copy("island-2").parent_path() / "device_save.size"));
     }
     g_case = "other programs";
-    {
+    if (mine()) {
         World w;
         w.two();
         nx::SaveLock game, other;
@@ -418,7 +427,7 @@ int main() {
 #if !defined(_WIN32)
     // Folders that can't be listed or written aren't empty ones. (Not as root, who can.)
     g_case = "permissions";
-    {
+    if (mine()) {
         World probe;
         fs::create_directories(probe.live);
         fs::permissions(probe.live, fs::perms::none);

@@ -69,7 +69,7 @@ bool Ini::save() {
         std::string s = k.substr(0, k.find('.'));
         if (std::find(sections.begin(), sections.end(), s) == sections.end()) sections.push_back(s);
     }
-    std::ofstream f(u8(path_ + ".tmp"), std::ios::trunc);
+    std::ofstream f(u8(path_ + ".tmp"), std::ios::binary | std::ios::trunc);  // "\n" as config.cpp writes, not CRLF
     if (!f) return false;
     f << "# Project Dodo settings\n";
     for (const auto& s : sections) {
