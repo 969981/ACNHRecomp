@@ -3913,14 +3913,14 @@ void page_online() {
     if (mode != "local" && mode != "nextendo" && mode != "rustendo") mode = "rustendo";
     ImGui::TextUnformatted(tr("online.mode"));
     text_small(tr("online.mode.desc"));
-    if (ImGui::RadioButton(tr("online.mode.nextendo"), mode == "nextendo")) {
-        mode = "nextendo";
+    if (ImGui::RadioButton(tr("online.mode.rustendo"), mode == "rustendo")) {
+        mode = "rustendo";
         g_game_ini.set("online.mode", mode);
         if (!g_game_ini.save()) toast(tr("launcher.settings.save_failed"));
     }
     nav_item();
-    if (ImGui::RadioButton(tr("online.mode.rustendo"), mode == "rustendo")) {
-        mode = "rustendo";
+    if (ImGui::RadioButton(tr("online.mode.nextendo"), mode == "nextendo")) {
+        mode = "nextendo";
         g_game_ini.set("online.mode", mode);
         if (!g_game_ini.save()) toast(tr("launcher.settings.save_failed"));
     }
