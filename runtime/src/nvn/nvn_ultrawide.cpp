@@ -442,6 +442,7 @@ void uw_scan(uint64_t present) {
 // objects were found by a heap scan every 2 s: 0.7-1.8 s of a core each time.)
 namespace {
 constexpr uint64_t kProjectionVtable = 0x4a65608;  // sead::PerspectiveProjection's vptr (main+, 3.0.2)
+constexpr uint64_t kLayerRenderer = 0x59e9268;     // agl::lyr::Renderer::sInstance (main+)
 struct Camera {
     bool skip = false;                     // not widened (see projection_update)
     uint32_t aspect_set = 0, fov_set = 0;  // what was written last
@@ -471,13 +472,14 @@ bool readable(uint64_t object, uint64_t size) {
 }
 
 bool is_projection(uint64_t object) {
-    return readable(object, 0xC0) && uint64_t(as<sead::Projection>(object)->vtable) == kModuleBase + kProjectionVtable;
+    return readable(object, sizeof(sead::PerspectiveProjection)) &&
+           uint64_t(as<sead::Projection>(object)->vtable) == kModuleBase + kProjectionVtable;
 }
 
 // Whether a projection is the 3D UI layer's (c3D_UI: the design editor's easel) or a copy the game made of it, whose
-// near, far and field of view are the same. The game keeps the renderer at main+59e9268 (3.0.3).
+// near, far and field of view are the same.
 bool is_ui_projection(const sead::PerspectiveProjection* p) {
-    const auto* renderer = *as<agl::lyr::Renderer*>(kModuleBase + 0x59e9268);
+    const auto* renderer = *as<agl::lyr::Renderer*>(kModuleBase + kLayerRenderer);
     if (!readable(uint64_t(renderer), sizeof *renderer) || renderer->layer_capacity < 3) return false;
 
     if (!readable(uint64_t(renderer->layers), 3 * sizeof renderer->layers[0])) return false;
@@ -645,7 +647,8 @@ struct Ortho {
 std::unordered_map<uint64_t, Ortho> g_orthos;  // under g_cam_lock
 
 bool is_ortho(uint64_t object) {
-    return readable(object, 0xC0) && uint64_t(as<sead::Projection>(object)->vtable) == kModuleBase + kOrthoVtable;
+    return readable(object, sizeof(sead::OrthoProjection)) &&
+           uint64_t(as<sead::Projection>(object)->vtable) == kModuleBase + kOrthoVtable;
 }
 
 // One ortho projection for the wanted k (under g_cam_lock).
@@ -718,7 +721,8 @@ void uw_cameras(uint64_t present) {
                 std::fclose(fp);
                 std::remove(path.c_str());
                 const uint64_t pv = kModuleBase + kProjectionVtable, ov = kModuleBase + kOrthoVtable;
-                for (uint64_t a = kHeapBase; a + 0xC0 <= kHeapBase + heap_size(); a += 8) {
+                const uint64_t end = kHeapBase + heap_size() - sizeof(sead::PerspectiveProjection);
+                for (uint64_t a = kHeapBase; a <= end; a += 8) {
                     const uint64_t v = *reinterpret_cast<const uint64_t*>(a);
                     if (v != pv && v != ov) continue;
                     // An ortho's bounds print where a perspective's fovy, sin, cos and tan do.

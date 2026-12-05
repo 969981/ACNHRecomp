@@ -121,12 +121,12 @@ void UpdateUniformBuffer(CPU& c) {  // the data is copied now: the game's buffer
 void BindVertexAttribState(CPU& c) {
     uint32_t n = std::min<uint32_t>(uint32_t(c.x[1]), 32);
     std::vector<VertexAttrib> v(n);
-    uint64_t tmp = scratch(c, 16);
+    auto* out = as<uint64_t>(scratch(c, 16));  // (NVNformat*, ptrdiff_t*)
     for (uint32_t k = 0; k < n; k++) {
         uint64_t state = c.x[2] + 4 * k;
-        driver(c, "nvnVertexAttribStateGetFormat", {state, tmp, tmp + 8});
-        v[k].format = ld<uint32_t>(tmp);
-        v[k].offset = uint32_t(ld<uint64_t>(tmp + 8));
+        driver(c, "nvnVertexAttribStateGetFormat", {state, uint64_t(out), uint64_t(out + 1)});
+        v[k].format = uint32_t(out[0]);
+        v[k].offset = uint32_t(out[1]);
         v[k].stream = uint32_t(driver(c, "nvnVertexAttribStateGetStreamIndex", {state}));
     }
     for (auto& a : v) log_state("attrib", a);
@@ -149,14 +149,15 @@ void BindVertexStreamState(CPU& c) {
 }
 
 void BindBlendState(CPU& c) {
-    uint64_t state = c.x[1], tmp = scratch(c, 16);
+    uint64_t state = c.x[1];
+    auto* out = as<uint32_t>(scratch(c, 16));
+    auto at = [&](int k) { return uint64_t(out + k); };
     BlendTarget b;
     b.target = uint32_t(driver(c, "nvnBlendStateGetBlendTarget", {state}));
-    driver(c, "nvnBlendStateGetBlendFunc", {state, tmp, tmp + 4, tmp + 8, tmp + 12});
-    b.src_rgb = ld<uint32_t>(tmp), b.dst_rgb = ld<uint32_t>(tmp + 4);
-    b.src_a = ld<uint32_t>(tmp + 8), b.dst_a = ld<uint32_t>(tmp + 12);
-    driver(c, "nvnBlendStateGetBlendEquation", {state, tmp, tmp + 4});
-    b.eq_rgb = ld<uint32_t>(tmp), b.eq_a = ld<uint32_t>(tmp + 4);
+    driver(c, "nvnBlendStateGetBlendFunc", {state, at(0), at(1), at(2), at(3)});
+    b.src_rgb = out[0], b.dst_rgb = out[1], b.src_a = out[2], b.dst_a = out[3];
+    driver(c, "nvnBlendStateGetBlendEquation", {state, at(0), at(1)});
+    b.eq_rgb = out[0], b.eq_a = out[1];
     Cmd cmd{Cmd::BindBlendState};
     log_state("blend", b);
     record(c.x[0], cmd, &b, sizeof b);
@@ -174,22 +175,25 @@ void BindColorState(CPU& c) {
 }
 
 void BindChannelMaskState(CPU& c) {
-    uint64_t state = c.x[1], tmp = scratch(c, 16);
+    uint64_t state = c.x[1];
+    // Four NVNboolean* outputs, one slot of 4 bytes each: slots 1 byte apart overlap when the driver stores words, and
+    // draws lose channels.
+    auto* out = as<uint32_t>(scratch(c, 16));
+    auto at = [&](int k) { return uint64_t(out + k); };
     ChannelMaskInfo s;
     for (uint32_t k = 0; k < 8; k++) {
-        // Four NVNboolean* outputs, one slot of 4 bytes each: slots 1 byte apart overlapped when the driver stores
-        // words, and draws lost channels (the title art came out green only).
-        for (int ch = 0; ch < 4; ch++) st<uint32_t>(tmp + 4 * ch, 0);
-        driver(c, "nvnChannelMaskStateGetChannelMask", {state, k, tmp, tmp + 4, tmp + 8, tmp + 12});
-        s.mask[k] = uint8_t((ld<uint8_t>(tmp) & 1) | (ld<uint8_t>(tmp + 4) & 1) << 1 | (ld<uint8_t>(tmp + 8) & 1) << 2 |
-                            (ld<uint8_t>(tmp + 12) & 1) << 3);
+        for (int ch = 0; ch < 4; ch++) out[ch] = 0;
+        driver(c, "nvnChannelMaskStateGetChannelMask", {state, k, at(0), at(1), at(2), at(3)});
+        s.mask[k] = uint8_t((out[0] & 1) | (out[1] & 1) << 1 | (out[2] & 1) << 2 | (out[3] & 1) << 3);
     }
     Cmd cmd{Cmd::BindChannelMaskState};
     record(c.x[0], cmd, &s, sizeof s);
 }
 
 void BindDepthStencilState(CPU& c) {
-    uint64_t state = c.x[1], tmp = scratch(c, 16);
+    uint64_t state = c.x[1];
+    auto* out = as<uint32_t>(scratch(c, 16));
+    auto at = [&](int k) { return uint64_t(out + k); };
     DepthStencilInfo s;
     s.depth_test = uint8_t(driver(c, "nvnDepthStencilStateGetDepthTestEnable", {state}) & 1);
     s.depth_write = uint8_t(driver(c, "nvnDepthStencilStateGetDepthWriteEnable", {state}) & 1);
@@ -197,9 +201,8 @@ void BindDepthStencilState(CPU& c) {
     s.stencil_test = uint8_t(driver(c, "nvnDepthStencilStateGetStencilTestEnable", {state}) & 1);
     for (uint32_t face = 0; face < 2; face++) {  // NVNface: 1 front, 2 back
         s.stencil_func[face] = uint32_t(driver(c, "nvnDepthStencilStateGetStencilFunc", {state, face + 1}));
-        driver(c, "nvnDepthStencilStateGetStencilOp", {state, face + 1, tmp, tmp + 4, tmp + 8});
-        s.stencil_fail[face] = ld<uint32_t>(tmp), s.depth_fail[face] = ld<uint32_t>(tmp + 4);
-        s.depth_pass[face] = ld<uint32_t>(tmp + 8);
+        driver(c, "nvnDepthStencilStateGetStencilOp", {state, face + 1, at(0), at(1), at(2)});
+        s.stencil_fail[face] = out[0], s.depth_fail[face] = out[1], s.depth_pass[face] = out[2];
     }
     Cmd cmd{Cmd::BindDepthStencilState};
     log_state("depth", s);
@@ -297,7 +300,7 @@ void ReportCounter(CPU& c) {
 }
 
 // Our GPU timestamps are host nanoseconds: the conversions are identities.
-void GetTimestampInNanoseconds(CPU& c) { c.x[0] = c.x[1] ? ld<uint64_t>(c.x[1] + 8) : 0; }  // (device, counterData*)
+void GetTimestampInNanoseconds(CPU& c) { c.x[0] = c.x[1] ? as<CounterData>(c.x[1])->timestamp : 0; }  // (device, data*)
 void GetCurrentTimestampInNanoseconds(CPU& c) { c.x[0] = plat::monotonic_ns(); }
 
 

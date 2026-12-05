@@ -336,6 +336,10 @@ void dispatch(VkCommandBuffer cb, const Cmd& c) {
     if (!pipeline) return;
     draw_end_rendering(cb, 2);
     gather_textures(stages);
+    // shortcut: GPU-written arguments leave them 0 (the driver copies them on the GPU). Of 3.0.3's compute shaders only
+    // Park_Proc's ComputeGaussian reads them; copy them with vkCmdCopyBuffer if it is ever dispatched that way.
+    uint32_t* groups = (*g_state).dispatch_groups;
+    groups[0] = gpu_args ? 0 : x, groups[1] = gpu_args ? 0 : y, groups[2] = gpu_args ? 0 : z;
     build_sets(cb, stages, layout);
     p_vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
     bind_sets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout);

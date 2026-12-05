@@ -23,6 +23,7 @@ struct State {
     uint64_t textures[kStages][32] = {};  // NVN texture handles by sampler binding
     uint64_t images[kStages][16] = {};    // NVN image handles by image binding (BindImage)
     uint64_t texture_pool = 0, sampler_pool = 0;
+    uint32_t dispatch_groups[3] = {};  // the dispatch being replayed: compute's c[0] carries them (DriverConstants)
     std::vector<VertexAttrib> attribs;
     std::vector<VertexStream> streams;
     BlendTarget blend[8];
@@ -88,6 +89,7 @@ bool ab_new();          // NX_AB (nvn_draw.cpp): the change under test is on
 uint64_t submit_start_ns();  // host ns at the start of the submit being replayed
 bool draw_call(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, const Cmd& c);
 void dispatch_call(VkCommandBuffer cb, const Cmd& c);
+bool render_condition(const Cmd& c);  // a conditional SetRenderEnable's outcome (nvn_clears.cpp)
 }  // namespace nx::nvn
 
 namespace nx::nvn::replay {

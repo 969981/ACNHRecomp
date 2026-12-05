@@ -104,6 +104,8 @@ uint32_t default_block_height_gobs(uint32_t rows) {
     return h;
 }
 
+uint32_t packaged_block_height_gobs(uint32_t layout) { return 1u << std::min(layout & 0xf, 5u); }
+
 uint32_t mip_block_height_gobs(uint32_t rows, uint32_t block_height_gobs0) {
     uint32_t gobs = uint32_t(div_up(rows, kGobHeight)), h = 1;
     while (h < gobs && h < 32) h <<= 1;

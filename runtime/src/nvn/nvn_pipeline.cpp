@@ -262,6 +262,10 @@ VkShaderModule module_of(const ShaderInfo* s, const uint8_t* kinds = nullptr, ui
             if (patch_instance_blocks(code, bindings, steps, nb, patched)) code.swap(patched);
             else log("nvn/vk: shader %s: instance blocks %x not patched", s->hash.c_str(), inst_binding);
         }
+        if (s->stage == ShaderStage::Vertex) {  // point sprites at the screen scale (nvn_spirv_point.cpp)
+            std::vector<uint32_t> patched;
+            if (patch_point_size_scale(code, patched)) code.swap(patched);
+        }
         if (s->stage == ShaderStage::Vertex) clip_z_module(s, code);  // NX_CLIP_Z_PATCH (nvn_spirv_clip.cpp)
         if (motion) {  // temporal AA's object motion vectors (nvn_spirv_motion.cpp)
             std::vector<uint32_t> patched;
@@ -1518,13 +1522,14 @@ void apply_texel_writes(VkCommandBuffer cb, Texture& t, GpuImage& img) {
     bool is3d = img.view_type == VK_IMAGE_VIEW_TYPE_3D;
     for (const auto& w : writes) {
         if (w.level >= img.levels) continue;
+        uint32_t layer = is3d ? 0 : std::min(w.z, img.layers - 1);
         Upload u = upload(w.data.data(), w.data.size(), 16);
         VkBufferImageCopy r{};
         r.bufferOffset = u.offset;
         r.imageSubresource = {img.aspect == (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)
                                   ? VkImageAspectFlags(VK_IMAGE_ASPECT_DEPTH_BIT)
                                   : img.aspect,
-                              w.level, is3d ? 0 : std::min(w.z, img.layers - 1), is3d ? 1 : std::min(w.d, img.layers)};
+                              w.level, layer, is3d ? 1 : std::min(w.d, img.layers - layer)};
         r.imageOffset = {int32_t(w.x), int32_t(w.y), is3d ? int32_t(w.z) : 0};
         r.imageExtent = {w.w, w.h, is3d ? w.d : 1};
         p_vkCmdCopyBufferToImage(cb, u.buffer, img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r);

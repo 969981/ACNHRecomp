@@ -545,6 +545,7 @@ set(NX_RUNTIME_SOURCES
     runtime/src/nvn/nvn_astc.cpp
     runtime/src/nvn/nvn_spirv_patch.cpp
     runtime/src/nvn/nvn_spirv_clip.cpp
+    runtime/src/nvn/nvn_spirv_point.cpp
     runtime/src/nvn/nvn_spirv_nan.cpp
     runtime/src/nvn/nvn_spirv_fragcoord.cpp
     runtime/src/nvn/nvn_spirv_instance.cpp

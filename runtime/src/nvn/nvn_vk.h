@@ -6,7 +6,6 @@
 #include <ctime>
 #include "nvn_per_thread.h"
 
-#include <unordered_set>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -470,9 +469,13 @@ inline bool worker_bail(const char* why = "other") {
     g_bail_reason.store(why, std::memory_order_relaxed);
     return true;
 }
-// nvn_clears.cpp: a worker's clear-on-bind decisions (the clears to skip), taken by the replay thread's plan.
-extern PerThread<const std::unordered_set<const Cmd*>*> t_clear_once_skip;
-bool clear_once_plan(const Targets& t, const Cmd& c);
+// nvn_clears.cpp: a worker's conditional render outcomes, decided in order by the replay thread's plan (one per
+// conditional SetRenderEnable of the job, taken in turn: a command list called twice gives its commands twice).
+struct PlannedRender {
+    const std::vector<bool>* on = nullptr;
+    size_t next = 0;
+};
+extern PerThread<PlannedRender> t_planned_render;
 std::recursive_mutex& cache_mutex();  // nvn_pipeline.cpp: views, layouts, samplers, pipelines
 
 namespace replay {

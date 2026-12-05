@@ -381,9 +381,6 @@ struct Cmd {
     int32_t i[4] = {};
     uint32_t blob = 0;  // index into CmdList::blobs (decoded state, inline data)
 };
-// ClearColor / ClearDepthStencil mask bit: from a NX_CLEAR_ONCE_AT site, replayed only for the first such clear of its
-// image since the last present (nvn_cmd.cpp, nvn_clears.cpp).
-constexpr uint32_t kClearOnce = 1u << 31;
 
 struct CmdList {
     std::vector<Cmd> cmds;

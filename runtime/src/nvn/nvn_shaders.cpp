@@ -142,7 +142,7 @@ void support_buffer_set_viewport(SupportBuffer& sb, float width, float height, b
 // ---- one stage ------------------------------------------------------------------------------------------------------
 
 bool make_shader_info(const uint8_t* code, const uint8_t* control, std::vector<uint32_t> spirv,
-                      const std::string* resources, ShaderInfo& out, std::string* error) {
+                      const std::string* resources, ShaderInfo& out, std::string* error, const std::string* hash) {
     auto fail = [&](std::string why) {
         if (error) *error = std::move(why);
         return false;
@@ -152,7 +152,7 @@ bool make_shader_info(const uint8_t* code, const uint8_t* control, std::vector<u
     const ShaderControl& c = out.control;
     if (!c.valid) return fail("control section without magic 0x98761234");
     if (c.code_size == 0 || c.code_size > 16u << 20) return fail("implausible code block size");
-    out.hash = shader_hash(code, c.code_size);
+    out.hash = hash ? *hash : shader_hash(code, c.code_size);
     if (!reflect_spirv(spirv.data(), spirv.size(), out.refl, error)) return false;
     out.stage = out.refl.stage;
     out.spirv = std::move(spirv);
@@ -384,7 +384,7 @@ const ShaderInfo* shader_for(uint64_t code_host, uint64_t control) {
     auto info = std::make_unique<ShaderInfo>();
     std::string error;
     const std::string* record = res == k.resources.end() ? nullptr : &res->second;
-    if (!make_shader_info(code, ctrl, std::move(words), record, *info, &error)) {
+    if (!make_shader_info(code, ctrl, std::move(words), record, *info, &error, &hash)) {
         log("nvn: shader %s: %s", hash.c_str(), error.c_str());
         return nullptr;
     }
@@ -393,7 +393,8 @@ const ShaderInfo* shader_for(uint64_t code_host, uint64_t control) {
             stage_name(info->stage), info->refl.bindings.size(), info->refl.inputs.size(), info->refl.outputs.size(),
             uint32_t(info->constants.size()));
     info->dynamic_uniforms = dynamic_uniform_bindings(info.get());
-    info->written_storage = written_storage_bindings(info.get());
+    // Only a compute stage's writes go back to guest memory (build_sets), so only compute needs the scan.
+    info->written_storage = info->stage == ShaderStage::Compute ? written_storage_bindings(info.get()) : 0;
     uniform_read_extents(info->spirv, info->uniform_extent);
     // NX_DEPTH_PASS_COLOUR=1: an effect's depth pass writes its yellow too, as before (A/B).
     static const bool depth_pass_colour = std::getenv("NX_DEPTH_PASS_COLOUR") && std::getenv("NX_DEPTH_PASS_COLOUR")[0] == '1';

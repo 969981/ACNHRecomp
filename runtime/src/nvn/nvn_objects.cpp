@@ -9,6 +9,7 @@
 #include <set>
 
 #include "nvn.h"
+#include "nvn_tiling.h"
 #include "nvn_ultrawide.h"
 #include "platform.h"
 
@@ -83,16 +84,15 @@ MemoryPool* pool_at_gpu(uint64_t gpu, uint64_t* offset) {
 ViewInfo read_view(CPU& c, uint64_t view) {
     ViewInfo v;
     if (!view) return v;
-    uint64_t tmp = scratch(c, 16);
+    auto* out = as<uint32_t>(scratch(c, 16));
+    auto at = [&](int k) { return uint64_t(out + k); };
     // Each getter returns whether the view sets that property.
-    if (driver(c, "nvnTextureViewGetLevels", {view, tmp, tmp + 4}) & 1)
-        v.base_level = ld<uint32_t>(tmp), v.levels = ld<uint32_t>(tmp + 4);
-    if (driver(c, "nvnTextureViewGetLayers", {view, tmp, tmp + 4}) & 1)
-        v.min_layer = ld<uint32_t>(tmp), v.layers = ld<uint32_t>(tmp + 4);
-    for (int k = 0; k < 4; k++) st<uint32_t>(tmp + 4 * k, 2u + k);
-    if (driver(c, "nvnTextureViewGetSwizzle", {view, tmp, tmp + 4, tmp + 8, tmp + 12}) & 1)
-        for (int k = 0; k < 4; k++) v.swizzle |= std::min<uint32_t>(ld<uint32_t>(tmp + 4 * k), 5) << (8 * k);
-    if (driver(c, "nvnTextureViewGetFormat", {view, tmp}) & 1) v.format = ld<uint32_t>(tmp);
+    if (driver(c, "nvnTextureViewGetLevels", {view, at(0), at(1)}) & 1) v.base_level = out[0], v.levels = out[1];
+    if (driver(c, "nvnTextureViewGetLayers", {view, at(0), at(1)}) & 1) v.min_layer = out[0], v.layers = out[1];
+    for (int k = 0; k < 4; k++) out[k] = 2u + k;
+    if (driver(c, "nvnTextureViewGetSwizzle", {view, at(0), at(1), at(2), at(3)}) & 1)
+        for (int k = 0; k < 4; k++) v.swizzle |= std::min<uint32_t>(out[k], 5) << (8 * k);
+    if (driver(c, "nvnTextureViewGetFormat", {view, at(0)}) & 1) v.format = out[0];
     return v;
 }
 
@@ -319,27 +319,22 @@ void TextureInitialize(CPU& c) {  // NVNboolean (NVNtexture*, const NVNtextureBu
         std::lock_guard lk(objects_lock());
         pool_textures()[t.pool].insert(guest);
     }
-    // Packaged (BNTX) textures were tiled offline with a block height often one step below the default
-    // (docs/nvn/TILING.md). The layout the builder returns does not carry it (it reads 1 for every texture in
-    // Wonder), so it only says "packaged", and the block height is the fit that matches every BNTX texture in the
-    // game: the smallest power of two >= rows * 3 / 32, at most 16 GOBs.
-    uint64_t layout = driver(c, "nvnTextureBuilderGetPackagedTextureLayout", {builder});
-    if (layout >= kModuleBase && layout < kKernelBase + kKernelSize) layout = ld<uint64_t>(layout);
-    if (layout) {
-        uint32_t bw = 1, bh = 1, bytes = 0;
-        format_block(t.format, bw, bh, bytes);
-        uint32_t rows = (t.height + bh - 1) / bh, h = 1;
-        while (h * 32 < rows * 3 && h < 16) h <<= 1;
-        t.block_height_gobs = h;
-    }
+    // A packaged (BNTX) texture was tiled offline, often with a block height one step below the default. main+24d150
+    // sets its NVNpackagedTextureLayout from the BRTI's texture layout (+0x34) when the BRTI is packaged; the getter
+    // (sdk+4d0640) writes it back and returns whether one was set. Its low nibble is the block height's log2 in GOBs:
+    // the driver puts it where its own default (sdk+5025e0) puts that log2 (sdk+4d10c8).
+    auto* layout = as<uint32_t>(scratch(c, 4));
+    if (driver(c, "nvnTextureBuilderGetPackagedTextureLayout", {builder, uint64_t(layout)}) & 0xf)
+        t.block_height_gobs = packaged_block_height_gobs(*layout);
 
     // Swizzle: single-channel textures are often read through it (a font atlas in R8 read as alpha = R); without
     // it Vulkan returns alpha 1 and the text shaders covered the screen.
     {
-        uint64_t tmp = scratch(c, 16);
-        for (int k = 0; k < 4; k++) st<uint32_t>(tmp + 4 * k, 2u + k);
-        driver(c, "nvnTextureBuilderGetSwizzle", {builder, tmp, tmp + 4, tmp + 8, tmp + 12});
-        for (int k = 0; k < 4; k++) t.swizzle[k] = uint8_t(std::min<uint32_t>(ld<uint32_t>(tmp + 4 * k), 5));
+        auto* out = as<uint32_t>(scratch(c, 16));
+        for (int k = 0; k < 4; k++) out[k] = 2u + k;
+        driver(c, "nvnTextureBuilderGetSwizzle",
+               {builder, uint64_t(out), uint64_t(out + 1), uint64_t(out + 2), uint64_t(out + 3)});
+        for (int k = 0; k < 4; k++) t.swizzle[k] = uint8_t(std::min<uint32_t>(out[k], 5));
     }
     if (auto* p = get<MemoryPool>(t.pool)) {
         t.memory = pool_host(*p, t.offset);
@@ -546,7 +541,8 @@ void write_texels(CPU& c, uint64_t row_stride, uint64_t image_stride) {
     ViewInfo v = read_view(c, c.x[1]);
     Texture::TexelWrite w;
     w.level = v.base_level;
-    w.x = uint32_t(region->x), w.y = uint32_t(region->y), w.z = uint32_t(region->z);
+    // The driver (sdk+4d2580) starts at the view's first layer, when it sets one, plus the region's z.
+    w.x = uint32_t(region->x), w.y = uint32_t(region->y), w.z = uint32_t(region->z) + v.min_layer;
     w.w = uint32_t(region->width), w.h = uint32_t(region->height), w.d = std::max(1u, uint32_t(region->depth));
     uint32_t bw = 1, bh = 1, bytes = 4;
     format_block(t->format, bw, bh, bytes);

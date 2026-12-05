@@ -13,6 +13,7 @@
 #include <cstdlib>
 
 #include "nvn.h"
+#include "nvn_tiling.h"
 
 namespace nx::nvn {
 
@@ -69,13 +70,6 @@ FormatInfo format_info(uint32_t format) {
 
 uint32_t div_up(uint32_t a, uint32_t b) { return (a + b - 1) / b; }
 
-// Block height in GOBs for a level `rows` block rows tall: the smallest power of two >= rows / 8, at most 16.
-uint32_t block_height_gobs(uint32_t rows) {
-    uint32_t gobs = div_up(rows, 8), h = 1;
-    while (h < gobs && h < 16) h <<= 1;
-    return h;
-}
-
 struct Layout {
     uint64_t size = 0, alignment = 512;
 };
@@ -88,6 +82,12 @@ Layout compute(CPU& c, uint64_t builder) {
     uint32_t levels = std::max<uint32_t>(1, uint32_t(driver(c, "nvnTextureBuilderGetLevels", {builder})));
     uint32_t samples = std::max<uint32_t>(1, uint32_t(driver(c, "nvnTextureBuilderGetSamples", {builder})));
     uint32_t stride = uint32_t(driver(c, "nvnTextureBuilderGetStride", {builder}));
+    // The driver's layout (sdk+4d0e50) gives a cube map 6 faces whatever its depth (sdk+4d0eb0; SetSize2D leaves
+    // depth 1), and a 1D array its height as layers, one row high (sdk+4d0ea4).
+    switch (uint32_t(driver(c, "nvnTextureBuilderGetTarget", {builder}))) {
+        case 8: depth = 6; break;
+        case 3: depth = height, height = 1; break;
+    }
     FormatInfo f = format_info(format);
     Layout l;
     if (stride) {  // linear (pitch) texture
@@ -96,11 +96,16 @@ Layout compute(CPU& c, uint64_t builder) {
         return l;
     }
     uint64_t layer = 0;
-    uint32_t bh0 = block_height_gobs(div_up(height, f.block_h));
+    // A packaged texture keeps the block height of its layout: the driver's GetStorageSize (sdk+4d0a70) lays it out
+    // through sdk+4d0e50, which takes the layout's low nibble as the block height's log2 (sdk+4d10c8).
+    uint32_t bh0 = default_block_height_gobs(div_up(height, f.block_h));
+    auto* packaged = as<uint32_t>(scratch(c, 4));
+    if (driver(c, "nvnTextureBuilderGetPackagedTextureLayout", {builder, uint64_t(packaged)}) & 0xf)
+        bh0 = packaged_block_height_gobs(*packaged);
     for (uint32_t level = 0; level < levels; level++) {
         uint32_t w = std::max(1u, width >> level), h = std::max(1u, height >> level);
         uint32_t cols = div_up(w, f.block_w), rows = div_up(h, f.block_h);
-        uint32_t bh = std::min(bh0, block_height_gobs(rows));
+        uint32_t bh = mip_block_height_gobs(rows, bh0);
         uint64_t pitch = (uint64_t(cols) * f.bytes + 63) & ~63ull;
         uint64_t tall = (uint64_t(rows) + 8 * bh - 1) / (8 * bh) * (8 * bh);
         layer += pitch * tall;

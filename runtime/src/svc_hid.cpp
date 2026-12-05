@@ -4,9 +4,12 @@
 #include <cmath>
 #include <utility>
 
+#include <nx/guest.h>
+
 #include "config.h"
 #include "ipc.h"
 #include "platform.h"
+#include "types/hid.h"
 
 namespace nx {
 
@@ -22,8 +25,7 @@ struct Vibration {
     Clock::time_point until;
 };
 
-float amplitude(uint64_t address) {
-    float value = ld<float>(address);
+float amplitude(float value) {
     return std::isfinite(value) ? std::max(0.0f, value) : 0.0f;
 }
 
@@ -42,7 +44,7 @@ std::pair<float, float> mix_vibrations(const Vibration (&devices)[kDeviceCount],
 
 uint32_t send_vibration_values(IpcCtx& c) {
     const Buffer handles = c.in_buf(0), values = c.in_buf(1);
-    constexpr uint64_t handle_size = 4, value_size = 16;
+    constexpr uint64_t handle_size = 4, value_size = sizeof(VibrationValue);
     if (!handles.addr || !values.addr || handles.size % handle_size != 0 ||
         values.size / value_size != handles.size / handle_size || values.size % value_size != 0)
         return 0;
@@ -59,8 +61,9 @@ uint32_t send_vibration_values(IpcCtx& c) {
         const uint32_t device = (handle >> 16) & 0xff;
         if (device >= kDeviceCount) continue;
         player_one = true;
-        const uint64_t value = values.addr + i * value_size;
-        devices[device] = {amplitude(value), amplitude(value + 8), now + std::chrono::milliseconds(kDurationMs)};
+        const auto* value = as<VibrationValue>(values.addr + i * value_size);
+        devices[device] = {amplitude(value->amplitude_low), amplitude(value->amplitude_high),
+                           now + std::chrono::milliseconds(kDurationMs)};
     }
     if (player_one) {
         auto [low, high] = mix_vibrations(devices, now);

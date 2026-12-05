@@ -124,12 +124,16 @@ void SetRenderEnable(CPU& c) {
         log("nvn: SetRenderEnable(%u) x%llu", cmd.n, (unsigned long long)n);
 }
 
-// SetRenderEnableConditional(cmd, NVNconditionalRenderMode, NVNbufferAddress): rendering on or off from values the
-// GPU wrote (occlusion results). Treated as "on": drawing what might have been culled is only extra work, while
-// staying off after a SetRenderEnable(false) dropped whole passes.
+// SetRenderEnableConditional(cmd, NVNconditionalRenderMode, NVNbufferAddress): rendering on or off by comparing the
+// 64-bit values at the address and 16 bytes on, as the GPU has them at this point: the driver (sdk+4ee530) sends mode
+// 0 as Maxwell's RENDER_IF_EQUAL, 1 as RENDER_IF_NOT_EQUAL, and nothing for other modes. Decided at replay
+// (render_condition). ACNH's clear-on-bind (main+37fb438) clears a target through it only while its slot is marked:
+// the target's registration stores 1 (main+37fc6e4), the clear's timestamp report stores 0 over it.
 void SetRenderEnableConditional(CPU& c) {
+    if (c.x[1] > 1) return;
     Cmd cmd{Cmd::SetRenderEnable};
-    cmd.n = 1;
+    cmd.n = uint32_t(c.x[1]);
+    cmd.a[0] = c.x[2];
     record(c.x[0], cmd);
 }
 

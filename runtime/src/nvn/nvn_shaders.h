@@ -108,6 +108,39 @@ struct NvnMeaning {
     bool default_bank = false;  // texture handle bank given by the translator as "the texture bank" (-1), i.e. c[2]
 };
 
+// c[0], the NVN driver's constants, as far as the game's shaders read them (their c[0] loads in spirv/results.tsv and
+// the SPIR-V). nvnCommandBufferBindStorageBuffer (sdk+4dcd70) writes a graphics stage's descriptor n at
+// 0x110 + 0x100 * Maxwell stage + 0x10 * n: the stage table at sdk+916550, in 16-byte units.
+struct DriverConstants {
+    struct Descriptor {
+        uint64_t address;
+        uint32_t size;
+        uint32_t _pad_c;
+    };
+    uint8_t _unk_0[0x110];
+    union {
+        Descriptor vertex_storage[16];  // Maxwell stage 0
+        struct {
+            uint8_t _unk_110[0xf0];
+            uint32_t groups[3];  // the dispatch's group counts, gl_NumWorkGroups (sdk+4e57c0 stores them in c[0])
+            uint32_t _pad_20c;
+        } compute;  // compute's c[0] from 0x200 to 0x430 is uploaded with each dispatch (sdk+4e5988)
+    };
+    Descriptor compute_uniforms[16];  // stage 1's place; compute reads its uniform blocks here, through storage buffers
+    Descriptor compute_storage[16];   // stage 2's place
+    uint8_t _unk_410[0x100];          // stage 3 (geometry)
+    Descriptor fragment_storage[16];  // stage 4
+    float max_point_size;             // vertex shaders clamp gl_PointSize to it; sdk+4e9018 writes 2047.9375
+    uint8_t _unk_614[0x9ec];
+};
+static_assert(offsetof(DriverConstants, vertex_storage) == 0x110);
+static_assert(offsetof(DriverConstants, compute.groups) == 0x200);
+static_assert(offsetof(DriverConstants, compute_uniforms) == 0x210);
+static_assert(offsetof(DriverConstants, compute_storage) == 0x310);
+static_assert(offsetof(DriverConstants, fragment_storage) == 0x510);
+static_assert(offsetof(DriverConstants, max_point_size) == 0x610);
+static_assert(sizeof(DriverConstants) == 0x1000);
+
 struct DescriptorBinding {
     uint32_t set = 0, binding = 0;
     DescriptorType type = DescriptorType::UniformBuffer;
@@ -221,7 +254,7 @@ struct ShaderInfo {
     // can also be bound in place (code GPU address + const_offset, 0x100-aligned). The SPIR-V declares every c[k] as
     // vec4[4096]; bind at least const_size rounded up to 16.
     std::vector<uint8_t> constants;
-    uint32_t local_size[3] = {1, 1, 1};  // compute: from control +0x748 (equals the SPIR-V's LocalSize)
+    uint32_t local_size[3] = {1, 1, 1};  // compute: ShaderControlSection::local_size (equals the SPIR-V's LocalSize)
     // dynamic_uniform_bindings and written_storage_bindings (nvn_spirv_patch.cpp), computed when the runtime cache
     // loads the shader so the replay has no lookup per draw (docs/nvn/android-perf/PLAN.md R4). Unknown: computed
     // on use, as before.
@@ -237,9 +270,11 @@ struct ShaderInfo {
 };
 
 // Builds a ShaderInfo from a code block, its control section and the SPIR-V words (no I/O). `resources` = the
-// block's results.tsv resources column, or null (storage buffer c[0] offsets then stay -1).
+// block's results.tsv resources column, or null (storage buffer c[0] offsets then stay -1). `hash`: the block's
+// shader_hash when the caller has it already, else it is computed.
 bool make_shader_info(const uint8_t* code, const uint8_t* control, std::vector<uint32_t> spirv,
-                      const std::string* resources, ShaderInfo& out, std::string* error = nullptr);
+                      const std::string* resources, ShaderInfo& out, std::string* error = nullptr,
+                      const std::string* hash = nullptr);
 // The shader's SPIR-V: kept in `spirv` only until shader_for has read what it needs, then read from its .spv.
 std::vector<uint32_t> shader_spirv(const ShaderInfo* s);
 

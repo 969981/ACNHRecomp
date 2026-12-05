@@ -4,7 +4,6 @@
 // hook is applied only when main is a known build.
 // The game draws through NVN; what we know about it is in docs/ACNH.md.
 #include <atomic>
-#include <cstdlib>
 #include <cstring>
 #include <string_view>
 
@@ -37,13 +36,11 @@ namespace {
 // the task is done, and our threads do not run in the console's order, so a heap is created while another is not
 // trimmed yet. 64 MiB move from cOthers (1.6 GB, a remainder) to cSys. The same table, at another address and with
 // 1 MB less cSys, makes 2.0.7 fail the same 3.8 MB allocation (main+abbf84). Applied only where a known build's table
-// holds its own values, which is also how the runtime tells the builds apart (budget_build, bind_clears).
+// holds its own values, which is also how the runtime tells the builds apart (budget_build).
 struct BudgetTable {
     const char* version;
     uint64_t offset;      // in main
     uint64_t values[6];   // cSys, cGfx, cRes, cSnd, cScene, cOthers
-    const char* skip_clear_at;   // clear-on-bind sites whose clears are dropped (lr of the clear call), bind_clears
-    const char* clear_once_at;   // and those kept once per frame for each target
     uint64_t code_at = 0;        // where the table alone does not tell the build: a word of main's code there
     uint32_t code_word = 0;
 };
@@ -51,15 +48,11 @@ constexpr BudgetTable kBudgetTables[] = {
     // 3.0.3: 3.0.2's table at 3.0.2's address, its code 0x10 further from main+31c3b50 on (games/acnh/v3_0_3.cpp):
     // told apart by the model animation's fmul s8, s1, s0 (3.0.2: main+38b2b34).
     {"3.0.3", 0x404d658, {0xa8df000, 0x9900000, 0x4a271f8, 0x900000, 0x23d00000, 0x65e00000},
-     "37fb50c", "37fb754", 0x38b2b44, 0x1e200828},
-    {"3.0.2", 0x404d658, {0xa8df000, 0x9900000, 0x4a271f8, 0x900000, 0x23d00000, 0x65e00000},
-     "37fb4fc", "37fb744"},
-    {"2.0.7", 0x39906a8, {0xa7df000, 0x9900000, 0x4a271f8, 0x900000, 0x23d00000, 0x65e00000},
-     "", "2741e20,2742070"},
-    // 1.0.0: the same table with more cSys and less cGfx/cOthers; its clear helpers are 2.0.7's (main+19ca240,
-    // main+19ca4a0), found by their code.
-    {"1.0.0", 0x29d4de0, {0xc0df000, 0xa000000, 0x42271f8, 0x8100000, 0x22c00000, 0x607b2000},
-     "", "19ca3d0,19ca620"},
+     0x38b2b44, 0x1e200828},
+    {"3.0.2", 0x404d658, {0xa8df000, 0x9900000, 0x4a271f8, 0x900000, 0x23d00000, 0x65e00000}},
+    {"2.0.7", 0x39906a8, {0xa7df000, 0x9900000, 0x4a271f8, 0x900000, 0x23d00000, 0x65e00000}},
+    // 1.0.0: the same table with more cSys and less cGfx/cOthers.
+    {"1.0.0", 0x29d4de0, {0xc0df000, 0xa000000, 0x42271f8, 0x8100000, 0x22c00000, 0x607b2000}},
 };
 constexpr uint64_t kSysExtra = 64ull << 20;
 
@@ -95,28 +88,6 @@ void widen_sys_budget(const BudgetTable& b) {
 
 }  // namespace
 
-// The engine's "clear on bind" (3.0.2: main+37fb390; 2.0.7: colour main+2741c90, depth main+2741ef0) clears a render
-// target every time a pass binds it: colour from main+37fb4fc, depth/stencil from main+37fb744 (2.0.7: main+2741e20,
-// main+2742070). It keeps a "cleared" bit per target; on the console the bit is reset by state the GPU keeps, here
-// every re-bind clears again. Kept every time:
-//  - a re-bind of the HDR target wiped the UI captures drawn into it before (a black screen): those colour clears
-//    are dropped (NX_SKIP_CLEAR_AT);
-//  - a re-bind of the scene's depth wiped the depth pre-pass, and the colour pass (depth EQUAL) drew the back wall
-//    over the characters: only the first depth clear of each target in a frame is kept (NX_CLEAR_ONCE_AT,
-//    runtime/src/nvn/nvn_cmd.cpp).
-// 2.0.7 keeps its colour clears once per frame too: dropped altogether, the character creator's preview target was
-// never cleared and the character left a trail as it moved.
-// Either variable set by hand (empty: off) overrides these.
-void bind_clears(const BudgetTable& b) {
-#if defined(_WIN32)
-    if (!std::getenv("NX_SKIP_CLEAR_AT")) _putenv_s("NX_SKIP_CLEAR_AT", b.skip_clear_at);
-    if (!std::getenv("NX_CLEAR_ONCE_AT")) _putenv_s("NX_CLEAR_ONCE_AT", b.clear_once_at);
-#else
-    setenv("NX_SKIP_CLEAR_AT", b.skip_clear_at, 0);
-    setenv("NX_CLEAR_ONCE_AT", b.clear_once_at, 0);
-#endif
-}
-
 // The job workers (sead threads made by the factory at main+6c5b20, vtable main+4816770) register with Havok on a
 // message (calc_, main+6d6514): if the Phive singleton exists (main+5a05378), they call its system's thread setup
 // ([[[g]+8]+8]->vtable[0x20]) and keep the answer at this+0x18c (-1 until then, so the next message retries). The
@@ -141,8 +112,6 @@ void game::after_init() {
     const BudgetTable* b = budget_build();
     if (b) widen_sys_budget(*b);
     else log("acnh: memory budget table of this build not known: left alone (docs/VERSIONS.md)");
-    if (b) bind_clears(*b);
-    else log("acnh: main is not a known build: the clear-on-bind fix is left out (docs/VERSIONS.md)");
     // The play report wait's address and PlayReportMgr's layout are 3.0.3's (play_report_wait.cpp)
     if (b && std::string_view(b->version) == "3.0.3") play_report_wait_install(main_base());
     else log("acnh: main is not 3.0.3's: the play report wait keeps its half-second sleeps");

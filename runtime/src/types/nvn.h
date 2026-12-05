@@ -17,6 +17,13 @@ struct BufferRange {
     uint64_t size;
 };
 
+// What nvnCommandBufferReportCounter writes (nvnDeviceGetTimestampInNanoseconds reads timestamp, sdk+4c2b40)
+struct CounterData {
+    uint64_t counter;
+    uint64_t timestamp;
+};
+static_assert(sizeof(CounterData) == 0x10);
+
 struct ShaderData {
     uint64_t code;
     uint64_t control;

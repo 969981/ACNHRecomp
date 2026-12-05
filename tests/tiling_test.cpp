@@ -92,6 +92,14 @@ bool selftest() {
         failures += !ok;
     }
 
+    // A packaged layout's low nibble is the block height's log2, at most 32 GOBs.
+    {
+        bool ok = packaged_block_height_gobs(0x4) == 16 && packaged_block_height_gobs(0x10) == 1 &&
+                  packaged_block_height_gobs(0x5) == 32 && packaged_block_height_gobs(0xf) == 32;
+        std::printf("packaged block height: %s\n", ok ? "ok" : "FAILED");
+        failures += !ok;
+    }
+
     // Speed: a 1920x1080 RGBA8 level (block height 16), the size of a full-screen UI texture.
     {
         uint32_t w = 1920, h = 1080;
