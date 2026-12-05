@@ -314,9 +314,6 @@ std::vector<Picked> g_picked;
 // Build page.
 std::vector<std::string> g_log;
 bool g_rebuild = false;  // started from home: no files page to go back to
-// Opened with nothing set up: the game folder is asked for at once; once it is chosen the setup runs by itself and
-// the game starts when it is done (the pages only show up when something is missing or fails).
-bool g_express = false;
 // Opened with a build: the game starts after a short countdown, which a click or a key stops (-2: from the first frame).
 double g_autostart_at = -1;
 // Snapshot for the frame: countdown was active before click-cancel, so the Play button does not also launch.
@@ -496,32 +493,6 @@ void use_file(Kind kind, const std::string& path) {
     save_files();
 }
 
-// The express path (g_express): after the game folder, straight into the setup unless the folder or this computer
-// needs something first; a pt-BR translation zip in Downloads is taken along.
-void express_continue() {
-    if (g_game.check.status == Status::Error || g_game.check.status == Status::Empty) {
-        g_page = Page::Files;
-        return;
-    }
-    if (g_ptbr.path.empty()) {
-        std::vector<std::string> near;
-        if (const char* d = SDL_GetUserFolder(SDL_FOLDER_DOWNLOADS)) near.push_back(d);
-        near.push_back(parent_dir(g_game.path));
-        std::vector<Found> found = search_files(Kind::Mod, near);
-        // Only when there is one usable (they come first): with several, the player picks on the files page.
-        if (!found.empty() && found[0].check.status == Status::Ok &&
-            (found.size() == 1 || found[1].check.status != Status::Ok))
-            set_item(g_ptbr, Kind::Mod, found[0].path);
-    }
-    g_prereqs = check_prerequisites(g_install);
-    if (prereqs_block()) {
-        g_page = Page::Install;
-        return;
-    }
-    save_files();
-    start_setup(false);
-}
-
 // What a file or folder given to a card is: the card's kind (a wrong one then shows why).
 Kind slot_kind(int slot, const std::string&) {
     return slot == kSlotGame ? Kind::Game : slot == kSlotMod ? Kind::Mod : Kind::Extract;
@@ -617,7 +588,6 @@ void apply_picks() {
             case kPickPrepOut: prep_pick(kSlotPrepOut, first); break;
             default:  // a card
                 use_file(slot_kind(p.target, first), first);
-                if (g_express && p.target == kPickGame) express_continue();
         }
         save_files();
     }
@@ -1793,10 +1763,6 @@ void page_build() {
         set_build(g_rebuild ? g_build.data : g_install, true);
         load_game_ini();
         g_page = Page::Done;
-        if (g_express) {
-            g_express = false;
-            if (!g_profiles_notice) play();
-        }
         return;
     }
     const bool failed = s.finished && !s.cancelled, stopped = s.finished && s.cancelled;
@@ -4158,9 +4124,7 @@ void pages_init(SDL_Window* window) {
         g_page = Page::Home;
     }
     if (!std::getenv("NX_LAUNCHER_PAGE") && !std::getenv("NX_LAUNCHER_SEARCH")) {
-        if (build.empty() && setup_supported() && player_beside().empty())
-            g_express = true;
-        else if (!build.empty() && *g_build_problem == 0 && s.get("launcher.autostart", "1") != "0")
+        if (!build.empty() && *g_build_problem == 0 && s.get("launcher.autostart", "1") != "0")
             g_autostart_at = -2;
     }
     // Tests: a card's search shown, a page directly (main.cpp).
@@ -4323,7 +4287,6 @@ bool pages_draw(float scale, ImFont* title, ImFont* icons) {
     static bool first = true;
     if (first) {
         first = false;
-        if (g_express) pick(kPickGame);
         if (g_autostart_at == -2) g_autostart_at = g_profiles_notice ? -1 : ImGui::GetTime() + 3;
         update_check_start();
     }
