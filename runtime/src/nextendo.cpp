@@ -481,11 +481,11 @@ Mode mode() {
     }
     if (const char* e = std::getenv("RUSTENDO_API"); e && e[0]) return Mode::Rustendo;  // a developer's own server
 #if !defined(NX_LAUNCHER_UI)
-    const std::string m = config_get("online.mode", "nextendo");
+    const std::string m = config_get("online.mode", "rustendo");
     if (m == "local") return Mode::Local;
-    if (m == "rustendo") return Mode::Rustendo;
+    if (m == "nextendo") return Mode::Nextendo;
 #endif
-    return Mode::Nextendo;
+    return Mode::Rustendo;
 }
 
 bool is_local() { return mode() == Mode::Local; }

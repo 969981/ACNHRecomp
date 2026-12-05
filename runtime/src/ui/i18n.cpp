@@ -182,7 +182,7 @@ const Entry kEn[] = {
     {"online.join.no_answer", "No answer: check the address, that your friend has opened their airport, and that UDP and TCP port 11452 are allowed."},
     {"online.join.found", "Island found: {}. Talk to Orville to go there."},
     {"online.enabled.busy", "You are in a local play session: this can be changed when it ends."},
-    {"online.home.desc", "Nextendo Online, or local play over your network (compatible with ldn_mitm)."},
+    {"online.home.desc", "Rustendo, Nextendo or local play over your network (compatible with ldn_mitm)."},
     {"online.enabled", "Local play over the network (ldn_mitm)"},
     {"online.enabled.desc", "At the airport, Local Play reaches islands on your network: other computers running this, or a Switch with ldn_mitm. Over the internet, use a virtual LAN (ZeroTier, Tailscale). Applies when you next talk to Orville."},
     {"online.address", "Your address"},

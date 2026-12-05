@@ -1020,7 +1020,7 @@ void rustendo_server_rows() {
 // Network mode: Local Only (no online server), Nextendo, or Rustendo (account, friends, server status).
 // Local Play peer visits (docs/LOCAL_PLAY.md) follow their own switch in all of them.
 void page_online() {
-    const std::string mode = config_get("online.mode", "nextendo");
+    const std::string mode = config_get("online.mode", "rustendo");
     const bool rustendo = mode == "rustendo", nextendo = mode == "nextendo" || rustendo;  // nextendo: any online server
     const nxo::Account acc = nxo::account();
     if (g_friends_view && nextendo && acc.signed_in) return page_friends();
@@ -1030,7 +1030,7 @@ void page_online() {
 #endif
     row("online.mode", tr("online.mode.desc"), [&](float w) {
         [[maybe_unused]] const float x = ImGui::GetCursorPosX();  // the control column, on the right
-        combo("online.mode", "nextendo",
+        combo("online.mode", "rustendo",
               {{"local", tr("online.mode.local")}, {"nextendo", tr("online.mode.nextendo")}, {"rustendo", tr("online.mode.rustendo")}},
               w);
 #if !defined(__ANDROID__)

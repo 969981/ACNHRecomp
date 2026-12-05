@@ -3909,8 +3909,8 @@ void page_online() {
     heading(tr("tab.online"), tr("online.mode.desc"));
     ImGui::PushStyleColor(ImGuiCol_ChildBg, col4(kPaper));
     ImGui::BeginChild("##rows", ImVec2(0, 0), ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_NavFlattened);
-    std::string mode = g_game_ini.get("online.mode", "nextendo");
-    if (mode != "local" && mode != "nextendo" && mode != "rustendo") mode = "nextendo";
+    std::string mode = g_game_ini.get("online.mode", "rustendo");
+    if (mode != "local" && mode != "nextendo" && mode != "rustendo") mode = "rustendo";
     ImGui::TextUnformatted(tr("online.mode"));
     text_small(tr("online.mode.desc"));
     if (ImGui::RadioButton(tr("online.mode.nextendo"), mode == "nextendo")) {
