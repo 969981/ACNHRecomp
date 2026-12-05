@@ -77,6 +77,11 @@ int main() {
     CHECK(config_get("game.mods") == name && config_get("game.language") == "en" && config_get("other.x") == "y = z");
     CHECK(config_get("audio.volume") == "40" && config_get("input.rumble") == "0");
 
+    // A full key appended under the last section, as by hand, keeps its own group.
+    put(ini, "[video]\nfullscreen = 1\nmods.reload = 1\n");
+    config_load();
+    CHECK(config_get("mods.reload") == "1" && config_get("video.mods.reload").empty());
+
     // There but not readable: nothing is replaced. Once it can be read, its settings are kept, with what was set since.
     fs::remove(ini);
     fs::create_directories(ini / "x");

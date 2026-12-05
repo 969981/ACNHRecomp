@@ -97,11 +97,13 @@ std::vector<rustendo::BcatFile> read_index(const fs::path& dir) {
 
 void load_cache() {
     std::map<std::string, std::vector<File>> cache;
-    for (const auto& f : read_index(cache_dir())) {
-        File e{f.name, f.size, {}};
-        if (valid_name(f.directory) && valid_name(f.name) && parse_digest(f.digest, e.digest))
-            cache[f.directory].push_back(e);
-    }
+    // Off Rustendo the cache stays empty: files an earlier Rustendo session synced are not Nextendo's or Local's.
+    if (rustendo::active())
+        for (const auto& f : read_index(cache_dir())) {
+            File e{f.name, f.size, {}};
+            if (valid_name(f.directory) && valid_name(f.name) && parse_digest(f.digest, e.digest))
+                cache[f.directory].push_back(e);
+        }
     std::lock_guard<std::mutex> l(g_lock);
     g_cache = std::move(cache);
     g_synced = true;

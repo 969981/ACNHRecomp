@@ -3890,15 +3890,17 @@ void page_online_rustendo() {
         }
     };
     if (custom) {
-        static char api[160] = {}, ip[96] = {};
+        static char api[160] = {}, ip[96] = {}, nat[96] = {};
         static bool loaded = false;
         if (!loaded) {
             loaded = true;
             std::snprintf(api, sizeof api, "%s", nx::rustendo::api().c_str());
             std::snprintf(ip, sizeof ip, "%s", g_game_ini.get("online.rustendo.server", "").c_str());
+            std::snprintf(nat, sizeof nat, "%s", g_game_ini.get("online.rustendo.nat", "").c_str());
         }
         field("online.rustendo.api", "##rustendo_api", "online.rustendo_api", api, sizeof api);
         field("online.rustendo.server", "##rustendo_server", "online.rustendo.server", ip, sizeof ip);
+        field("online.rustendo.nat", "##rustendo_nat", "online.rustendo.nat", nat, sizeof nat);
     }
     ImGui::Separator();
 }

@@ -1003,6 +1003,18 @@ void rustendo_server_rows() {
         page_nav_item();
         if (ImGui::IsItemDeactivatedAfterEdit()) store("online.rustendo.server", ip);
     });
+    row("online.rustendo.nat", tr("online.rustendo.nat.desc"), [&](float w) {
+        static char ip[96] = {};
+        static bool loaded = false;
+        if (!loaded) {
+            loaded = true;
+            std::snprintf(ip, sizeof ip, "%s", config_get("online.rustendo.nat", "").c_str());
+        }
+        ImGui::SetNextItemWidth(w);
+        ImGui::InputText("##rustendo_nat", ip, sizeof ip);
+        page_nav_item();
+        if (ImGui::IsItemDeactivatedAfterEdit()) store("online.rustendo.nat", ip);
+    });
 }
 
 // Network mode: Local Only (no online server), Nextendo, or Rustendo (account, friends, server status).

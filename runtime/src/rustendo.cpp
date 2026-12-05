@@ -211,16 +211,19 @@ bool pinned(const std::string& key) {
 
 namespace {
 
-// A save is 10-40 MB: far longer than the 45 s an API call gets.
+// A save is 10-40 MB: far longer than the 45 s an API call gets. The list of saves is a small API call, and the game
+// waits on it: it keeps the 45 s.
 constexpr int kCloudSaveSeconds = 600;
+constexpr int kCloudListSeconds = 45;
 
 HttpResponse cloud_request(const std::string& method, const std::string& path, const std::string& body,
-                           const std::map<std::string, std::string>& extra, std::string& error) {
+                           const std::map<std::string, std::string>& extra, std::string& error,
+                           int max_seconds = kCloudSaveSeconds) {
     if (!active() || account().access_token.empty()) {
         error = "not signed in to Rustendo";
         return {};
     }
-    auto r = api_request(method, path, body, body.empty() ? "" : "application/octet-stream", extra, kCloudSaveSeconds);
+    auto r = api_request(method, path, body, body.empty() ? "" : "application/octet-stream", extra, max_seconds);
     const bool ok = r.status >= 200 && r.status < 300;
     if (!ok) error = refusal(r, "the Island Backup");
     if (ok || r.status != 404) {  // 404: no backup stored yet, not a problem
@@ -254,7 +257,7 @@ bool cloud_save_get(uint64_t title_id, std::string& bytes, std::string& error) {
 bool cloud_save_info(uint64_t title_id, bool& found, CloudSave& out) {
     found = false;
     std::string error;
-    const auto r = cloud_request("GET", "/api/saves", "", {}, error);
+    const auto r = cloud_request("GET", "/api/saves", "", {}, error, kCloudListSeconds);
     if (r.status != 200) return false;
     const std::string id = title_path("", title_id);
     for (const std::string& o : json_objects(json_member(r.body, "saves"))) {

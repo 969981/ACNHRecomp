@@ -18,7 +18,8 @@ By default the game plays on the live server: browser sign-in at `https://rusten
 server's own address. The NAT check needs two different IPv4 addresses, both answering on UDP 10025: `nncs1` is
 `188.40.72.254`, `nncs2` is `188.40.72.239`.
 
-**Custom server** (under the sign-in button) chooses another Rustendo server:
+**Custom server** (under the sign-in button) chooses another Rustendo server, with its domain, server IP and NAT
+check IP:
 
 ```ini
 [online]

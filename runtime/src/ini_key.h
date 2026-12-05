@@ -20,7 +20,8 @@ inline std::string ini_full_key(const std::string& section, const std::string& k
     // Saving splits online.nextendo.tls_pins into nextendo.tls_pins under [online]: a dotted key is full only when it
     // starts with a top-level group.
     // shortcut: the groups config_get uses today; add one here when a new top-level group appears.
-    static const char* const kGroups[] = {"audio", "controls", "discord", "game", "input", "online", "ui", "video"};
+    static const char* const kGroups[] = {"audio", "controls", "discord", "game", "input",
+                                          "mods", "online", "ui", "video"};
     const std::string head = k.substr(0, k.find('.'));
     for (const char* g : kGroups)
         if (head == g) return k;

@@ -78,6 +78,8 @@ const Entry kEn[] = {
     {"online.rustendo.api.desc", "Address of the Rustendo website, for browser sign-in, for example https://rustendo.example.com or http://127.0.0.1:8090."},
     {"online.rustendo.server", "Server IP"},
     {"online.rustendo.server.desc", "Address of the game servers (an IP or a host name that is not behind a proxy), for example 127.0.0.1."},
+    {"online.rustendo.nat", "NAT check IP"},
+    {"online.rustendo.nat.desc", "A second address of the same server, different from the server IP, for the game's NAT check. Empty: 127.0.0.2, for a server on this computer."},
     {"online.section.local", "Local Play"},
     {"online.nextendo.account", "Nextendo account"},
     {"online.friends", "Friends"},
