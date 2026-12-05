@@ -21,6 +21,13 @@ one (runtime/src/glyphs.cpp). Everything written embeds game data: it stays in p
 
 The fonts are single-colour: the game tints glyphs with the text colour, so an Xbox icon is told apart by its
 letter, not its colour. Requires fontTools and zstandard (Pillow for --preview).
+
+    make_button_glyphs.py --shared-font HOST.ttf [--out private/acnh/fonts]
+
+writes instead a stand-in for the Switch shared font type 5, <out>/shared_5.ttf, where runtime/src/hle_pl.cpp looks
+first for it: the console's own lives in a firmware archive we cannot (and must not) use, so the same shapes are
+added to a host TrueType font at the extension font's codepoints, letters from that font. It embeds the host font:
+local use only, never committed.
 """
 import argparse
 import copy
@@ -427,13 +434,229 @@ def build(ext_ttf, labels, style, layout):
     return font, done
 
 
+# The shared font's icons (--shared-font), drawn over a host font: codepoint -> (glyph name, kind, argument)
+SHARED_ICONS = {
+    # face buttons (E0Ex, and the older E0Ax set with the same meaning)
+    0xE0E0: ("btn_A", "circle_letter", "A"),
+    0xE0E1: ("btn_B", "circle_letter", "B"),
+    0xE0E2: ("btn_X", "circle_letter", "X"),
+    0xE0E3: ("btn_Y", "circle_letter", "Y"),
+    0xE0E4: ("btn_L", "shoulder", "L"),
+    0xE0E5: ("btn_R", "shoulder", "R"),
+    0xE0E6: ("btn_ZL", "trigger", "ZL"),
+    0xE0E7: ("btn_ZR", "trigger", "ZR"),
+    0xE0E8: ("btn_SL", "rail", "SL"),
+    0xE0E9: ("btn_SR", "rail", "SR"),
+    0xE0A0: ("btn_A_alt", "circle_letter", "A"),
+    0xE0A1: ("btn_B_alt", "circle_letter", "B"),
+    0xE0A2: ("btn_X_alt", "circle_letter", "X"),
+    0xE0A3: ("btn_Y_alt", "circle_letter", "Y"),
+    0xE0A4: ("btn_L_alt", "shoulder", "L"),
+    0xE0A5: ("btn_R_alt", "shoulder", "R"),
+    0xE0A6: ("btn_ZL_alt", "trigger", "ZL"),
+    0xE0A7: ("btn_ZR_alt", "trigger", "ZR"),
+    0xE0A8: ("btn_SL_alt", "rail", "SL"),
+    0xE0A9: ("btn_SR_alt", "rail", "SR"),
+    0xE0EF: ("btn_plus", "circle_sign", "+"),
+    0xE0F0: ("btn_minus", "circle_sign", "-"),
+    # directional pad: one arm highlighted, or the whole pad
+    0xE0AB: ("dpad_right", "dpad", "right"),
+    0xE0AC: ("dpad_down", "dpad", "down"),
+    0xE0AD: ("dpad_up", "dpad", "up"),
+    0xE0AE: ("dpad_left", "dpad", "left"),
+    0xE0EA: ("dpad_all", "dpad", "all"),
+    # sticks
+    0xE100: ("stick", "stick", ""),
+    0xE101: ("stick_L", "stick", "L"),
+    # tilt directions (follow a stick icon)
+    0xE090: ("arrow_right", "arrow", 0),
+    0xE091: ("arrow_left", "arrow", 180),
+    0xE092: ("arrow_up", "arrow", 90),
+    0xE093: ("arrow_down", "arrow", 270),
+    0xE094: ("arrow_rightup", "arrow", 45),
+    0xE095: ("arrow_rightdown", "arrow", 315),
+    0xE096: ("arrow_leftdown", "arrow", 225),
+    0xE097: ("arrow_leftup", "arrow", 135),
+    # small triangles around the stick icon in menus ("<[stick]>")
+    0xE145: ("tri_left", "triangle", 180),
+    0xE146: ("tri_right", "triangle", 0),
+}
+
+
+class SharedFont:
+    """The icons of SHARED_ICONS, sized to a host font's capitals; letters from that font."""
+
+    def __init__(self, font):
+        self.font = font
+        self.upm = font["head"].unitsPerEm
+        self.cmap = font.getBestCmap()
+        self.glyf = font["glyf"]
+        self.gs = font.getGlyphSet()
+        cap = self._bounds(self.cmap[ord("H")])
+        self.cap = cap[3] if cap else 0.716 * self.upm
+        # icon box: a bit taller than the capitals, dipping slightly below the baseline
+        pad = 0.06 * self.upm
+        self.bottom = -pad
+        self.top = self.cap + pad
+        self.size = self.top - self.bottom
+        self.cy = (self.top + self.bottom) / 2
+        self.side = 0.07 * self.upm  # side bearing
+
+    def _bounds(self, gname):
+        bp = BoundsPen(self.gs)
+        self.gs[gname].draw(bp)
+        return bp.bounds
+
+    def text(self, pen, s, cx, cy, cap_h, hole=True):
+        """Draw the host font's outlines for s, centred on (cx, cy), scaled so capitals are cap_h tall."""
+        scale = cap_h / self.cap
+        track = -0.02 * self.upm
+        names = [self.cmap[ord(ch)] for ch in s]
+        widths = [self.font["hmtx"][n][0] for n in names]
+        total = sum(widths) + track * (len(s) - 1)
+        x = -total / 2
+        for n, w in zip(names, widths):
+            t = (scale, 0, 0, scale, cx + x * scale, cy - self.cap * scale / 2)
+            self.gs[n].draw(TransformPen(pen._p(hole), t))
+            x += w + track
+
+    def text_width(self, s, cap_h):
+        scale = cap_h / self.cap
+        return scale * (sum(self.font["hmtx"][self.cmap[ord(ch)]][0] for ch in s) - 0.02 * self.upm * (len(s) - 1))
+
+    # --- icons ---
+
+    def build(self, kind, arg):
+        """Returns (TTGlyph, advance)."""
+        pen = Pen()
+        S, cy, side = self.size, self.cy, self.side
+        if kind == "circle_letter":
+            r = S / 2
+            cx = side + r
+            pen.circle(cx, cy, r)
+            self.text(pen, arg, cx, cy, 0.58 * S)
+            adv = 2 * r + 2 * side
+        elif kind == "circle_sign":
+            r = S / 2
+            cx = side + r
+            pen.circle(cx, cy, r)
+            a, t = 0.30 * S, 0.075 * S  # half arm length, half thickness
+            if arg == "+":
+                pts = rot(plus_pts(a, t), 0, cx, cy)
+            else:
+                pts = [(cx - a, cy + t), (cx + a, cy + t), (cx + a, cy - t), (cx - a, cy - t)]
+            pen.poly(pts, hole=True)
+            adv = 2 * r + 2 * side
+        elif kind in ("shoulder", "trigger", "rail"):
+            h = {"shoulder": 0.78, "trigger": 0.78, "rail": 0.62}[kind] * S
+            cap_h = 0.50 * S if kind != "rail" else 0.40 * S
+            tw = self.text_width(arg, cap_h)
+            w = max(tw + 0.42 * S, {"shoulder": 1.2, "trigger": 1.45, "rail": 1.2}[kind] * S)
+            x0, y0 = side, cy - h / 2
+            x1, y1 = side + w, cy + h / 2
+            if kind == "shoulder":
+                # shoulder-button shape: rounded bottom corners small, top corners large
+                pen.rrect(x0, y0, x1, y1, 0.34 * h)
+            elif kind == "trigger":
+                pen.rrect(x0, y0, x1, y1, 0.18 * h)
+            else:
+                pen.rrect(x0, y0, x1, y1, 0.5 * h)
+            self.text(pen, arg, (x0 + x1) / 2, cy, cap_h)
+            adv = w + 2 * side
+        elif kind == "dpad":
+            cx = side + S / 2
+            a = S / 2           # arm reach
+            t = 0.18 * S        # half arm width
+            ring = 0.07 * S     # outline thickness
+            pen.poly(rot(plus_pts(a, t), 0, cx, cy))
+            if arg != "all":
+                pen.poly(rot(plus_pts(a - ring, t - ring), 0, cx, cy), hole=True)
+                # filled arm, a little inset from the outline
+                ang = {"right": 0, "up": 90, "left": 180, "down": 270}[arg]
+                arm = [(t * 0.3, t - ring), (a - ring, t - ring), (a - ring, -(t - ring)), (t * 0.3, -(t - ring))]
+                pen.poly(rot(arm, ang, cx, cy))
+            else:
+                # a small hole in the middle so the pad reads as a pad and not a plus sign
+                pen.circle(cx, cy, 0.09 * S, hole=True)
+            adv = S + 2 * side
+        elif kind == "stick":
+            r = S / 2
+            cx = side + r
+            pen.circle(cx, cy, r)
+            pen.circle(cx, cy, r - 0.08 * S, hole=True)
+            ri = 0.33 * S
+            pen.circle(cx, cy, ri)
+            if arg:
+                self.text(pen, arg, cx, cy, 0.36 * S)
+            adv = 2 * r + 2 * side
+        elif kind == "arrow":
+            # arrow pointing right, rotated; drawn in a square box a bit smaller than the icons
+            L = 0.80 * S
+            cx = side + L / 2
+            hl, hw, sw = 0.45 * L, 0.42 * L, 0.13 * L  # head length, head half width, shaft half width
+            pts = [(-L / 2, sw), (L / 2 - hl, sw), (L / 2 - hl, hw), (L / 2, 0), (L / 2 - hl, -hw),
+                   (L / 2 - hl, -sw), (-L / 2, -sw)]
+            pen.poly(rot(pts, arg, cx, cy))
+            adv = L + 2 * side
+        elif kind == "triangle":
+            L = 0.45 * S
+            cx = side + L / 2
+            pts = [(-L / 2, 0.55 * L), (L / 2, 0), (-L / 2, -0.55 * L)]  # clockwise, pointing right
+            pen.poly(rot(pts, arg, cx, cy))
+            adv = L + 2 * side
+        else:
+            raise ValueError(kind)
+        return pen.glyph(), int(round(adv))
+
+def shared_font(base, out):
+    """A stand-in for the Switch shared font type 5 (runtime/src/hle_pl.cpp): base with SHARED_ICONS added."""
+    font = TTFont(base)
+    if "glyf" not in font:
+        sys.exit("base font must have TrueType (glyf) outlines")
+    b = SharedFont(font)
+    order = font.getGlyphOrder()
+    hmtx = font["hmtx"]
+    new = []
+    for cp, (name, kind, arg) in SHARED_ICONS.items():
+        glyph, adv = b.build(kind, arg)
+        if name in font["glyf"].glyphs:
+            name += ".btn"
+        order.append(name)
+        font["glyf"][name] = glyph
+        glyph.recalcBounds(font["glyf"])
+        hmtx[name] = (adv, glyph.xMin if hasattr(glyph, "xMin") else 0)
+        new.append((cp, name))
+    font.setGlyphOrder(order)
+    font["glyf"].glyphOrder = order
+    if "post" in font and font["post"].formatType == 2.0:
+        font["post"].extraNames = []
+        font["post"].mapping = {}
+    for table in font["cmap"].tables:
+        if table.isUnicode():
+            if table.format == 4 or table.format == 12:
+                for cp, name in new:
+                    table.cmap[cp] = name
+    # tables tied to the old glyph count / checksums: drop them, the rest is recomputed on save
+    for tag in ("hdmx", "LTSH", "DSIG", "VDMX"):
+        if tag in font:
+            del font[tag]
+    font["maxp"].numGlyphs = len(order)
+    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+    font.save(out)
+    print(f"wrote {out}: {len(new)} button glyphs added to {os.path.basename(base)}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--romfs", default=os.path.join(REPO, "private", "acnh", "extract", "romfs"))
     ap.add_argument("--out", default=os.path.join(REPO, "private", "acnh", "fonts"))
     ap.add_argument("--styles", default="xbox,playstation,switch", help="comma separated")
     ap.add_argument("--preview", help="also render every style's icons side by side to this PNG (needs Pillow)")
+    ap.add_argument("--shared-font", metavar="HOST.ttf",
+                    help="instead, write <out>/shared_5.ttf: this host font with button icons added (no RomFS needed)")
     args = ap.parse_args()
+    if args.shared_font:
+        return shared_font(args.shared_font, os.path.join(args.out, "shared_5.ttf"))
 
     head, members, align = read_sarc(os.path.join(args.romfs, ARCHIVE))
     by_name = {name: k for k, (_, name, _) in enumerate(members)}
