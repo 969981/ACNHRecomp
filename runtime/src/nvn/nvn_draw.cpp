@@ -1582,6 +1582,7 @@ void pass_begin(VkCommandBuffer cb, const Targets& t) { begin_rendering(cb, t); 
 uint64_t bound_generation() { return *g_bound_gen; }
 void draw_merge_flush() { merge_flush(); }
 void pass_mark_written(uint32_t bits) { (*g_pass_written) |= bits, (*g_bound) = Bound{}, (*g_bound_gen)++; }
+void forget_bound_sets() { (*g_bound_gen)++; }
 
 bool replay::pass_wrote(const GpuImage* img) {
     if (!(*g_rendering) || !img) return false;
