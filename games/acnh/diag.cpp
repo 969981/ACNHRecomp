@@ -1,5 +1,5 @@
 // Diagnostics for ACNH bring-up (NX_ALLOC_TRACE=1): the sizes the game's StandardAllocators are set up with, and
-// every allocation that fails, with the guest backtrace. Off by default: the wrappers then pass straight through.
+// every allocation that fails, with the guest backtrace. Off by default: the wrappers are then not installed.
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
@@ -76,13 +76,18 @@ void GetTlsValue(CPU& c) {
     }
 }
 
-}  // namespace
+// Only while tracing: a wrapper makes each call a slow indirect one, and GetTlsValue is the game's most called import.
+[[maybe_unused]] const bool registered = [] {
+    if (!alloc_tracing()) return false;
+    static HleRegistrar tls("_ZN2nn2os11GetTlsValueENS0_7TlsSlotE", GetTlsValue);
+    static HleRegistrar init("_ZN2nn3mem17StandardAllocator10InitializeEPvm", Initialize);
+    static HleRegistrar init_cache("_ZN2nn3mem17StandardAllocator10InitializeEPvmb", InitializeCache);
+    static HleRegistrar alloc("_ZN2nn3mem17StandardAllocator8AllocateEm", Allocate<kAlloc>);
+    static HleRegistrar alloc_aligned("_ZN2nn3mem17StandardAllocator8AllocateEmm", Allocate<kAllocAligned>);
+    return true;
+}();
 
-NX_HLE("_ZN2nn2os11GetTlsValueENS0_7TlsSlotE", GetTlsValue);
-NX_HLE("_ZN2nn3mem17StandardAllocator10InitializeEPvm", Initialize);
-NX_HLE("_ZN2nn3mem17StandardAllocator10InitializeEPvmb", InitializeCache);
-NX_HLE("_ZN2nn3mem17StandardAllocator8AllocateEm", Allocate<kAlloc>);
-NX_HLE("_ZN2nn3mem17StandardAllocator8AllocateEmm", Allocate<kAllocAligned>);
+}  // namespace
 
 }  // namespace nx
 
