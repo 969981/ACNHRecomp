@@ -1378,11 +1378,20 @@ std::vector<nx::plat::GamepadInfo> gamepads_connected(android_app* app) {
     return pads;
 }
 
+// A vote for 60 Hz (ANativeWindow_setFrameRate, Android 11+): the game shows 30 or 60 fps (video.frame_rate), which a
+// 120 Hz panel would otherwise get as 4 or 2 presents of each frame (nvn_vk.cpp's repeats), each a whole present pass.
+void vote_frame_rate(ANativeWindow* w) {
+    using SetFrameRate = int32_t (*)(ANativeWindow*, float, int8_t);
+    static const auto set = reinterpret_cast<SetFrameRate>(dlsym(RTLD_DEFAULT, "ANativeWindow_setFrameRate"));
+    if (set && w) set(w, 60.0f, ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
+}
+
 void on_cmd(android_app* app, int32_t cmd) {
     using namespace nx::plat;
     switch (cmd) {
         case APP_CMD_INIT_WINDOW:
             g_window = app->window;
+            vote_frame_rate(app->window);
             g_window_gen++;
             g_visible = true;
             g_shown_count++;
