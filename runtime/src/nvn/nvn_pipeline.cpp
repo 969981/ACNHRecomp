@@ -470,11 +470,7 @@ static const std::pair<const std::vector<const ShaderInfo*>, ProgramLayout>& sha
     // made per submit fell from ~27,000 to ~1,100 in a heavy island scene (replay -1 ms a frame).
     static const uint32_t max_dynamic = [] {
         const char* e = std::getenv("NX_DYNAMIC_UBO");
-#if defined(__ANDROID__) || defined(__APPLE__) || defined(_WIN32)
         if (e && e[0] == '0') return 0u;
-#else
-        if (!e || e[0] != '1') return 0u;
-#endif
         VkPhysicalDeviceProperties p{};
         p_vkGetPhysicalDeviceProperties(vk_physical(), &p);
         log("nvn/vk: uniform buffers bound with dynamic offsets (up to %u per layout)",
