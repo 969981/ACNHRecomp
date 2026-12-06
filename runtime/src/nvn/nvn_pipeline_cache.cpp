@@ -5,6 +5,7 @@
 // NX_PIPELINE_CACHE=0: no cache (bisecting, or to measure first-run stutter).
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <vector>
 
 #include <atomic>
@@ -56,12 +57,22 @@ VkPipelineCache pipeline_cache() {
     VkPipelineCacheCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
     ci.initialDataSize = data.size();
     ci.pInitialData = data.empty() ? nullptr : data.data();
+    bool kept = true;
     if (p_vkCreatePipelineCache(vk_device(), &ci, nullptr, &g_cache) != VK_SUCCESS) {
         ci.initialDataSize = 0, ci.pInitialData = nullptr;  // a cache the driver refuses: start empty
         p_vkCreatePipelineCache(vk_device(), &ci, nullptr, &g_cache);
+        kept = false;
     }
-    g_saved_size = data.size();
-    log("nvn/vk: pipeline cache %s (%zu bytes loaded)", g_path.c_str(), data.size());
+    // Another driver's file (an update, or Turnip against the phone's own: one vendor and device) is dropped without
+    // an error. Counted as saved, it would stay on disk until this session's cache outgrew it.
+    VkPipelineCacheHeaderVersionOne h{};
+    if (data.size() >= sizeof h) std::memcpy(&h, data.data(), sizeof h);
+    kept = kept && data.size() >= sizeof h && h.headerVersion == VK_PIPELINE_CACHE_HEADER_VERSION_ONE &&
+           h.vendorID == p.vendorID && h.deviceID == p.deviceID &&
+           std::memcmp(h.pipelineCacheUUID, p.pipelineCacheUUID, VK_UUID_SIZE) == 0;
+    g_saved_size = kept ? data.size() : 0;
+    log("nvn/vk: pipeline cache %s (%zu bytes loaded%s)", g_path.c_str(), data.size(),
+        kept || data.empty() ? "" : ", another driver's: replaced");
     return g_cache;
 }
 
@@ -69,8 +80,12 @@ VkPipelineCache pipeline_cache() {
 // 600 presents when it ran on the replay thread. The cache is internally synchronized; one save at a time.
 std::atomic<bool> g_saving{false};
 
+static void warm_save();
+
 void pipeline_cache_save() {
-    if (!g_cache || g_saving.exchange(true)) return;
+    if (!g_cache) return;
+    warm_save();
+    if (g_saving.exchange(true)) return;
     std::thread([] {
         size_t n = 0;
         if (p_vkGetPipelineCacheData(vk_device(), g_cache, &n, nullptr) == VK_SUCCESS && n > g_saved_size) {
@@ -140,7 +155,10 @@ void warm_record(const PipelineKey& k) {
 }
 
 static void warm_save() {
-    if (g_new_recs.empty() || !g_cache) return;
+    // warm_record's lock. Not waited for: Android's pause waits on this, and the replay may hold it through a compile
+    // (the next periodic save takes what is left).
+    std::unique_lock lk(cache_mutex(), std::try_to_lock);
+    if (!lk || g_new_recs.empty() || !g_cache) return;
     std::string path = keys_path();
     bool fresh = true;
     if (FILE* t = plat::fopen_utf8(path, "rb")) {
@@ -213,7 +231,7 @@ void creation_log(uint64_t frames) {
     g_prewarmed = g_waited = g_waited_ns = g_skipped = 0;
     g_pipelines = 0, g_pipeline_ns = 0, g_astc = g_astc_ns = 0;
     static uint64_t windows = 0;
-    if (++windows % 10 == 0) pipeline_cache_save(), warm_save();
+    if (++windows % 10 == 0) pipeline_cache_save();
 }
 
 }  // namespace nx::nvn

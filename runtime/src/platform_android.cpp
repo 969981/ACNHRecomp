@@ -70,6 +70,9 @@
 namespace nx {
 void boot();
 }
+namespace nx::nvn {
+void pipeline_cache_save();
+}
 
 namespace nx::plat {
 
@@ -1406,6 +1409,7 @@ void on_cmd(android_app* app, int32_t cmd) {
             input_lost();
             thermal_pause(true);  // and the phone gets the system's clock caps back
             nx::game_clock_save();  // a faster clock's gained time: Android may end the app from the background
+            nx::nvn::pipeline_cache_save();  // and the shaders this session compiled
             break;
         case APP_CMD_RESUME:
             nx::plat::driver_trial_paused(false);
