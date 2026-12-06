@@ -569,8 +569,10 @@ const char* const kToolchainFault = "the toolchain files the preparation carries
 //      crash shooting a balloon at 60 FPS, ACNHRecomp #58): every platform's library is built again
 //   5: the recompiler finds jump tables it missed or cut short (perhaps the crash when K.K. plays, ACNHRecomp #107;
 //      not confirmed against the game's binary): every platform's library is built again, the Importer's too
-constexpr int kRevision = 5;
-static int first_good_revision(const std::string&) { return 5; }
+//   6: guest LDAR kept as LDAR on the arm64 targets (no RCPC), and main's new hooks (the tool ring's projection on
+//      3.0.2 and 3.0.3, the depth of field's texel size on 3.0.3): every platform's library is built again
+constexpr int kRevision = 6;
+static int first_good_revision(const std::string&) { return 6; }
 
 static bool x86_target(const Target& t) { return std::string(t.triple).rfind("x86_64", 0) == 0; }
 
@@ -666,8 +668,10 @@ const std::vector<Target>& targets() {
          {"-mcpu=x86_64_v3", "-fPIC", "-fvisibility=hidden", "-ffp-contract=off"},
          {"-shared", "-nostdlib++", "-Wl,--allow-shlib-undefined"},
          {}},
+        // No RCPC: with it, clang lowers cpu.h's acquire loads (guest LDAR) to LDAPR, which may be ordered before an
+        // earlier STLR to another address; LDAR may not
         {"android-arm64", "aarch64-linux-musl", "libacnh_game.so",
-         {"-mcpu=cortex_a76", "-fPIC", "-fvisibility=hidden", "-fno-semantic-interposition"},
+         {"-mcpu=cortex_a76-rcpc", "-fPIC", "-fvisibility=hidden", "-fno-semantic-interposition"},
          // --no-as-needed: the stubs define nothing, so the default --as-needed dropped every DT_NEEDED entry and
          // Android's linker found neither libc++_shared.so's symbols nor the runtime's ("cannot locate symbol")
          {"-shared", "-nostdlib", "-Wl,--allow-shlib-undefined", "-Wl,-z,max-page-size=16384", "-Wl,--no-as-needed"},
@@ -679,7 +683,8 @@ const std::vector<Target>& targets() {
          {"-shared"},
          {}},
         {"macos-arm64", "aarch64-macos.11.0", "libacnh_game.dylib",
-         {"-mcpu=apple_m1", "-fPIC", "-fvisibility=hidden"},
+         // zig adds RCPC back for apple_m1-rcpc (its v8.3a+ base implies it); clang's own feature list does not
+         {"-mcpu=apple_m1", "-Xclang", "-target-feature", "-Xclang", "-rcpc", "-fPIC", "-fvisibility=hidden"},
          {"-shared", "-nostdlib++", "-Wl,-undefined,dynamic_lookup"},
          {}},
     };
