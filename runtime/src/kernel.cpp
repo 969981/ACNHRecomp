@@ -65,12 +65,17 @@ void handle_close(uint32_t h) {
     g_handles.erase(h);
 }
 
-// A waitable object changed (event signalled, thread exited...): wake the threads waiting on objects, only them.
-// Mutex, condition variable and address waiters are woken one by one (wake()): one global condition variable woke
-// every waiting thread of the process on each signal (the engine's job system broadcasts all the time).
+// A waitable object changed (event signalled, thread exited...): wake the threads waiting on objects whose wait now
+// ends (an object signalled, or a CancelSynchronization), only them: the audio frame and vsync events alone signal
+// 260 times a second. Mutex, condition variable and address waiters are woken one by one (wake()): one global
+// condition variable woke every waiting thread of the process on each signal (the engine's job system broadcasts
+// all the time).
 void notify_all() {
     std::lock_guard lk(g_k);
-    for (KThread* t : g_sync_waiters) t->cv.notify_one();
+    for (KThread* t : g_sync_waiters)
+        if (t->cancel || !t->sync_objs ||
+            std::any_of(t->sync_objs->begin(), t->sync_objs->end(), [](const auto& o) { return o->signaled(); }))
+            t->cv.notify_one();
 }
 
 KThread* self_thread() { return t_self; }
@@ -392,9 +397,10 @@ static uint32_t svc_wait_synchronization(CPU& c, const uint32_t* handles, int32_
     // raced the wait, and the waiter slept with its event set (ACNH's movie player stalled at a random frame).
     KThread* self = t_self;
     g_sync_waiters.push_back(self);
+    self->sync_objs = &objs;
     struct Leave {
         KThread* t;
-        ~Leave() { remove(g_sync_waiters, t); }
+        ~Leave() { remove(g_sync_waiters, t), t->sync_objs = nullptr; }
     } leave{self};
     for (;;) {
         int i = ready();
