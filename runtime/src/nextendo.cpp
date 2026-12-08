@@ -242,13 +242,15 @@ std::string b64url(const uint8_t* data, size_t n) {
     return out;
 }
 
+// Empty when the system gives no random bytes: an all-zero PKCE verifier or state would be guessable.
 std::string random_token(size_t bytes) {
     std::vector<uint8_t> buf(bytes);
 #if defined(_WIN32)
-    BCryptGenRandom(nullptr, buf.data(), ULONG(buf.size()), BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+    if (!BCRYPT_SUCCESS(BCryptGenRandom(nullptr, buf.data(), ULONG(buf.size()), BCRYPT_USE_SYSTEM_PREFERRED_RNG)))
+        return {};
 #else
     std::ifstream ur("/dev/urandom", std::ios::binary);
-    if (ur) ur.read(reinterpret_cast<char*>(buf.data()), std::streamsize(buf.size()));
+    if (!ur.read(reinterpret_cast<char*>(buf.data()), std::streamsize(buf.size()))) return {};
 #endif
     return b64url(buf.data(), buf.size());
 }
@@ -723,8 +725,12 @@ void sign_in_start() {
             return;
         }
         const std::string verifier = random_token(32);
-        const std::string challenge = pkce_challenge(verifier);
         const std::string state = random_token(16);
+        if (verifier.empty() || state.empty()) {
+            set_error("Could not get random bytes for Nextendo sign-in.");
+            return;
+        }
+        const std::string challenge = pkce_challenge(verifier);
         std::string code;
         std::string redirect_uri;
         if (!oauth_listen(state, code, 180, [&](uint16_t port) {
