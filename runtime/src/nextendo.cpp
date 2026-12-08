@@ -471,7 +471,6 @@ Mode mode() {
     return Mode::Nextendo;
 }
 
-bool is_nextendo() { return mode() == Mode::Nextendo; }
 bool is_local() { return mode() == Mode::Local; }
 
 void set_game_version(const std::string& version) {

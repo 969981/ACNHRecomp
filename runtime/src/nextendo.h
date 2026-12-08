@@ -40,7 +40,6 @@ void set_mode_override(const std::string& mode);  // "nextendo" / "local" / "" t
 void set_client_id_override(const std::string& id);  // launcher before OAuth
 
 Mode mode();  // online.mode: nextendo (default) or local
-bool is_nextendo();
 bool is_local();
 bool version_ok_for_nextendo();  // game build reports 3.0.3
 std::string game_version_string();  // "" if unknown

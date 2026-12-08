@@ -169,12 +169,6 @@ void init_scale() {
 }
 }  // namespace
 
-float uw_resolution_at_boot() {
-    init_scale();
-    std::lock_guard lk(g_scale_lock);
-    return g_current.s;
-}
-
 void uw_update(uint64_t present) {
     init_scale();
     // A new size is taken once it has held for a quarter of a second: dragging a window's edge makes one change,

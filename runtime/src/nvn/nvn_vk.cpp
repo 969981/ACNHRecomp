@@ -808,7 +808,6 @@ const VkPhysicalDeviceFeatures& vk_features() { return g_features; }
 bool vk_robust_buffer_access2() { return g_robust2; }
 uint64_t vk_robust_buffer_align() { return g_robust2 ? g_robust2_align : 16; }
 bool vk_oob_reads_not_zero() { return g_oob_not_zero && !g_robust2; }
-bool gpu_is_integrated() { return g_integrated; }
 bool gpu_is_nvidia() { return g_nvidia; }
 bool gpu_require_subgroup32() { return g_require_sg32; }
 

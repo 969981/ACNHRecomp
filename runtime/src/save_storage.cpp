@@ -110,11 +110,6 @@ bool find_acnh_save_root(const fs::path& d, fs::path* root, std::string* why) {
     return true;
 }
 
-bool non_empty_dir(const fs::path& d) {
-    std::error_code ec;
-    return is_dir(d) && !fs::is_empty(d, ec) && !ec;
-}
-
 namespace {
 
 fs::path old_dir(const std::string& data_root) { return user_dir(data_root) / "device_save.old"; }
@@ -298,15 +293,6 @@ bool copy_tree(const fs::path& src, const fs::path& dst, std::string* error) {
         if (e2) return set_err(error, "cannot copy " + path_utf8(it->path()) + ": " + e2.message()), false;
     }
     if (ec) return set_err(error, "cannot read " + path_utf8(src) + ": " + ec.message()), false;
-    return true;
-}
-
-bool copy_file_if_exists(const fs::path& src, const fs::path& dst, std::string* error) {
-    std::error_code ec;
-    if (!is_file(src)) return true;
-    fs::create_directories(dst.parent_path(), ec);
-    fs::copy_file(src, dst, fs::copy_options::overwrite_existing, ec);
-    if (ec) return set_err(error, "cannot copy " + path_utf8(src) + ": " + ec.message()), false;
     return true;
 }
 

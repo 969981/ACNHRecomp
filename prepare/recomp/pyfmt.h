@@ -118,22 +118,6 @@ inline bool is_word(char ch) {
     return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_';
 }
 
-// re.sub(r"\b(name)\b", value, s) for one name made of word characters.
-inline std::string replace_word(std::string_view s, std::string_view name, std::string_view value) {
-    std::string out;
-    size_t i = 0;
-    while (i < s.size()) {
-        if (s.compare(i, name.size(), name) == 0 && (i == 0 || !is_word(s[i - 1])) &&
-            (i + name.size() == s.size() || !is_word(s[i + name.size()]))) {
-            out += value;
-            i += name.size();
-        } else {
-            out += s[i++];
-        }
-    }
-    return out;
-}
-
 inline bool starts_with(std::string_view s, std::string_view p) { return s.substr(0, p.size()) == p; }
 inline bool ends_with(std::string_view s, std::string_view p) {
     return s.size() >= p.size() && s.substr(s.size() - p.size()) == p;

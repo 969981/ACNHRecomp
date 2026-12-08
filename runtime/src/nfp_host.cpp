@@ -73,11 +73,6 @@ void begin_tag_present_wait_locked() {
     g_tag_present_pending = tag_data_ready_locked() && g_state == DeviceState::SearchingForTag;
 }
 
-void write_be16(uint8_t* p, uint16_t v) {
-    p[0] = uint8_t(v >> 8);
-    p[1] = uint8_t(v);
-}
-
 void write_be32(uint8_t* p, uint32_t v) {
     p[0] = uint8_t(v >> 24);
     p[1] = uint8_t(v >> 16);

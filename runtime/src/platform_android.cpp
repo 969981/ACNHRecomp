@@ -1580,11 +1580,6 @@ void request_immersive() { ui_thread_request(kUiBars); }
 
 }  // namespace
 
-// Frames presented so far, for the launcher's FPS counter (GameActivity.nativeFrames, in the game's own process).
-extern "C" JNIEXPORT jlong JNICALL Java_io_github_belmantegu_wonderrecomp_GameActivity_nativeFrames(JNIEnv*, jclass) {
-    return jlong(nx::g_frame.load());
-}
-
 // The home screen (android/java/.../Home.java) checks the game folder the player picked with this before starting
 // the game: "" when lib<game>_game.so loads from it, else why not.
 extern "C" JNIEXPORT jstring JNICALL Java_io_github_acnhrecomp_Home_nativeLoadGame(JNIEnv* env, jclass, jstring folder,

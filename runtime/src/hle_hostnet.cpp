@@ -1029,11 +1029,6 @@ void hostnet_Fcntl(CPU& c) {
 
 hostnet_sock_t hostnet_native_fd(int guest_fd) { return hostnet_sock_t(lookup(guest_fd)); }
 
-bool hostnet_is_nonblocking(int guest_fd) {
-    const Call h(guest_fd);
-    return h && h->nonblock;
-}
-
 uint32_t hostnet_local_ip() {
     // The interface the host would use to reach Nextendo: connect a UDP socket (sends nothing) and read its address.
     net_init();

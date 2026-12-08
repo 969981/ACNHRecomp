@@ -20,7 +20,6 @@ std::filesystem::path device_size_file(const std::string& data_root);
 bool flat_save(const std::filesystem::path& d, std::string* why = nullptr);
 // The save folder in `path` itself, or the only one one or two levels below (JKSV / Checkpoint layouts).
 bool find_acnh_save_root(const std::filesystem::path& path, std::filesystem::path* root, std::string* why = nullptr);
-bool non_empty_dir(const std::filesystem::path& d);
 
 // What a save folder holds. Unknown: it can't be listed, so it must not be taken for an empty one.
 enum class Holds { Nothing, Files, Unknown };
@@ -76,7 +75,6 @@ enum class Swap {
 Swap swap_in(const std::string& data_root, const std::filesystem::path& staging, std::string* error);
 
 bool copy_tree(const std::filesystem::path& src, const std::filesystem::path& dst, std::string* error);
-bool copy_file_if_exists(const std::filesystem::path& src, const std::filesystem::path& dst, std::string* error);
 
 std::string island_display_name(const std::filesystem::path& device_save);
 std::string last_modified(const std::filesystem::path& device_save);

@@ -479,11 +479,6 @@ void config_set(const std::string& key, const std::string& value) {
         g_entries.push_back({key, value});
 }
 
-std::vector<ConfigEntry> config_all() {
-    std::lock_guard lk(g_lock);
-    return g_entries;
-}
-
 bool config_needs_restart(const std::string& key) {
     for (const Mapping& m : kMappings)
         if (key == m.key) return m.restart;

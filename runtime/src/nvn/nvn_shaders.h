@@ -167,9 +167,6 @@ struct ShaderReflection {
     bool uses_support_buffer = false;
 
     const DescriptorBinding* find(uint32_t set, uint32_t binding) const;
-    // Vertex: the attribute locations the shader reads. Fragment: the render targets it writes.
-    const std::vector<ShaderIo>& vertex_inputs() const { return inputs; }
-    const std::vector<ShaderIo>& fragment_outputs() const { return outputs; }
 };
 
 // Parses a SPIR-V module (`count` 32-bit words). False with a reason in `error` if the module is malformed.

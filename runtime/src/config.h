@@ -28,7 +28,6 @@ int64_t config_get_int64(const std::string& key, int64_t fallback);
 float config_get_float(const std::string& key, float fallback);
 bool config_get_bool(const std::string& key, bool fallback);
 void config_set(const std::string& key, const std::string& value);
-std::vector<ConfigEntry> config_all();
 uint64_t config_generation();          // bumped by every config_set: readers cache by it
 // The variable's value when it was set before the game (config.txt, a script, a test): it wins over the setting.
 // nullptr when unset or set by config_apply from config.ini (then the setting itself is read, live).
