@@ -557,6 +557,13 @@ FOUND = {
                              "handle": "0x230 u32", "heap": "0x240 void*", "dead": "0x248 bit1",
                              "children": "0xa8 OffsetList<ActorBase>"}},  # its parts and modes (0x5f9fc0)
     "ActorStateMachine": {"fields": {"stateMachine": "0x278 StateMachine"}},
+    # A fish in the water (0x12ec384, 0x12ecc74) and what it does. Its bite: hit counts biteLeft down from biteWindow,
+    # A while it is left sets hooked (0x12eca0c); then captured counts reelFrame up to reelFrames (0x12ad8f4), sets
+    # reeled and the player's rodFight goes to rodCatch (0x23b6ff4). Not hooked when it is out: escape (0x12b0df0)
+    "FishFieldActor": {"fields": {"item": "0x29c u16", "action": "0x2c0 FishActionFieldActor*"}},
+    "FishActionFieldActor": {"fields": {"fish": "0x48 FishFieldActor*", "hooked": "0x300 bit4", "reeled": "0x300 bit5",
+                                        "biteWindow": "0x424 f32", "biteLeft": "0x428 f32", "reelFrame": "0x43c f32",
+                                        "reelFrames": "0x440 f32"}},  # frames of 30 a second; reelFrames set as hit ends
     # What requestAction gives a state to do
     "PlayerRequest": {"size": 0x80, "fields": {"common": "0x0 u8[32]", "item": "0x20 SaveItemName", "slot": "0x29 s8",
                                                "shortcut": "0x2a bool", "animated": "0x2e bool"}},
