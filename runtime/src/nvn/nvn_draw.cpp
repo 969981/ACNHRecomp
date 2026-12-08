@@ -432,13 +432,13 @@ void draw_viewport(float ui_x, VkViewport& vp, VkRect2D& sc) {
             int32_t x = sc.offset.x, w = int32_t(sc.extent.width), y = sc.offset.y, h = int32_t(sc.extent.height);
             // A squeezed UI draw's scissor (a clipped list, the birthday wheel) follows its geometry: along the squeezed
             // axis the guest's span is taken about the middle of the target, at the resolution part of the scale.
+            // A side at the guest's edge (the game clamps its scissors to 1920) goes to the target's: the HUD moved to
+            // the screen edges (nvn_ultrawide.cpp) draws past the 16:9 picture.
             auto squeezed = [](int32_t& p, int32_t& n, uint32_t extent, float f, float s) {
                 const double guest = double(extent) / f;
-                if (p <= 0 && double(p) + n >= guest - 1.0) {  // all of it
-                    p = 0, n = int32_t(extent);
-                    return;
-                }
-                double p0 = (double(p) - guest * 0.5) * s + extent * 0.5, p1 = p0 + double(n) * s;
+                double p0 = p <= 0 ? 0.0 : (double(p) - guest * 0.5) * s + extent * 0.5;
+                double p1 = double(p) + n >= guest - 1.0 ? double(extent)
+                                                         : (double(p) + n - guest * 0.5) * s + extent * 0.5;
                 p0 = std::clamp(p0, 0.0, double(extent)), p1 = std::clamp(p1, 0.0, double(extent));
                 p = int32_t(std::lround(p0)), n = int32_t(std::lround(p1 - p0));
             };
