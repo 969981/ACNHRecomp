@@ -34,6 +34,7 @@ namespace nx::nvn {
 struct GpuImage {
     VkImage image = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
+    VkDeviceSize block_offset = 0, block_size = 0;  // a range of a shared block (image_of); size 0: its own memory
     VkImageView view = VK_NULL_HANDLE;  // every level and layer
     VkFormat format = VK_FORMAT_UNDEFINED;
     VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT;
@@ -295,6 +296,7 @@ FrameTimes& frame_times();
 void frame_log(uint64_t frames);  // the mode's counters, with the timing log
 void free_retired_images(uint64_t completed);
 // A GPU-written image of a destroyed texture with the same memory and shape (nvn_frames.cpp), or null.
+void image_memory_free(GpuImage& img);  // nvn_image.cpp: its block's range, or its own memory
 std::shared_ptr<GpuImage> reuse_image(const Texture& t);  // images of textures destroyed before submit `completed` + 1
 void retire_image(std::shared_ptr<GpuImage> img);  // freed once no submit can use it (a resized screen target)
 

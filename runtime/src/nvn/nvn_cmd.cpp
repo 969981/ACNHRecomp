@@ -28,6 +28,38 @@ std::shared_ptr<CmdList> peek_list(uint64_t handle);
 
 namespace {
 
+// The command vectors of dropped lists, for the next recordings: the game records its lists again every frame, and
+// growing a fresh vector each time (copies, and new pages to fault in) was ~8% of the game thread on the island.
+// Leaked: lists are dropped until the process ends.
+struct SpareCmds {
+    std::mutex lock;
+    std::vector<std::vector<Cmd>> v;
+};
+SpareCmds& spare_cmds() {
+    static auto* s = new SpareCmds;
+    return *s;
+}
+
+void give_cmds(std::vector<Cmd>&& cmds) {
+    if (cmds.capacity() < 256) return;
+    cmds.clear();
+    std::lock_guard lk(spare_cmds().lock);
+    if (spare_cmds().v.size() < 32) spare_cmds().v.push_back(std::move(cmds));
+}
+
+// The largest: a small list that takes it gives it back at its end (CommandBufferEndRecording), a big one would grow
+// a small spare again.
+std::vector<Cmd> take_cmds() {
+    std::lock_guard lk(spare_cmds().lock);
+    auto& v = spare_cmds().v;
+    if (v.empty()) return {};
+    auto best = std::max_element(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.capacity() < b.capacity(); });
+    std::vector<Cmd> cmds = std::move(*best);
+    *best = std::move(v.back());
+    v.pop_back();
+    return cmds;
+}
+
 struct CommandBuffer : Object {
     std::mutex lock;
     std::shared_ptr<CmdList> recording = std::make_shared<CmdList>();
@@ -42,6 +74,24 @@ struct CommandBuffer : Object {
     uint64_t command_pool = 0;                    // its NVNmemoryPool*
     size_t last_cmds = 0;  // the last recording's commands: the next one reserves as many
 };
+
+// get<CommandBuffer> for the recording calls. get<T>'s own cache empties at every exclusive objects_lock, which the
+// texture registrations take all frame long (~4% of the game thread on the island, mostly record()). A command buffer
+// only goes away through defer_object, which bumps deferred_count; nulls are not kept.
+CommandBuffer* recording_cb(uint64_t guest) {
+    if (replay_tls().mark) return get<CommandBuffer>(guest);
+    struct Entry {
+        uint64_t guest = 0, deferred = 0;
+        CommandBuffer* cb = nullptr;
+    };
+    thread_local Entry cache[4];
+    Entry& e = cache[(guest >> 4) & 3];
+    const uint64_t deferred = deferred_count();  // before the lookup: a concurrent removal invalidates it
+    if (e.cb && e.guest == guest && e.deferred == deferred) return e.cb;
+    CommandBuffer* cb = get<CommandBuffer>(guest);
+    if (cb) e = {guest, deferred, cb};
+    return cb;
+}
 
 constexpr uint64_t kCommandBytes = 16, kControlBytes = 4;  // per recorded command
 
@@ -153,15 +203,16 @@ void CommandBufferInitialize(CPU& c) {  // NVNboolean (NVNcommandBuffer*, NVNdev
 void CommandBufferFinalize(CPU& c) { destroy(c.x[0]); }
 
 void CommandBufferBeginRecording(CPU& c) {
-    if (auto* cb = get<CommandBuffer>(c.x[0])) {
+    if (auto* cb = recording_cb(c.x[0])) {
         std::lock_guard lk(cb->lock);
         cb->recording = std::make_shared<CmdList>();
+        cb->recording->cmds = take_cmds();
         cb->recording->cmds.reserve(cb->last_cmds);
     }
 }
 
 void AddCommandMemory(CPU& c) {  // (cmd, const NVNmemoryPool*, ptrdiff_t offset, size_t size)
-    if (auto* cb = get<CommandBuffer>(c.x[0])) {
+    if (auto* cb = recording_cb(c.x[0])) {
         std::lock_guard lk(cb->lock);
         cb->command_size = c.x[3];
         cb->command_base = 0;
@@ -171,7 +222,7 @@ void AddCommandMemory(CPU& c) {  // (cmd, const NVNmemoryPool*, ptrdiff_t offset
 }
 
 void AddControlMemory(CPU& c) {  // (cmd, void* memory, size_t size)
-    if (auto* cb = get<CommandBuffer>(c.x[0])) {
+    if (auto* cb = recording_cb(c.x[0])) {
         std::lock_guard lk(cb->lock);
         cb->control_size = c.x[2];
         cb->control_base = 0;
@@ -180,7 +231,7 @@ void AddControlMemory(CPU& c) {  // (cmd, void* memory, size_t size)
 
 template <bool Command, int What>  // What: 0 used, 1 size, 2 free
 void memory_query(CPU& c) {
-    auto* cb = get<CommandBuffer>(c.x[0]);
+    auto* cb = recording_cb(c.x[0]);
     if (!cb) {
         c.x[0] = 0;
         return;
@@ -208,7 +259,7 @@ void CommandBufferEndRecording(CPU& c) {  // NVNcommandHandle
     std::shared_ptr<CmdList> list = std::make_shared<CmdList>();
     uint64_t start = 0, end = 0, pool = 0;
     const uint64_t cb_guest = c.x[0];
-    if (auto* cb = get<CommandBuffer>(c.x[0])) {
+    if (auto* cb = recording_cb(c.x[0])) {
         std::lock_guard lk(cb->lock);
         size_t n = cb->recording->cmds.size() + 1;  // + the end of the list, so even an empty one used something
         cb->last_cmds = n - 1;
@@ -218,6 +269,11 @@ void CommandBufferEndRecording(CPU& c) {  // NVNcommandHandle
         end = std::max(cb->command_memory + cb->command_base, start + 1);
         cb->control_base = used(cb->control_size, cb->control_base, n, kControlBytes);
         list.swap(cb->recording);
+    }
+    if (list->cmds.capacity() >= 4096 && list->cmds.size() * 4 < list->cmds.capacity()) {  // a big spare, a few commands
+        std::vector<Cmd> fit(list->cmds.begin(), list->cmds.end());
+        fit.swap(list->cmds);
+        give_cmds(std::move(fit));
     }
     list->epoch = current_epoch();
     g_ends++;
@@ -420,8 +476,10 @@ void CallCommands(CPU& c) {
 
 }  // namespace
 
+CmdList::~CmdList() { give_cmds(std::move(cmds)); }
+
 void record(uint64_t guest, Cmd cmd, const void* blob, size_t size) {
-    auto* cb = get<CommandBuffer>(guest);
+    auto* cb = recording_cb(guest);
     if (!cb) {
         g_no_cb++;
         return;

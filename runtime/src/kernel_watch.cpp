@@ -9,6 +9,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "kernel_state.h"
@@ -161,7 +162,8 @@ static void stall_sampler(void*) {
     uint64_t last_frame = 0, since = plat::monotonic_ns();
     std::map<std::pair<uint64_t, uint64_t>, uint32_t> hits;  // (thread id, guest lr) -> samples
     for (;;) {
-        plat::sleep_ns(5'000'000);
+        // Not plat::sleep_ns: on Windows its last 0.5 ms spins, 10% of a core at this rate for a coarse sample.
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
         uint64_t f = g_frame, now = plat::monotonic_ns();
         if (dump_at && now >= dump_at) dump_threads(), dump_at = 0;
         if (f != last_frame || plat::window_minimized()) {

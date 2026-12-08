@@ -1048,6 +1048,18 @@ void queue_program(const std::vector<const ShaderInfo*>& shaders) {  // under g_
         if (!linkable(*b)) return VK_NULL_HANDLE;
         make_modules(*b);
         for (uint32_t k = 0; k < b->nstages; k++) stage_task(*b, k, b);
+        // A skinned vertex shader reads its bone indices (input 6) as integers: its draws give them an unsigned format,
+        // so they need patch_int_inputs's module, compiled on the replay thread at the first draw otherwise (34 of a
+        // cold island run's 106 replay-thread compiles). Of the 2183 pipelines a session saved, every integer vertex
+        // format was unsigned and at location 6, on 117 vertex shaders, all found by reads_input_as_int; it finds 31
+        // given a float format too, whose module is the one above.
+        if (reads_input_as_int(shader_spirv(key.vs), 6)) {
+            PipelineKey skinned = key;
+            skinned.attrib_count = 7, skinned.attribs[6].format = 0x27;  // RGBA8UI: every unsigned format, one module
+            std::shared_ptr<PipeBuild> sb = prepare_graphics_pipeline(skinned, shared_layout(shaders).second);
+            make_modules(*sb);
+            stage_task(*sb, 0, sb);
+        }
         return VK_NULL_HANDLE;
     };
     enqueue(t, true);

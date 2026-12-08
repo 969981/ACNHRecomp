@@ -479,13 +479,23 @@ Mode mode() {
         if (g_mode_override == "nextendo") return Mode::Nextendo;
         if (g_mode_override == "rustendo") return Mode::Rustendo;
     }
-    if (const char* e = std::getenv("RUSTENDO_API"); e && e[0]) return Mode::Rustendo;  // a developer's own server
+    static const bool dev = [] {  // a developer's own server
+        const char* e = std::getenv("RUSTENDO_API");
+        return e && e[0];
+    }();
+    if (dev) return Mode::Rustendo;
 #if !defined(NX_LAUNCHER_UI)
-    const std::string m = config_get("online.mode", "rustendo");
-    if (m == "local") return Mode::Local;
-    if (m == "nextendo") return Mode::Nextendo;
-#endif
+    // Asked from service hooks all the time (~1% of the game thread with config_get's copy and lock each time).
+    thread_local uint64_t gen = ~0ull;
+    thread_local Mode cached = Mode::Rustendo;
+    if (uint64_t g = config_generation(); g != gen) {
+        const std::string m = config_get("online.mode", "rustendo");
+        gen = g, cached = m == "local" ? Mode::Local : m == "nextendo" ? Mode::Nextendo : Mode::Rustendo;
+    }
+    return cached;
+#else
     return Mode::Rustendo;
+#endif
 }
 
 bool is_local() { return mode() == Mode::Local; }

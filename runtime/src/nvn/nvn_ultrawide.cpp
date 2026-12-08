@@ -846,12 +846,12 @@ void pane_calculate(CPU& c) {
     if (off || !pane) return;
     auto* p = as<Pane>(pane);
     const uint64_t vptr = uint64_t(p->vtable) - kModuleBase;
-    {  // DEBUG uw_probe file: a pane name; its state at each 30th Calculate
+    if (plat::debug_files()) {  // DEBUG uw_probe file: a pane name; its state at each 30th Calculate
         static char probe[32] = {};
         static uint64_t next = 0, calls = 0;
         static std::mutex m;
         std::lock_guard lk(m);
-        if (uint64_t now = plat::monotonic_ns(); now >= next && plat::debug_files()) {
+        if (uint64_t now = plat::monotonic_ns(); now >= next) {
             next = now + 1'000'000'000;
             std::memset(probe, 0, sizeof probe);
             if (FILE* fp = plat::fopen_utf8(plat::data_root() + "/uw_probe", "rb")) {
@@ -1019,8 +1019,8 @@ void pane_calculate(CPU& c) {
     // DEBUG uw_cover file: a factor on the cover scale (A/B while the game runs)
     static float dbg = 1.0f;
     static uint64_t dbg_next = 0;
-    if (uint64_t now = plat::monotonic_ns(); now >= dbg_next) {
-        dbg_next = now + 1'000'000'000;
+    if (plat::debug_files() && plat::monotonic_ns() >= dbg_next) {
+        dbg_next = plat::monotonic_ns() + 1'000'000'000;
         float f = 1.0f;
         if (FILE* fp = plat::fopen_utf8(plat::data_root() + "/uw_cover", "rb")) {
             if (std::fscanf(fp, "%f", &f) != 1) f = 1.0f;

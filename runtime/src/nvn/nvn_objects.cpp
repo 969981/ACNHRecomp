@@ -180,10 +180,30 @@ void MemoryPoolMapVirtual(CPU& c) {
     c.x[0] = 1;
 }
 
-// Textures by memory pool, to find the ones a flushed range covers.
+// Textures by memory pool, to find the ones a flushed range covers (under objects_lock).
 std::map<uint64_t, std::set<uint64_t>>& pool_textures() {
     static std::map<uint64_t, std::set<uint64_t>> m;
     return m;
+}
+// The pool each key is in, so taking one out touches one set: every finalize walked all the pools' sets (2% of the
+// game thread on the island).
+std::unordered_map<uint64_t, uint64_t>& pool_of_texture() {
+    static std::unordered_map<uint64_t, uint64_t> m;
+    return m;
+}
+void pool_textures_add(uint64_t pool, uint64_t key) {
+    auto [it, added] = pool_of_texture().try_emplace(key, pool);
+    if (!added && it->second != pool) pool_textures()[it->second].erase(key), it->second = pool;
+    pool_textures()[pool].insert(key);
+}
+// The pool `key` was in, 0 when none.
+uint64_t pool_textures_remove(uint64_t key) {
+    auto it = pool_of_texture().find(key);
+    if (it == pool_of_texture().end()) return 0;
+    const uint64_t pool = it->second;
+    pool_of_texture().erase(it);
+    pool_textures()[pool].erase(key);
+    return pool;
 }
 
 // Guest memory is host memory, so buffers need nothing. Textures are copies on the GPU (untiled at first use): a
@@ -317,7 +337,7 @@ void TextureInitialize(CPU& c) {  // NVNboolean (NVNtexture*, const NVNtextureBu
     uw_shadow_texture(t);  // a shadow map at half its size with video.shadows = low (nvn_ultrawide.cpp)
     if (old) {
         std::lock_guard lk(objects_lock());
-        pool_textures()[t.pool].insert(guest);
+        pool_textures_add(t.pool, guest);
     }
     // A packaged (BNTX) texture was tiled offline, often with a block height one step below the default. main+24d150
     // sets its NVNpackagedTextureLayout from the BRTI's texture layout (+0x34) when the BRTI is packaged; the getter
@@ -350,7 +370,7 @@ void TextureInitialize(CPU& c) {  // NVNboolean (NVNtexture*, const NVNtextureBu
         note_replaced(guest);
         keep_for_slots(guest);
         hand_image_to_snapshots(guest);
-        pool_textures()[t.pool].insert(guest);
+        pool_textures_add(t.pool, guest);
         publish_locked(guest, std::move(fresh));
     }
     c.x[0] = 1;
@@ -398,8 +418,7 @@ uint64_t keep_for_slots(uint64_t guest) {
         if (g_registered[kept].size() == 1) g_kept_order.push_back({kept, plat::monotonic_ns()});
     }
     g_registered.erase(guest);
-    for (auto& [pool, set] : pool_textures())
-        if (set.erase(guest) && kept) set.insert(kept);
+    if (uint64_t pool = pool_textures_remove(guest); pool && kept) pool_textures_add(pool, kept);
     return kept;
 }
 
@@ -417,7 +436,7 @@ void expire_kept() {
         g_kept_order.pop_front();
         if (!t) continue;
         g_registered.erase(key);
-        for (auto& [pool, set] : pool_textures()) set.erase(key);
+        pool_textures_remove(key);
         defer_object(std::move(o->second));
         objects().erase(o);
         g_released_kept++;
@@ -434,7 +453,7 @@ void TextureFinalize(CPU& c) {
         note_replaced(guest);  // a replay in flight keeps resolving it (#55)
         hand_image_to_snapshots(guest);
         uint64_t kept = keep_for_slots(guest);
-        for (auto& [pool, set] : pool_textures()) set.erase(guest);
+        pool_textures_remove(guest);
         expire_kept();
         if (kept) return;
         if (!old) {  // in the same section (#55)
@@ -478,6 +497,27 @@ uint64_t make_snapshot(uint64_t guest) {  // under objects_lock
         keys.erase(std::remove_if(keys.begin(), keys.end(), [](uint64_t k) { return !objects().count(k); }), keys.end());
     keys.push_back(key);
     return key;
+}
+
+// The snapshot at `key` is what make_snapshot(guest) would make now: taken from guest's current texture (a re-init
+// forgets its snapshots, hand_image_to_snapshots) with the same fields, and holding no inherited image. The game
+// re-registers its textures every frame: a new copy each time was most of TexturePoolRegister's cost and freed an
+// object per call, which empties the recording's command buffer cache (nvn_cmd.cpp). Under objects_lock.
+bool snapshot_current(uint64_t key, uint64_t guest) {
+    auto s = g_snapshots_of.find(guest);
+    if (s == g_snapshots_of.end() || std::find(s->second.begin(), s->second.end(), key) == s->second.end()) return false;
+    auto so = objects().find(key), o = objects().find(guest);
+    if (so == objects().end() || o == objects().end()) return false;
+    auto* c = dynamic_cast<Texture*>(so->second.get());
+    auto* t = dynamic_cast<Texture*>(o->second.get());
+    return c && t && !c->image && c->target == t->target && c->format == t->format && c->flags == t->flags &&
+           c->levels == t->levels && c->samples == t->samples && c->depth_stencil_mode == t->depth_stencil_mode &&
+           c->width == t->width && c->height == t->height && c->depth == t->depth && c->stride == t->stride &&
+           c->uw == t->uw && c->base_w == t->base_w && c->base_h == t->base_h && c->uw_gen == t->uw_gen &&
+           c->shadow == t->shadow && c->pool == t->pool && c->offset == t->offset &&
+           c->storage_size == t->storage_size && c->memory == t->memory && c->gpu == t->gpu &&
+           c->block_height_gobs == t->block_height_gobs && std::memcmp(c->swizzle, t->swizzle, sizeof c->swizzle) == 0 &&
+           c->pool_swizzle.load() == t->pool_swizzle.load();
 }
 
 void drop_snapshot(uint64_t key) {  // under objects_lock
@@ -525,7 +565,7 @@ void release_kept(uint64_t key) {
             if (d && d->textures.count(id) && d->textures[id] == key) return;  // still named
         }
     g_registered.erase(key);
-    for (auto& [pool, set] : pool_textures()) set.erase(key);
+    pool_textures_remove(key);
     if (auto o = objects().find(key); o != objects().end()) defer_object(std::move(o->second)), objects().erase(o);
     g_released_kept++;
 }
@@ -633,8 +673,11 @@ void TexturePoolRegister(CPU& c) {
         note_pool_change(c.x[0], id, before);
         uint64_t old = before.texture;
         d->textures[id] = c.x[2];
-        if (auto s = d->snapshots.find(uint32_t(c.x[1])); s != d->snapshots.end()) drop_snapshot(s->second);
-        if (uint64_t snap = make_snapshot(c.x[2])) d->snapshots[uint32_t(c.x[1])] = snap;
+        auto s = d->snapshots.find(uint32_t(c.x[1]));
+        if (s == d->snapshots.end() || !snapshot_current(s->second, c.x[2])) {
+            if (s != d->snapshots.end()) drop_snapshot(s->second);
+            if (uint64_t snap = make_snapshot(c.x[2])) d->snapshots[uint32_t(c.x[1])] = snap;
+        }
         auto& slots = g_registered[c.x[2]];  // re-registered every frame: keep each slot once
         std::pair<uint64_t, uint32_t> slot{c.x[0], uint32_t(c.x[1])};
         if (std::find(slots.begin(), slots.end(), slot) == slots.end()) slots.push_back(slot);

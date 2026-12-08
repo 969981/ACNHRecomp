@@ -167,6 +167,46 @@ bool patch_int_inputs(const std::vector<uint32_t>& in, const uint8_t kinds[16], 
     return true;
 }
 
+// Whether the code reinterprets vertex input `location` as an integer's bits (the skinning above), through loads,
+// access chains, function variables and composites: the module its draws need is then patch_int_inputs's.
+bool reads_input_as_int(const std::vector<uint32_t>& in, uint32_t location) {
+    enum : uint32_t { OpVectorShuffle = 79, OpCompositeConstruct = 80, OpCompositeExtract = 81, OpCopyObject = 83,
+                      OpStore = 62 };
+    if (in.size() < 5) return false;
+    const uint32_t bound = in[3];
+    std::vector<uint8_t> is_int(bound), at_location(bound), ptr(bound), val(bound);
+    auto ok = [&](uint32_t id) { return id < bound; };
+    for (size_t i = 5; i < in.size();) {
+        const uint32_t* w = &in[i];
+        const uint32_t len = w[0] >> 16, op = w[0] & 0xffff;
+        if (!len || i + len > in.size()) return false;
+        if (op == OpDecorate && len >= 4 && w[2] == DecorationLocation && w[3] == location && ok(w[1])) at_location[w[1]] = 1;
+        else if (op == OpTypeInt && len >= 2 && ok(w[1])) is_int[w[1]] = 1;
+        else if (op == OpVariable && len >= 4 && w[3] == StorageInput && ok(w[2]) && at_location[w[2]]) ptr[w[2]] = 1;
+        i += len;
+    }
+    for (bool changed = true; changed;) {  // until nothing more is reached: a store can come before its loads
+        changed = false;
+        auto mark = [&](std::vector<uint8_t>& set, uint32_t id) {
+            if (ok(id) && !set[id]) set[id] = 1, changed = true;
+        };
+        for (size_t i = 5; i < in.size(); i += in[i] >> 16) {
+            const uint32_t* w = &in[i];
+            const uint32_t len = w[0] >> 16, op = w[0] & 0xffff;
+            if ((op == OpAccessChain || op == OpInBoundsAccessChain) && len >= 4 && ok(w[3]) && ptr[w[3]]) mark(ptr, w[2]);
+            else if (op == OpLoad && len >= 4 && ok(w[3]) && ptr[w[3]]) mark(val, w[2]);
+            else if (op == OpStore && len >= 3 && ok(w[2]) && val[w[2]]) mark(ptr, w[1]);
+            else if ((op == OpCompositeExtract || op == OpCopyObject) && len >= 4 && ok(w[3]) && val[w[3]]) mark(val, w[2]);
+            else if (op == OpVectorShuffle && len >= 5 && ((ok(w[3]) && val[w[3]]) || (ok(w[4]) && val[w[4]]))) mark(val, w[2]);
+            else if (op == OpCompositeConstruct && len >= 4) {
+                for (uint32_t k = 3; k < len; k++)
+                    if (ok(w[k]) && val[w[k]]) mark(val, w[2]);
+            } else if (op == OpBitcast && len >= 4 && ok(w[1]) && is_int[w[1]] && ok(w[3]) && val[w[3]]) return true;
+        }
+    }
+    return false;
+}
+
 // ---- constant buffer reads past the bound size ------------------------------------------------------------------
 // On Maxwell a constant buffer read past the bound size returns 0. The translator declares every bank as vec4[4096] and
 // Metal checks nothing, so a computed index past the data reads whatever follows in the upload buffer. Wonder's lit

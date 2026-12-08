@@ -168,6 +168,7 @@ T* get(uint64_t guest) {
 // Objects the game destroys or re-creates are freed on the replay thread between two jobs (drain_objects), never
 // while a replay may still hold a pointer from get<T>() (nvn_trace.cpp). Under objects_lock.
 void defer_object(std::unique_ptr<Object> o);
+uint64_t deferred_count();  // bumped by every defer_object: no object goes away without it
 void drain_objects();
 enum { kWaitSync, kWaitFinish, kWaitInvalidate, kWaitFinalize, kWaitSites };  // nvn_queue.cpp's wait sites
 void wait_submits_so_far(int site);  // nvn_queue.cpp: until the submits made so far were replayed (DEBUG.md #59)
@@ -383,6 +384,7 @@ struct Cmd {
 };
 
 struct CmdList {
+    ~CmdList();  // gives cmds to the next recording (nvn_cmd.cpp)
     std::vector<Cmd> cmds;
     std::vector<std::vector<uint8_t>> blobs;
     uint64_t handle = 0;     // its NVNcommandHandle

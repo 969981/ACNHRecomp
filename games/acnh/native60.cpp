@@ -28,8 +28,9 @@ bool tracing() {
 
 // The first few hits of a site, then one in 4096.
 void trace(std::atomic<uint64_t>& hits, const char* what, CPU& c, float v) {
+    if (!tracing()) return;  // the count is a shared cache line, bumped from several job threads
     uint64_t n = hits++;
-    if (tracing() && (n < 6 || n % 4096 == 0))
+    if (n < 6 || n % 4096 == 0)
         log("native60: %s %g (hit %llu, lr %s)", what, double(v), (unsigned long long)n, describe(c.x[30]).c_str());
 }
 

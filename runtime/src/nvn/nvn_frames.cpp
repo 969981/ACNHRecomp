@@ -1020,8 +1020,8 @@ void free_retired_images(uint64_t completed) {
         forget_image_views(*img);
         if (img->view) p_vkDestroyImageView(vk_device(), img->view, nullptr);
         p_vkDestroyImage(vk_device(), img->image, nullptr);
-        if (img->memory) p_vkFreeMemory(vk_device(), img->memory, nullptr);
-        img->image = VK_NULL_HANDLE, img->memory = VK_NULL_HANDLE, img->view = VK_NULL_HANDLE;
+        image_memory_free(*img);
+        img->image = VK_NULL_HANDLE, img->view = VK_NULL_HANDLE;
     }
 }
 

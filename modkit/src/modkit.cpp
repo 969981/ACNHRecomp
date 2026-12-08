@@ -275,7 +275,12 @@ void interrupt(lua_State* L, int gc) {
         lua_gc(L, LUA_GCCOLLECT, 0);
         if (lua_totalbytes(L, use->category) > s->host.memory) luaL_error(L, "more than %d MB in use", int(s->host.memory >> 20));
     }
-    if (Clock::now() <= s->current->deadline) return;
+    // Luau calls this at every loop back edge and call: reading the clock each time was ~3% of the game thread with
+    // mods on. Every 256th call is still microseconds apart. Once late, every call, so that an error the mod's own
+    // pcall caught is raised again outside it.
+    static thread_local uint32_t calls = 0;
+    if (++calls % 256 || Clock::now() <= s->current->deadline) return;
+    calls = 255;
 
     lua_checkstack(L, 4);
     luaL_error(L, "ran for too long");

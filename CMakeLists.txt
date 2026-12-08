@@ -443,8 +443,9 @@ foreach(mod ${NX_MODULES})
         endif()
     elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         # Windows, clang-cl: /arch:AVX2 comes from above (x86-64-v2: -march here); no FMA contraction either (clang
-        # fuses within a statement by default). -O1: 12% less compile time than -O2 for code of the same size.
-        target_compile_options(game_${mod} PRIVATE /clang:-O1 /clang:-ffp-contract=off)
+        # fuses within a statement by default). -O2 as the players' prepared build (prepare/gamelib): measured ~2% more
+        # fps than -O1 on the island for an 8% longer clean build.
+        target_compile_options(game_${mod} PRIVATE /clang:-O2 /clang:-ffp-contract=off)
         if(NX_X86_LEVEL STREQUAL "v2")
             target_compile_options(game_${mod} PRIVATE /clang:-march=${NX_X86_MARCH})
         endif()

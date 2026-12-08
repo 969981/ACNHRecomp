@@ -65,19 +65,6 @@ void handle_close(uint32_t h) {
     g_handles.erase(h);
 }
 
-// A waitable object changed (event signalled, thread exited...): wake the threads waiting on objects whose wait now
-// ends (an object signalled, or a CancelSynchronization), only them: the audio frame and vsync events alone signal
-// 260 times a second. Mutex, condition variable and address waiters are woken one by one (wake()): one global
-// condition variable woke every waiting thread of the process on each signal (the engine's job system broadcasts
-// all the time).
-void notify_all() {
-    std::lock_guard lk(g_k);
-    for (KThread* t : g_sync_waiters)
-        if (t->cancel || !t->sync_objs ||
-            std::any_of(t->sync_objs->begin(), t->sync_objs->end(), [](const auto& o) { return o->signaled(); }))
-            t->cv.notify_one();
-}
-
 KThread* self_thread() { return t_self; }
 
 uint64_t heap_size() { return g_heap_size; }
@@ -104,7 +91,8 @@ static bool spin_naps() {
 // Hades only (spin_naps()): Wonder's job loops read the tick legitimately.
 std::atomic<uint64_t> g_tick_calls{0}, g_yield_calls{0}, g_sleep_calls{0};
 static void hle_get_system_tick(CPU& c) {
-    g_tick_calls.fetch_add(1, std::memory_order_relaxed);
+    static const bool counted = std::getenv("NX_CPU_LOG") != nullptr;  // its only reader (nvn_queue.cpp)
+    if (counted) g_tick_calls.fetch_add(1, std::memory_order_relaxed);
     if (KThread* t = spin_naps() ? t_self : nullptr) {
         uint64_t now = plat::monotonic_ns();
         if (now - t->last_tick_call < 20'000) {
@@ -149,6 +137,29 @@ static bool deferred_wakes_on() {
         return !(e && e[0] == '0');
     }();
     return on;
+}
+
+// A waitable object changed (event signalled, thread exited...): wake the threads waiting on objects whose wait now
+// ends (an object signalled, or a CancelSynchronization), only them: the audio frame and vsync events alone signal
+// 260 times a second. Mutex, condition variable and address waiters are woken one by one (wake()): one global
+// condition variable woke every waiting thread of the process on each signal (the engine's job system broadcasts
+// all the time). Like wake(), the notifies go out once g_k is released (the svc's DeferredWakes, else on return).
+void notify_all() {
+    const bool defer = deferred_wakes_on();
+    std::vector<std::shared_ptr<KThread>> woken;
+    {
+        std::lock_guard lk(g_k);
+        for (KThread* t : g_sync_waiters)
+            if (t->cancel || !t->sync_objs ||
+                std::any_of(t->sync_objs->begin(), t->sync_objs->end(), [](const auto& o) { return o->signaled(); })) {
+                if (auto sp = defer ? t->self.lock() : nullptr) {
+                    (t_wakes ? t_wakes->threads : woken).push_back(std::move(sp));
+                    continue;
+                }
+                t->cv.notify_one();
+            }
+    }
+    for (auto& t : woken) t->cv.notify_one();
 }
 
 // Wait (with g_k held) until `self->wake` or timeout (ns, <0 = forever). Returns false on timeout.
@@ -604,6 +615,7 @@ static void svc_impl(CPU& c, uint32_t imm, uint64_t pc) {
                 rc = 0xE401;
                 break;
             }
+            DeferredWakes wakes;  // sent after lk is released
             std::lock_guard lk(g_k);
             e->state->signaled = true;
             notify_all();
@@ -647,6 +659,7 @@ static void svc_impl(CPU& c, uint32_t imm, uint64_t pc) {
             break;
         case 0x19: {  // CancelSynchronization(thread handle)
             auto t = std::dynamic_pointer_cast<KThread>(handle_get(uint32_t(c.x[0])));
+            DeferredWakes wakes;  // sent after lk is released
             std::lock_guard lk(g_k);
             if (t) t->cancel = true;
             notify_all();

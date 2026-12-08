@@ -399,6 +399,22 @@ inline uint32_t cache_slot(uint64_t rel) {
 }
 
 [[gnu::noinline]] void call_slow(CPU& c, uint64_t t) {
+    // First: every libc HLE call (memcpy, memset...) lands here, the thunks being outside the call cache. The
+    // overrides are module addresses, never thunks.
+    uint64_t thunk = t - kThunkBase;
+    if (thunk < kThunkSize && thunk / 16 < g_thunks.size()) {
+        const Thunk& th = g_thunks[thunk / 16];
+        if (th.leaf && !g_trace) {
+            th.fn(c);
+            return;
+        }
+        if (g_trace) log("hle %s", th.name.c_str());
+        const char* prev = t_missing_name;
+        t_missing_name = th.name.c_str();
+        th.fn(c);
+        t_missing_name = prev;
+        return;
+    }
     if (auto it = hle_call_overrides().find(t); it != hle_call_overrides().end()) {
         it->second(c);
         return;
@@ -424,20 +440,6 @@ inline uint32_t cache_slot(uint64_t rel) {
             fn(c);
             return;
         }
-    }
-    uint64_t off = t - kThunkBase;
-    if (off < kThunkSize && off / 16 < g_thunks.size()) {
-        const Thunk& th = g_thunks[off / 16];
-        if (th.leaf && !g_trace) {
-            th.fn(c);
-            return;
-        }
-        if (g_trace) log("hle %s", th.name.c_str());
-        const char* prev = t_missing_name;
-        t_missing_name = th.name.c_str();
-        th.fn(c);
-        t_missing_name = prev;
-        return;
     }
     fatal("call to %llx (%s), lr %s", (unsigned long long)t, describe(t).c_str(), describe(c.x[30]).c_str());
 }
