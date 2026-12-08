@@ -19,6 +19,7 @@
 #include <nx/runtime.h>
 
 #include "nextendo.h"
+#include "nextendo_http.h"
 #include "platform.h"
 
 namespace nx {
@@ -65,16 +66,6 @@ std::string random_hex(size_t bytes) {
     unsigned char buf[32];
     tls_random(nullptr, buf, bytes);
     return hex(buf, bytes);
-}
-
-std::string json_escape(const std::string& v) {
-    std::string out;
-    for (char ch : v) {
-        if (uint8_t(ch) < 0x20) continue;
-        if (ch == '"' || ch == '\\') out += '\\';
-        out += ch;
-    }
-    return out;
 }
 
 std::string read_text(const std::string& path) {
