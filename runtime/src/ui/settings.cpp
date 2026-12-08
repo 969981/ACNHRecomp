@@ -1558,7 +1558,21 @@ void do_import(const std::string& from) {
     if (!ok) toast(trf("saves.import.fail", err));
 }
 
-double g_backups_listed = -100;  // when the Saves page last read the backups (-100: at once)
+double g_backups_listed = -100;  // when the Saves page last read the save and the backups (-100: at once)
+
+// What the Saves page shows, read on threads of their own: the render thread draws it under the GPU lock, and these
+// wait for the saves' lock (a backup being copied, 10-40 MB, holds it) or walk every drive (a drive waking up takes
+// seconds). Never destroyed: a detached read may outlive exit.
+struct SavesPageData {
+    std::mutex lock;
+    bool read = false, has = false;  // under lock, as the rest: a first read done; the save there
+    std::string modified;
+    std::vector<std::string> backups;
+    bool scanned = false;  // a first scan done
+    std::vector<saves::Found> found;
+    std::atomic<bool> reading{false}, scanning{false};
+};
+SavesPageData& g_saves_page = *new SavesPageData;
 
 // The island's players: the Switch users (users.cpp), one resident each. The game takes its user before its window
 // opens (svc_account.cpp, preselected_user_storage), so a pick counts from the next start, as on the console.
@@ -1596,10 +1610,42 @@ void players_section(float bw) {
 }
 
 void page_saves() {
-    bool has = saves::has_save();
+    SavesPageData& d = g_saves_page;
+    if (!d.reading && ImGui::GetTime() - g_backups_listed > 2) {
+        d.reading = true, g_backups_listed = ImGui::GetTime();
+        std::thread([&d] {
+            const bool has = saves::has_save();
+            std::string modified = has ? saves::last_modified() : std::string();
+            std::vector<std::string> backups = saves::list_backups();
+            std::lock_guard lk(d.lock);
+            d.read = true, d.has = has, d.modified = std::move(modified), d.backups = std::move(backups);
+            d.reading = false;
+        }).detach();
+    }
+    static double scanned = -100;
+    if (!d.scanning && ImGui::GetTime() - scanned > 5) {
+        d.scanning = true, scanned = ImGui::GetTime();
+        std::thread([&d] {
+            std::vector<saves::Found> found = saves::detect_emulator_saves();
+            std::lock_guard lk(d.lock);
+            d.scanned = true, d.found = std::move(found);
+            d.scanning = false;
+        }).detach();
+    }
+    bool read, has, scanned_once;
+    std::string modified;
+    std::vector<std::string> backups;
+    std::vector<saves::Found> found;
+    {
+        std::lock_guard lk(d.lock);
+        read = d.read, has = d.has, modified = d.modified, backups = d.backups;
+        scanned_once = d.scanned, found = d.found;
+    }
     row("saves.current", nullptr, [&](float) {
-        if (has)
-            ImGui::TextWrapped("%s", trf("saves.last_modified", saves::last_modified()).c_str());
+        if (!read)
+            ImGui::TextWrapped("%s", tr("saves.detected.scanning"));
+        else if (has)
+            ImGui::TextWrapped("%s", trf("saves.last_modified", modified).c_str());
         else
             ImGui::TextWrapped("%s", tr("saves.none"));
     });
@@ -1652,27 +1698,7 @@ void page_saves() {
     }
     ImGui::Dummy(ImVec2(0, 6 * g_scale));
     ImGui::TextUnformatted(tr("saves.detected"));
-    // Scanned on a thread of its own: it walks every drive and the user's folders, which can take seconds (a drive
-    // waking up), and this runs on the render thread under the GPU lock.
-    static std::mutex found_lock;
-    static std::vector<saves::Found> found_scan;  // the last scan's, under found_lock
-    static std::atomic<bool> scanning{false};
-    static double scanned = -100;
-    if (!scanning && ImGui::GetTime() - scanned > 5) {
-        scanning = true, scanned = ImGui::GetTime();
-        std::thread([] {
-            std::vector<saves::Found> r = saves::detect_emulator_saves();
-            std::lock_guard lk(found_lock);
-            found_scan = std::move(r);
-            scanning = false;
-        }).detach();
-    }
-    std::vector<saves::Found> found;
-    {
-        std::lock_guard lk(found_lock);
-        found = found_scan;
-    }
-    if (found.empty()) ImGui::TextDisabled("%s", tr("saves.detected.none"));
+    if (found.empty()) ImGui::TextDisabled("%s", tr(scanned_once ? "saves.detected.none" : "saves.detected.scanning"));
     for (size_t k = 0; k < found.size(); k++) {
         ImGui::PushID(int(k));
         ImGui::BulletText("%s", found[k].label.c_str());
@@ -1684,10 +1710,6 @@ void page_saves() {
     ImGui::Dummy(ImVec2(0, 6 * g_scale));
     ImGui::TextUnformatted(tr("saves.backups"));
     std::string island;  // list_backups gives "<island folder>/<backup>", grouped by island
-    // Read again every 2 s, not every frame: it walks every island's folder under the saves' lock, which a backup
-    // being copied (10-40 MB, at boot) holds.
-    static std::vector<std::string> backups;
-    if (ImGui::GetTime() - g_backups_listed > 2) backups = saves::list_backups(), g_backups_listed = ImGui::GetTime();
     for (const std::string& b : backups) {
         const size_t slash = b.find('/');
         if (b.compare(0, slash, island) != 0) {

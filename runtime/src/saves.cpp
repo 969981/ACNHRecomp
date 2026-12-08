@@ -565,13 +565,14 @@ void scan_volume(Scan& s, const fs::path& v, const std::string& name) {
 std::vector<fs::path> volumes() {
     std::vector<fs::path> v;
 #if defined(_WIN32)
-    // Mapped network drives (a lost server: seconds per call) and optical drives (spun up) are not looked at.
+    // Optical drives are not looked at: each check spins the disc up. Mapped network drives are (the scan has a
+    // thread of its own: a lost server only delays the list).
     const DWORD present = GetLogicalDrives();
     for (char d = 'D'; d <= 'Z'; ++d) {
         if (!(present & (1u << (d - 'A')))) continue;
         const std::string root = std::string(1, d) + ":\\";
         const UINT type = GetDriveTypeA(root.c_str());
-        if (type != DRIVE_FIXED && type != DRIVE_REMOVABLE) continue;
+        if (type != DRIVE_FIXED && type != DRIVE_REMOVABLE && type != DRIVE_REMOTE) continue;
         if (is_dir(root)) v.push_back(root);
     }
 #elif defined(__APPLE__)
