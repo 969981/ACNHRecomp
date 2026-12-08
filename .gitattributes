@@ -1,0 +1,18 @@
+# Text is stored with LF whatever core.autocrlf says; scripts keep LF in the working tree too (bash on Windows
+# reads a CR as part of the line).
+* text=auto
+*.sh text eol=lf
+*.py text eol=lf
+
+# Generated (their headers name the generator): collapsed in diffs and left out of GitHub's language stats.
+runtime/src/vk_gen.* linguist-generated
+runtime/src/ui/ui_cjk_font.cpp linguist-generated
+runtime/src/ui/IconsLucide.h linguist-generated
+runtime/src/**/*_spirv.inc linguist-generated
+runtime/src/nvn/nvn_pq_icc.inc linguist-generated
+runtime/src/app_icon_rgba.inc linguist-generated
+modkit/types/acnh/classes.luau linguist-generated
+modkit/types/acnh/events.luau linguist-generated
+modkit/types/acnh/pages.luau linguist-generated
+modkit/types/acnh/tables.luau linguist-generated
+modkit/types/acnh/types.luau linguist-generated
