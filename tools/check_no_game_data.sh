@@ -4,6 +4,8 @@
 # Checks the staged files: no private/ or refs/ paths, no dump/key/shader/binary extensions, no binary blobs (the
 # app's icon, an original drawing, its desktop forms and our compiled online flow are the only ones allowed), no pictures
 # of the game, no generated recompiler output (function bodies named after guest addresses), no key material.
+# With a commit range (tools/check_no_game_data.sh <base>...HEAD, as .github/workflows/game_data.yml runs it): the
+# files that range adds or changes instead.
 cd "$(git rev-parse --show-toplevel)" || exit 1
 bad=0
 while IFS= read -r f; do
@@ -33,5 +35,5 @@ while IFS= read -r f; do
   if grep -qiE '^(master_key|header_key|titlekek|key_area_key|aes_kek_generation)[_0-9a-z]* *= *[0-9a-f]{32}' "$f"; then
     echo "BLOCKED (key material): $f"; bad=1; continue
   fi
-done < <(git diff --cached --name-only --diff-filter=ACMR)
-[ $bad = 0 ] && echo "ok: no game data staged" || { echo "commit refused"; exit 1; }
+done < <(if [ $# -gt 0 ]; then git diff --name-only --diff-filter=ACMR "$1"; else git diff --cached --name-only --diff-filter=ACMR; fi)
+[ $bad = 0 ] && echo "ok: no game data in the change" || { echo "change refused"; exit 1; }
