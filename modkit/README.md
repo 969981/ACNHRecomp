@@ -336,7 +336,7 @@ mine:open()
 | `slider(text, get, set, { min, max, step, name, icon })` | a number left and right change, as the music player's volume; `icon`: a texture before the name |
 | `input(text, get, set, { letters })` | a text, typed on the game's keyboard, as `toggle`. With `{ max, unit }`, a number typed on its number pad (as the bank app's), up to `max`: `get()` and `set(number)` |
 | `tabs(names, get, set)` | which page shows, that L and R change too: what `set` changes in the screen shows, otherwise it is built again. With `{ name, icon }` (`ui.texture`'s, at most 9), as the DIY app's |
-| `progress(get, { width, height, color, back })` | a bar, of 0 to 1 |
+| `progress(get, { width, height, color, back, vertical })` | a bar, of 0 to 1; `vertical`: filled from the bottom up |
 | `list({ count, columns, rowHeight, gap, around, cell, text, value, onPress })` | a scroll of as many as it wants: only those that are seen are there (and `around` lines past them, 2), see below |
 | `column`, `row`, `grid({ columns })`, `space(size)` | where what is in them is: `gap`, `padding`, `align` (`"start"`, `"center"`, `"end"`, across), `grow` in a row |
 | `scroll({ width, height })` | a column that is cut, and moves to what has the cursor and with the right stick |

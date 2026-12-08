@@ -21,7 +21,7 @@ export type GridProps = ContainerProps & { columns: number? }
 export type ChoiceProps<T> = ButtonProps & { name: ((value: T) -> string)? }
 export type InputProps = ButtonProps & { letters: number?, max: number?, unit: string? }
 export type TabsProps = ButtonProps & { gap: number? }
-export type ProgressProps = Props & { back: Color? }
+export type ProgressProps = Props & { back: Color?, vertical: boolean? }
 export type ListProps = Props & {
     count: Value<number>, columns: number?, rowHeight: number?, gap: number?, padding: number?, around: number?, size: number?,
     cell: ((cell: Node, index: () -> number) -> ())?, text: ((index: number) -> string)?, value: ((index: number) -> string)?,

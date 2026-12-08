@@ -316,18 +316,22 @@ function Node.number(node, text, get, set, props)
     return line
 end
 
--- How much of it: get(), 0 to 1. `width`, `height`, `color`, `back`
+-- How much of it: get(), 0 to 1. `width`, `height`, `color`, `back`; `vertical`: it fills from the bottom up
 function Node.progress(node, get, props)
     local width, height = plain(props and props.width, 400), plain(props and props.height, 30)
-    local back = node:panel(with(props, { width = width, height = height, radius = height / 2, color = props and props.back or TRACK }))
+    local vertical = props and props.vertical
+    local thick, length = if vertical then width else height, if vertical then height else width
+    local back = node:panel(with(props, { width = width, height = height, radius = thick / 2, color = props and props.back or TRACK }))
     local function long()
-        return height + (width - height) * math.clamp(get(), 0, 1)
+        return thick + (length - thick) * math.clamp(get(), 0, 1)
+    end
+    local function from()
+        return (long() - length) / 2
     end
     back:panel({
-        height = height, radius = height / 2, color = props and props.color or COLOR, width = long,
-        x = function()
-            return (long() - width) / 2
-        end,
+        radius = thick / 2, color = props and props.color or COLOR,
+        width = if vertical then thick else long, height = if vertical then long else thick,
+        x = if vertical then 0 else from, y = if vertical then from else 0,
     })
     return back
 end
