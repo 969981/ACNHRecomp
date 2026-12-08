@@ -35,6 +35,8 @@
 #include <thread>
 #include <vector>
 
+#include <mbedtls/base64.h>
+
 #include <nx/guest.h>
 #include <nx/runtime.h>
 
@@ -123,44 +125,24 @@ State get_state() {
     return load_state();
 }
 
-constexpr char kB64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
 std::string b64_encode(const std::vector<uint8_t>& in) {
-    std::string out;
-    out.reserve(4 * ((in.size() + 2) / 3));
-    for (size_t i = 0; i < in.size(); i += 3) {
-        const uint32_t n = uint32_t(in[i]) << 16 | (i + 1 < in.size() ? uint32_t(in[i + 1]) << 8 : 0) |
-                           (i + 2 < in.size() ? in[i + 2] : 0);
-        out += kB64[n >> 18 & 63];
-        out += kB64[n >> 12 & 63];
-        out += i + 1 < in.size() ? kB64[n >> 6 & 63] : '=';
-        out += i + 2 < in.size() ? kB64[n & 63] : '=';
-    }
+    size_t len = 0;
+    mbedtls_base64_encode(nullptr, 0, &len, in.data(), in.size());  // len: the size it needs, with the NUL
+    std::string out(len, '\0');
+    if (mbedtls_base64_encode(reinterpret_cast<unsigned char*>(out.data()), out.size(), &len, in.data(), in.size()))
+        return {};
+    out.resize(len);
     return out;
 }
 
-// Empty on anything that is not padded base64.
+// Empty on anything that is not base64.
 std::vector<uint8_t> b64_decode(const std::string& in) {
-    if (in.empty() || in.size() % 4) return {};
-    std::vector<uint8_t> out;
-    out.reserve(in.size() / 4 * 3);
-    for (size_t i = 0; i < in.size(); i += 4) {
-        uint32_t n = 0;
-        int pad = 0;
-        for (size_t k = 0; k < 4; k++) {
-            const char ch = in[i + k];
-            const char* p = ch ? std::strchr(kB64, ch) : nullptr;
-            if (ch == '=' && i + 4 == in.size() && k >= 2) {
-                pad++;
-            } else if (!p || pad) {
-                return {};
-            }
-            n = n << 6 | uint32_t(p ? p - kB64 : 0);
-        }
-        out.push_back(uint8_t(n >> 16));
-        if (pad < 2) out.push_back(uint8_t(n >> 8));
-        if (pad < 1) out.push_back(uint8_t(n));
-    }
+    const auto* src = reinterpret_cast<const unsigned char*>(in.data());
+    size_t len = 0;
+    if (mbedtls_base64_decode(nullptr, 0, &len, src, in.size()) == MBEDTLS_ERR_BASE64_INVALID_CHARACTER) return {};
+    std::vector<uint8_t> out(len);
+    if (mbedtls_base64_decode(out.data(), out.size(), &len, src, in.size())) return {};
+    out.resize(len);
     return out;
 }
 
