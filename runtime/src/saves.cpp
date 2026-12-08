@@ -26,6 +26,16 @@
 #include <mutex>
 #include <set>
 
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 #include <nx/runtime.h>
 
 #include "platform.h"
@@ -555,9 +565,14 @@ void scan_volume(Scan& s, const fs::path& v, const std::string& name) {
 std::vector<fs::path> volumes() {
     std::vector<fs::path> v;
 #if defined(_WIN32)
+    // Mapped network drives (a lost server: seconds per call) and optical drives (spun up) are not looked at.
+    const DWORD present = GetLogicalDrives();
     for (char d = 'D'; d <= 'Z'; ++d) {
-        fs::path p = std::string(1, d) + ":\\";
-        if (is_dir(p)) v.push_back(p);
+        if (!(present & (1u << (d - 'A')))) continue;
+        const std::string root = std::string(1, d) + ":\\";
+        const UINT type = GetDriveTypeA(root.c_str());
+        if (type != DRIVE_FIXED && type != DRIVE_REMOVABLE) continue;
+        if (is_dir(root)) v.push_back(root);
     }
 #elif defined(__APPLE__)
     v = subdirs("/Volumes");
@@ -638,6 +653,16 @@ std::string last_modified() {
 }
 
 std::vector<Found> detect_emulator_saves() {
+#if defined(_WIN32)
+    // An empty card reader (a handheld's microSD slot) otherwise brings up "There is no disk in the drive", a system
+    // box that holds this thread until it is answered, behind a full-screen game.
+    DWORD mode = 0;
+    SetThreadErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX, &mode);
+    struct Restore {
+        DWORD mode;
+        ~Restore() { SetThreadErrorMode(mode, nullptr); }
+    } restore{mode};
+#endif
     try {
         Scan s;
         std::error_code ec;

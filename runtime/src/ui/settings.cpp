@@ -1652,9 +1652,26 @@ void page_saves() {
     }
     ImGui::Dummy(ImVec2(0, 6 * g_scale));
     ImGui::TextUnformatted(tr("saves.detected"));
-    static std::vector<saves::Found> found;
+    // Scanned on a thread of its own: it walks every drive and the user's folders, which can take seconds (a drive
+    // waking up), and this runs on the render thread under the GPU lock.
+    static std::mutex found_lock;
+    static std::vector<saves::Found> found_scan;  // the last scan's, under found_lock
+    static std::atomic<bool> scanning{false};
     static double scanned = -100;
-    if (ImGui::GetTime() - scanned > 5) found = saves::detect_emulator_saves(), scanned = ImGui::GetTime();
+    if (!scanning && ImGui::GetTime() - scanned > 5) {
+        scanning = true, scanned = ImGui::GetTime();
+        std::thread([] {
+            std::vector<saves::Found> r = saves::detect_emulator_saves();
+            std::lock_guard lk(found_lock);
+            found_scan = std::move(r);
+            scanning = false;
+        }).detach();
+    }
+    std::vector<saves::Found> found;
+    {
+        std::lock_guard lk(found_lock);
+        found = found_scan;
+    }
     if (found.empty()) ImGui::TextDisabled("%s", tr("saves.detected.none"));
     for (size_t k = 0; k < found.size(); k++) {
         ImGui::PushID(int(k));
