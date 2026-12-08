@@ -969,6 +969,19 @@ std::vector<std::string> archive_files(const std::string& sarc_zs) {
     return names;
 }
 
+std::string archive_file(const std::string& sarc_zs, const std::string& name) {
+    std::string raw;
+    return unzstd(sarc_zs, raw) ? sarc_file(raw, name) : std::string();
+}
+
+std::string replace_in_archive(const std::string& sarc_zs, const std::string& name, const std::string& data) {
+    std::string raw;
+    std::vector<SarcFile> files;
+    size_t data_off = 0;
+    if (!unzstd(sarc_zs, raw) || !sarc_files(raw, files, data_off)) return {};
+    return zstd(sarc_replace(raw, files, data_off, {{name, data}}));
+}
+
 std::string patch_archive(const std::string& sarc_zs, const std::string& locale,
                           const std::map<std::string, const FilePatch*>& patches, int* messages, size_t* old_size,
                           size_t* new_size) {

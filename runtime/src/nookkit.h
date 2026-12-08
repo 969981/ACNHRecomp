@@ -53,6 +53,11 @@ std::string patch_archive(const std::string& sarc_zs, const std::string& locale,
 // The msbt files (names as the SARC has them) of a Message archive.
 std::vector<std::string> archive_files(const std::string& sarc_zs);
 
+// One file of a .sarc.zs (empty when it is not there), and the archive with that file's data replaced (empty when the
+// archive cannot be read). glyph_font.cpp's font archive.
+std::string archive_file(const std::string& sarc_zs, const std::string& name);
+std::string replace_in_archive(const std::string& sarc_zs, const std::string& name, const std::string& data);
+
 // ---- NookKit/Bcsv: table rows ------------------------------------------------------------------------------------
 
 struct BcsvCell {

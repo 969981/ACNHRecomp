@@ -17,7 +17,9 @@ from the game's own label font (*P_Seurat-B). Output, one archive per style and 
 
 with style xbox or playstation, and switch for the xbox layout only (the original glyphs, A and B swapped);
 switch with the console layout is the RomFS itself. The runtime serves the chosen archive in place of the RomFS
-one (runtime/src/glyphs.cpp). Everything written embeds game data: it stays in private/ and is never committed.
+one (runtime/src/glyphs.cpp), and draws it itself when it is missing (runtime/src/glyph_font.cpp, a game folder the
+launcher prepared): a change to the shapes or the plan here belongs there too. Everything written embeds game data:
+it stays in private/ and is never committed.
 
 The fonts are single-colour: the game tints glyphs with the text colour, so an Xbox icon is told apart by its
 letter, not its colour. Requires fontTools and zstandard (Pillow for --preview).

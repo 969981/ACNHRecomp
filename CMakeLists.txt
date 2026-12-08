@@ -237,6 +237,10 @@ if(NX_TESTS AND NOT ANDROID)
     add_executable(nookkit_test tests/nookkit_test.cpp runtime/src/nookkit.cpp)
     target_include_directories(nookkit_test PRIVATE runtime/src runtime/include)
     target_link_libraries(nookkit_test PRIVATE libzstd_static)
+    # Needs the game's RomFS: run by hand, glyph_font_test <data root>/extract/romfs [<out>].
+    add_executable(glyph_font_test tests/glyph_font_test.cpp runtime/src/glyph_font.cpp runtime/src/nookkit.cpp)
+    target_include_directories(glyph_font_test PRIVATE runtime/src runtime/include)
+    target_link_libraries(glyph_font_test PRIVATE libzstd_static)
     add_executable(tiling_test tests/tiling_test.cpp runtime/src/nvn/nvn_tiling.cpp)
     target_include_directories(tiling_test PRIVATE runtime/src/nvn)
     add_test(NAME tiling COMMAND tiling_test --selftest)
@@ -500,6 +504,7 @@ set(NX_RUNTIME_SOURCES
     runtime/src/mod_fetch.cpp
     runtime/src/discord_presence.cpp
     runtime/src/glyphs.cpp
+    runtime/src/glyph_font.cpp
     runtime/src/input_script.cpp
     runtime/src/touch_layout.cpp
     runtime/src/perf_hint.cpp

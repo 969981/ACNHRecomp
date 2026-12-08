@@ -2,15 +2,17 @@
 //
 // ACNH draws every button prompt (dialogs, menus, the key guide) as private-use characters of ParkExt.bfttf, its
 // own extension font in Font/ScalableFont.sarc.zs, which every combined font in Font/Fcpx.sarc.zs lists first; the
-// shared system fonts (hle_pl.cpp) play no part in them. tools/make_button_glyphs.py writes a copy of that archive
-// with the icons redrawn for each style and face-button layout (input.layout, which moves the game's A to the
-// bottom button), under <data root>/fonts/glyphs_<style>/<layout>/romfs/. This picks the copy to serve.
+// shared system fonts (hle_pl.cpp) play no part in them. A copy of that archive with the icons redrawn for each style
+// and face-button layout (input.layout, which moves the game's A to the bottom button) lives under
+// <data root>/fonts/glyphs_<style>/<layout>/romfs/: the setup writes them all (tools/make_button_glyphs.py), else the
+// one chosen is drawn at its first use (glyph_font.cpp). This picks the copy to serve.
 //
 // The game opens the archive once, while booting, so a change of style or layout shows at the next start; "auto"
 // asks which kind of controller is connected at that moment (none: the original icons).
 //
 // Entry point, for resolve() in hle_fs.cpp on the RomFS mount (path relative to the RomFS, '/' separated):
 //   std::string glyph_override(const std::string& romfs_path);  // host path to serve instead, or "" for the RomFS
+#include <cstdio>
 #include <filesystem>
 #include <mutex>
 #include <string>
@@ -18,6 +20,7 @@
 #include <nx/runtime.h>
 
 #include "config.h"
+#include "glyph_font.h"
 #include "platform.h"
 
 namespace fs = std::filesystem;
@@ -48,13 +51,28 @@ std::string glyph_override(const std::string& romfs_path) {
                            fs::u8path(romfs_path);
             if (fs::is_regular_file(old, ec)) p = old;
         }
+        auto s = p.u8string();  // not string(): Windows converts that to the ANSI code page and throws
+        std::string host(s.begin(), s.end());
         if (fs::is_regular_file(p, ec)) {
-            auto s = p.u8string();
-            path.assign(s.begin(), s.end());
+            path = host;
         } else if (logged != choice) {
-            auto s = p.u8string();  // not string(): Windows converts that to the ANSI code page and throws
-            log("glyphs: no %s icons (%s missing: run tools/make_button_glyphs.py); the original ones are shown",
-                choice.c_str(), std::string(s.begin(), s.end()).c_str());
+            // Not made by the setup (a game folder the launcher prepared): drawn now from the game's own archive
+            // and kept there for the next start.
+            std::string error, data = button_glyph_archive(read_game_file(romfs_path), style, layout, &error);
+            fs::create_directories(p.parent_path(), ec);
+            std::string part = host + ".part";
+            FILE* f = data.empty() ? nullptr : plat::fopen_utf8(part, "wb");
+            bool written = f && std::fwrite(data.data(), 1, data.size(), f) == data.size();
+            if (f) written = std::fclose(f) == 0 && written;
+            if (written) fs::rename(fs::u8path(part), p, ec);
+            if (written && !ec) {
+                path = host;
+                log("glyphs: %s icons drawn from the game's font", choice.c_str());
+            } else {
+                if (f) fs::remove(fs::u8path(part), ec);
+                if (error.empty()) error = "cannot write " + host;
+                log("glyphs: no %s icons (%s); the original ones are shown", choice.c_str(), error.c_str());
+            }
         }
     }
     if (logged != choice && !path.empty()) log("glyphs: %s button icons <- %s", choice.c_str(), path.c_str());
