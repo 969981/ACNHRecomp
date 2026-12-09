@@ -31,11 +31,21 @@ std::string g_path;
 uint64_t g_alias = 0, g_modules = 0, g_module_ns = 0, g_astc = 0, g_astc_ns = 0;
 std::atomic<uint64_t> g_pipelines{0}, g_pipeline_ns{0}, g_worker_pipelines{0}, g_worker_ns{0};  // also counted from the compile worker threads
 uint64_t g_waited = 0, g_waited_ns = 0, g_skipped = 0, g_prewarmed = 0;
+uint64_t g_cached_links = 0, g_cache_misses = 0;  // link_cached
 std::unordered_set<uint64_t> g_known;  // hashes of the records in the .keys file or already queued to it
 std::vector<WarmRec> g_new_recs;
 constexpr uint32_t kKeysMagic = 0x314b5750;  // "PWK1"
 
 }  // namespace
+
+// <data root>/pipelines_<vendor>_<device>.bin: needs only the GPU (vk_pick_gpu), not the cache.
+std::string pipeline_cache_file() {
+    VkPhysicalDeviceProperties p{};
+    p_vkGetPhysicalDeviceProperties(vk_physical(), &p);
+    char name[64];
+    std::snprintf(name, sizeof name, "/pipelines_%04x_%04x.bin", p.vendorID, p.deviceID);
+    return plat::data_root() + name;
+}
 
 VkPipelineCache pipeline_cache() {
     if (g_tried) return g_cache;
@@ -43,9 +53,7 @@ VkPipelineCache pipeline_cache() {
     if (const char* e = std::getenv("NX_PIPELINE_CACHE"); e && e[0] == '0') return VK_NULL_HANDLE;
     VkPhysicalDeviceProperties p{};
     p_vkGetPhysicalDeviceProperties(vk_physical(), &p);
-    char name[64];
-    std::snprintf(name, sizeof name, "/pipelines_%04x_%04x.bin", p.vendorID, p.deviceID);
-    g_path = plat::data_root() + name;
+    g_path = pipeline_cache_file();
     std::vector<uint8_t> data;
     if (FILE* f = plat::fopen_utf8(g_path, "rb")) {
         plat::fseek64(f, 0, SEEK_END);
@@ -82,21 +90,35 @@ std::atomic<bool> g_saving{false};
 
 static void warm_save();
 
+static void write_cache() {  // g_saving taken
+    size_t n = 0;
+    if (p_vkGetPipelineCacheData(vk_device(), g_cache, &n, nullptr) == VK_SUCCESS && n > g_saved_size) {
+        std::vector<uint8_t> data(n);
+        if (p_vkGetPipelineCacheData(vk_device(), g_cache, &n, data.data()) == VK_SUCCESS &&
+            save_storage::write_whole(std::filesystem::u8path(g_path),
+                                      std::string_view(reinterpret_cast<const char*>(data.data()), n)))
+            g_saved_size = n;
+    }
+    g_saving = false;
+}
+
 void pipeline_cache_save() {
     if (!g_cache) return;
     warm_save();
     if (g_saving.exchange(true)) return;
-    std::thread([] {
-        size_t n = 0;
-        if (p_vkGetPipelineCacheData(vk_device(), g_cache, &n, nullptr) == VK_SUCCESS && n > g_saved_size) {
-            std::vector<uint8_t> data(n);
-            if (p_vkGetPipelineCacheData(vk_device(), g_cache, &n, data.data()) == VK_SUCCESS &&
-                save_storage::write_whole(std::filesystem::u8path(g_path),
-                                          std::string_view(reinterpret_cast<const char*>(data.data()), n)))
-                g_saved_size = n;
-        }
-        g_saving = false;
-    }).detach();
+    std::thread(write_cache).detach();
+}
+
+// The pipeline builder's: written when it returns (the process ends next).
+void pipeline_cache_save_now() {
+    if (!g_cache) return;
+    while (g_saving.exchange(true)) std::this_thread::yield();  // after a save already under way
+    write_cache();
+}
+
+std::string pipeline_cache_sibling(const char* ext) {
+    const std::string path = pipeline_cache_file();
+    return path.substr(0, path.size() - 4) + ext;
 }
 
 // What the replay built or waited for since the last present, for the hitch lines (present_hitch_check).
@@ -112,6 +134,7 @@ void note_pipeline_created(uint64_t ns, bool worker) {
 }
 void note_pipeline_waited(uint64_t ns) { g_waited++, g_waited_ns += ns, g_frame_cost.waited++, g_frame_cost.waited_ns += ns; }
 void note_pipeline_skipped() { g_skipped++; }
+void note_pipeline_cached(bool linked) { (linked ? g_cached_links : g_cache_misses)++; }
 void note_texture_uploaded(uint64_t ns, uint64_t bytes) {
     g_frame_cost.textures++, g_frame_cost.texture_ns += ns, g_frame_cost.texture_bytes += bytes;
 }
@@ -120,10 +143,7 @@ void note_pipeline_prewarmed() { g_prewarmed++; }
 // ---- the keys of earlier sessions (<cache path minus .bin>.keys) ---------------------------------------------------
 // Header {magic, sizeof(WarmRec)} then WarmRec records. A file of another layout is ignored (and rewritten).
 
-static std::string keys_path() {
-    pipeline_cache();  // sets g_path
-    return (g_path.size() > 4 ? g_path.substr(0, g_path.size() - 4) : g_path) + ".keys";
-}
+static std::string keys_path() { return pipeline_cache_sibling(".keys"); }
 
 static uint64_t rec_hash(const WarmRec& r) { return hash_bytes(reinterpret_cast<const unsigned char*>(&r), sizeof r); }
 
@@ -227,6 +247,10 @@ void creation_log(uint64_t frames) {
             (unsigned long long)frames, (unsigned long long)g_prewarmed, (unsigned long long)g_worker_pipelines.load(),
             double(g_worker_ns.load()) / 1e6, (unsigned long long)g_waited, double(g_waited_ns) / 1e6,
             (unsigned long long)g_skipped);
+    if (g_cached_links || g_cache_misses)
+        log("nvn/vk: over %llu frames: %llu new pipelines linked from the pipeline cache, %llu not in it",
+            (unsigned long long)frames, (unsigned long long)g_cached_links, (unsigned long long)g_cache_misses);
+    g_cached_links = g_cache_misses = 0;
     g_worker_pipelines = 0, g_worker_ns = 0;
     g_prewarmed = g_waited = g_waited_ns = g_skipped = 0;
     g_pipelines = 0, g_pipeline_ns = 0, g_astc = g_astc_ns = 0;

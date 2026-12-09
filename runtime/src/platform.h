@@ -21,6 +21,9 @@
 namespace nx {
 struct ModuleInfo;
 void log_flush();  // loader.cpp: the lines queued for the log file, written now
+// NX_BUILD_PIPELINES=1: the launcher's shader cache builder instead of the game, on the game's thread (the main thread
+// keeps the event loop, which makes the window); its exit code (nvn_pipeline_builder.cpp).
+int pipeline_builder_main();
 }  // namespace nx
 
 struct SDL_Window;

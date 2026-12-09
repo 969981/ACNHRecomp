@@ -135,22 +135,30 @@ static void watchdog(void*) {
 // stall over 100 ms (NX_STALL_MS=<ms>: that long, sampling from 3/5 of it) is logged with each thread's most frequent place, to tell what the frame waited for.
 // NX_THREAD_DUMP_AT=<seconds>: once, every guest thread's call chain (frame-pointer walk), to see what a stuck game
 // waits for.
+// A guest thread's callers past its lr, by the frame-pointer chain: " < main+... < main+...".
+static std::string callers(uint64_t fp, int depth) {
+    std::string chain;
+    for (int k = 0; k < depth && fp && (fp & 7) == 0 && fp >= kModuleBase; k++) {
+        // A running thread's fp may be stale: read only a record wholly inside mapped memory (as backtrace()).
+        const VmInfo v = vm_query(fp);
+        if (v.state == kMemFree || fp + sizeof(FrameRecord) > v.addr + v.size) break;
+        uint64_t lr = as<FrameRecord>(fp)->lr;
+        if (!lr) break;
+        chain += " < " + describe(lr);
+        uint64_t next = uint64_t(as<FrameRecord>(fp)->previous);
+        if (next <= fp) break;
+        fp = next;
+    }
+    return chain;
+}
+
 static void dump_threads() {
     std::lock_guard al(g_all_lock);
     for (auto& w : g_all) {
         auto t = w.lock();
         if (!t || !t->started || t->exited) continue;
-        std::string chain = describe(t->ctx.x[30]);
-        uint64_t fp = t->ctx.x[29];
-        for (int k = 0; k < 12 && fp && (fp & 7) == 0 && fp >= kModuleBase; k++) {
-            uint64_t lr = as<FrameRecord>(fp)->lr;
-            if (!lr) break;
-            chain += " < " + describe(lr);
-            uint64_t next = uint64_t(as<FrameRecord>(fp)->previous);
-            if (next <= fp) break;
-            fp = next;
-        }
-        log("threads: %llx %s", (unsigned long long)t->id, chain.c_str());
+        log("threads: %llx %s%s", (unsigned long long)t->id, describe(t->ctx.x[30]).c_str(),
+            callers(t->ctx.x[29], 12).c_str());
     }
 }
 
@@ -161,6 +169,9 @@ static void stall_sampler(void*) {
     const uint64_t sample_ns = report_ms * 600'000;
     uint64_t last_frame = 0, since = plat::monotonic_ns();
     std::map<std::pair<uint64_t, uint64_t>, uint32_t> hits;  // (thread id, guest lr) -> samples
+    // The callers of a place in the game's own code, as first sampled: an lr alone names only the call the thread
+    // is under, not which object the game was busy with (a tree's first touch, main+11518c8).
+    std::map<std::pair<uint64_t, uint64_t>, std::string> chains;
     for (;;) {
         // Not plat::sleep_ns: on Windows its last 0.5 ms spins, 10% of a core at this rate for a coarse sample.
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -178,10 +189,11 @@ static void stall_sampler(void*) {
                     if (n > top[k.first].second) top[k.first] = {k.second, n};
                 }
                 for (auto& [id, t] : top)
-                    log("  thread %llx: %s (%u of %u samples)", (unsigned long long)id, describe(t.first).c_str(),
-                        t.second, total[id]);
+                    log("  thread %llx: %s (%u of %u samples)%s", (unsigned long long)id, describe(t.first).c_str(),
+                        t.second, total[id], chains[{id, t.first}].c_str());
             }
             hits.clear();
+            chains.clear();
             last_frame = f;
             since = now;
             continue;
@@ -189,7 +201,10 @@ static void stall_sampler(void*) {
         if (!f || now - since < sample_ns) continue;
         std::lock_guard al(g_all_lock);
         for (auto& w : g_all)
-            if (auto t = w.lock(); t && t->started && !t->exited) hits[{t->id, t->ctx.x[30]}]++;
+            if (auto t = w.lock(); t && t->started && !t->exited) {
+                const std::pair<uint64_t, uint64_t> k{t->id, t->ctx.x[30]};
+                if (!hits[k]++ && describe(k.second).starts_with("main+")) chains[k] = callers(t->ctx.x[29], 8);
+            }
     }
 }
 

@@ -869,6 +869,8 @@ int main(int argc, char** argv) {
     if (argc > 1) setenv("NX_DATA_ROOT", argv[1], 1);
     nx::config_apply();  // config.ini -> NX_* defaults, before anything reads them (config.h)
     if (nx::report_mode()) return 0;
+    // The launcher's shader cache builder (nvn_pipeline_builder.cpp): the game's device on a hidden window, no game.
+    if (std::getenv("NX_BUILD_PIPELINES")) setenv("NX_HEADLESS", "1", 1);
 
     // The crash handler runs on its own stack: a guest stack overflow would leave it none.
     static std::vector<uint8_t> alt(1 << 20);
@@ -905,7 +907,11 @@ int main(int argc, char** argv) {
 
     // The game on its own thread, with a big stack (recompiled calls nest deeply); the main thread keeps the event
     // loop.
-    nx::plat::start_thread([](void*) { game_thread(); nx::plat::exit_process(0); }, nullptr, 64ull << 20);
+    nx::plat::start_thread([](void*) {
+        if (std::getenv("NX_BUILD_PIPELINES")) nx::plat::exit_process(nx::pipeline_builder_main());
+        game_thread();
+        nx::plat::exit_process(0);
+    }, nullptr, 64ull << 20);
 
     using namespace nx::plat;
     for (;;) {

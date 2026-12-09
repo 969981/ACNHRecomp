@@ -505,8 +505,11 @@ private:
             if (std::string why = gl::check_toolchain(o_.zig, o_.zig_lib); !why.empty()) refuse(why);
         }
         // The shaders depend on the RomFS and on main (the tool extracts from analysis/main.bin too): kept only when
-        // converted for this main.
-        const bool converted = fs::exists(out_ / "spirv" / "summary.txt", ec) || is_spirv_pak(out_ / "spirv.pak");
+        // converted for this main, and with the program lists the pipeline builder reads (a folder converted before
+        // the tool wrote them is converted again).
+        const bool converted = (fs::exists(out_ / "spirv" / "summary.txt", ec) || is_spirv_pak(out_ / "spirv.pak")) &&
+                               fs::exists(out_ / "spirv" / "programs.tsv", ec) &&
+                               fs::exists(out_ / "spirv" / "compute.tsv", ec);
         const std::string shaders_for = converted ? made_for("shaders") : "";
         shaders_done_ = converted && shaders_for == build_id_;
         if (!shaders_done_) {

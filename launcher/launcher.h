@@ -203,6 +203,18 @@ std::string setup_log_path();  // the full output, also written to <install>/log
 // none is missing (and on ARM). cpu_check.cpp.
 const char* cpu_missing_feature();
 bool launch_game(const Build& build, std::string& error, SDL_Window* from = nullptr);
+
+// The shader cache builder: the player with NX_BUILD_PIPELINES=1 (runtime/src/nvn/nvn_pipeline_builder.cpp), which
+// compiles every pipeline it knows into the game folder's pipeline cache and ends; at once when the cache is complete.
+struct ShaderBuild {
+    bool running = false, finished = false;
+    int exit_code = 0;
+    int phase = 0;  // 0 preparing, 1 compiling, 2 done
+    uint64_t done = 0, total = 0;
+};
+bool shader_build_start(const Build& build, std::string& error);
+ShaderBuild shader_build_state();  // polls the process and its progress file
+void shader_build_cancel();        // what it compiled so far stays in the cache (saved every minute)
 bool game_window_shown();  // the game started by launch_game shows its window, or has exited
 // start.wav next to the launcher, if there is one, played once when the game starts (a sound logo). Optional and
 // not part of the repository: whoever builds the launcher can drop their own there.

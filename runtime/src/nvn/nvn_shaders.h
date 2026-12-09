@@ -285,6 +285,9 @@ const char* source_name(NvnSource s);
 // per hash). Hashing costs a pass over the block: call it when the program is set, not per draw.
 const ShaderInfo* shader_for(uint64_t code_host, uint64_t control);
 const ShaderInfo* shader_by_hash(const std::string& hash);  // one already loaded, or null
+// A stage from its .spv alone, for the pipeline builder (no constants). A compute stage needs its control section's
+// values (compute.tsv): its shared memory size is patched into the module. Null if absent.
+const ShaderInfo* shader_from_spirv(const std::string& hash, const ShaderControl* control = nullptr);
 #endif
 
 }  // namespace nx::nvn

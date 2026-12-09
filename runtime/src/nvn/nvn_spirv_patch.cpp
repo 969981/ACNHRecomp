@@ -657,8 +657,11 @@ std::vector<uint32_t> patched_spirv(const ShaderInfo* s, const uint8_t* kinds, u
     if (unwritten) {
         bool ok = default_unwritten_inputs(code, unwritten, next);
         if (ok) code.swap(next);
-        log("nvn/vk: shader %s: inputs %#x not written by the vertex stage%s", s->hash.c_str(), unwritten,
-            ok ? " read (0, 0, 0, 1)" : ", left as they are");
+        // The pipeline builder pairs every program of the game: thousands of these, all as expected.
+        static const bool builder = std::getenv("NX_BUILD_PIPELINES") != nullptr;
+        if (!ok || !builder)
+            log("nvn/vk: shader %s: inputs %#x not written by the vertex stage%s", s->hash.c_str(), unwritten,
+                ok ? " read (0, 0, 0, 1)" : ", left as they are");
     }
     if (clamp_uniform_indices(code, &next, nullptr)) code.swap(next);
     static const bool zero_outputs = [] {  // NX_ZERO_VS_OUTPUTS=0 turns it off

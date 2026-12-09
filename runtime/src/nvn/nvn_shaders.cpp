@@ -324,6 +324,34 @@ Cache& cache() {
     return c;
 }
 
+void load_resources(Cache& k) {  // under k.lock
+    if (k.resources_loaded) return;
+    k.resources_loaded = true;
+    std::string dir = plat::data_root() + "/spirv/", text;
+    if (read_whole(dir + "results.tsv", text))
+        log("nvn: %zu shader records from %sresults.tsv", parse_results_tsv(text, k.resources), dir.c_str());
+    else if (read_spirv("results.tsv", text))
+        log("nvn: %zu shader records from spirv.pak", parse_results_tsv(text, k.resources));
+    else
+        log("nvn: no %sresults.tsv: storage buffers of translated shaders cannot be bound", dir.c_str());
+}
+
+// The scans the replay would otherwise make per draw, then the words dropped.
+void finish(ShaderInfo& info) {
+    info.dynamic_uniforms = dynamic_uniform_bindings(&info);
+    // Only a compute stage's writes go back to guest memory (build_sets), so only compute needs the scan.
+    info.written_storage = info.stage == ShaderStage::Compute ? written_storage_bindings(&info) : 0;
+    uniform_read_extents(info.spirv, info.uniform_extent);
+    // NX_DEPTH_PASS_COLOUR=1: an effect's depth pass writes its yellow too (A/B).
+    static const bool depth_pass_colour = std::getenv("NX_DEPTH_PASS_COLOUR") && std::getenv("NX_DEPTH_PASS_COLOUR")[0] == '1';
+    info.depth_pass = info.stage == ShaderStage::Fragment && !depth_pass_colour && writes_depth_pass_yellow(info.spirv);
+    info.masks_known = true;
+    if (std::lock_guard lk(g_hdr_lock); g_hdr_replaced.count(info.hash)) info.hdr_replacement = true;
+    // Only pipeline builds read the words again (shader_spirv): they are dropped here and read back from the .spv,
+    // which keeps tens of MB of SPIR-V out of RAM. Not `= {}`: an empty list, which keeps the capacity.
+    info.spirv = std::vector<uint32_t>();
+}
+
 }  // namespace
 
 const ShaderInfo* shader_by_hash(const std::string& hash) {
@@ -349,16 +377,7 @@ const ShaderInfo* shader_for(uint64_t code_host, uint64_t control) {
     std::lock_guard lk(k.lock);
     if (auto it = k.by_hash.find(hash); it != k.by_hash.end()) return it->second.get();
     std::string dir = plat::data_root() + "/spirv/";
-    if (!k.resources_loaded) {
-        k.resources_loaded = true;
-        std::string text;
-        if (read_whole(dir + "results.tsv", text))
-            log("nvn: %zu shader records from %sresults.tsv", parse_results_tsv(text, k.resources), dir.c_str());
-        else if (read_spirv("results.tsv", text))
-            log("nvn: %zu shader records from spirv.pak", parse_results_tsv(text, k.resources));
-        else
-            log("nvn: no %sresults.tsv: storage buffers of translated shaders cannot be bound", dir.c_str());
-    }
+    load_resources(k);
     std::unique_ptr<ShaderInfo>& slot = k.by_hash[hash];
     std::string bytes;
     if (!read_spirv(hash, bytes) || bytes.size() % 4 || bytes.empty()) {
@@ -392,18 +411,45 @@ const ShaderInfo* shader_for(uint64_t code_host, uint64_t control) {
         log("nvn: shader %s %s: %zu bindings, %zu inputs, %zu outputs, c[1] %u bytes", hash.c_str(),
             stage_name(info->stage), info->refl.bindings.size(), info->refl.inputs.size(), info->refl.outputs.size(),
             uint32_t(info->constants.size()));
-    info->dynamic_uniforms = dynamic_uniform_bindings(info.get());
-    // Only a compute stage's writes go back to guest memory (build_sets), so only compute needs the scan.
-    info->written_storage = info->stage == ShaderStage::Compute ? written_storage_bindings(info.get()) : 0;
-    uniform_read_extents(info->spirv, info->uniform_extent);
-    // NX_DEPTH_PASS_COLOUR=1: an effect's depth pass writes its yellow too, as before (A/B).
-    static const bool depth_pass_colour = std::getenv("NX_DEPTH_PASS_COLOUR") && std::getenv("NX_DEPTH_PASS_COLOUR")[0] == '1';
-    info->depth_pass = info->stage == ShaderStage::Fragment && !depth_pass_colour && writes_depth_pass_yellow(info->spirv);
-    info->masks_known = true;
-    if (std::lock_guard lk(g_hdr_lock); g_hdr_replaced.count(hash)) info->hdr_replacement = true;
-    // Only pipeline builds read the words again (shader_spirv): they are dropped here and read back from the .spv,
-    // which keeps ~90 MB of SPIR-V for ~2,300 shaders out of RAM. Not `= {}`: an empty list, which keeps the capacity.
-    info->spirv = std::vector<uint32_t>();
+    finish(*info);
+    slot = std::move(info);
+    return slot.get();
+}
+
+// What the pipeline builder (nvn_pipeline_builder.cpp) builds from: what shader_for makes of a stage, without its code
+// block (the game folder keeps only the SPIR-V). No constants and no control section, which draws and compute need:
+// for a process that never runs the game, and graphics stages only.
+const ShaderInfo* shader_from_spirv(const std::string& hash, const ShaderControl* control) {
+    Cache& k = cache();
+    std::lock_guard lk(k.lock);
+    if (auto it = k.by_hash.find(hash); it != k.by_hash.end()) return it->second.get();
+    load_resources(k);
+    std::unique_ptr<ShaderInfo>& slot = k.by_hash[hash];
+    std::string bytes, error;
+    if (!read_spirv(hash, bytes) || bytes.size() % 4 || bytes.empty()) return nullptr;
+    auto info = std::make_unique<ShaderInfo>();
+    info->hash = hash;
+    info->spirv.resize(bytes.size() / 4);
+    std::memcpy(info->spirv.data(), bytes.data(), bytes.size());
+    if (!reflect_spirv(info->spirv.data(), info->spirv.size(), info->refl, &error)) {
+        log("nvn: shader %s: %s", hash.c_str(), error.c_str());
+        return nullptr;
+    }
+    info->stage = info->refl.stage;
+    if (info->stage == ShaderStage::Compute && control) {
+        info->control = *control;
+        for (int i = 0; i < 3; i++) info->local_size[i] = std::max<uint32_t>(1, control->local_size[i]);
+    } else if (info->stage != ShaderStage::Vertex && info->stage != ShaderStage::Fragment) {
+        return nullptr;
+    }
+    if (auto res = k.resources.find(hash); res != k.resources.end()) {
+        std::vector<HarnessResource> list;
+        if (!parse_harness_resources(res->second, list) || !apply_harness(info->refl, list)) {
+            log("nvn: shader %s: resources record does not match the SPIR-V", hash.c_str());
+            return nullptr;
+        }
+    }
+    finish(*info);
     slot = std::move(info);
     return slot.get();
 }

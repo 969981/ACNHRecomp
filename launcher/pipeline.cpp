@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <thread>
 
@@ -450,6 +451,60 @@ bool launch_game(const Build& b, std::string& error, SDL_Window* from) {
     if (g_game) SDL_DestroyProcess(g_game);
     g_game = proc;  // destroying a background process leaves it running
     return true;
+}
+
+namespace {
+SDL_Process* g_shaders = nullptr;
+ShaderBuild g_shader_state;
+std::string g_shader_progress;  // <data>/pipelines_build.txt
+}  // namespace
+
+bool shader_build_start(const Build& b, std::string& error) {
+    if (g_shaders) return true;
+    SDL_Environment* env = SDL_CreateEnvironment(true);
+    if (!env) return error = SDL_GetError(), false;
+    SDL_SetEnvironmentVariable(env, "NX_BUILD_PIPELINES", "1", true);
+    SDL_SetEnvironmentVariable(env, "NX_DATA_ROOT", b.data.c_str(), true);
+    SDL_SetEnvironmentVariable(env, "NX_LOG", (b.data + "/nx_pipelines.log").c_str(), true);
+    const char* argv[] = {b.exe.c_str(), nullptr};
+    SDL_PropertiesID p = SDL_CreateProperties();
+    SDL_SetPointerProperty(p, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, const_cast<char**>(argv));
+    SDL_SetPointerProperty(p, SDL_PROP_PROCESS_CREATE_ENVIRONMENT_POINTER, env);
+#if defined(SDL_PROP_PROCESS_CREATE_WORKING_DIRECTORY_STRING)
+    SDL_SetStringProperty(p, SDL_PROP_PROCESS_CREATE_WORKING_DIRECTORY_STRING, b.data.c_str());
+#endif
+    g_shader_progress = b.data + "/pipelines_build.txt";
+    std::error_code ec;
+    std::filesystem::remove(utf8_path(g_shader_progress), ec);  // the last run's "done" is not this one's
+    g_shaders = SDL_CreateProcessWithProperties(p);
+    SDL_DestroyProperties(p);
+    SDL_DestroyEnvironment(env);
+    if (!g_shaders) return error = SDL_GetError(), false;
+    g_shader_state = ShaderBuild{};
+    g_shader_state.running = true;
+    return true;
+}
+
+ShaderBuild shader_build_state() {
+    if (!g_shaders) return g_shader_state;
+    {
+        std::ifstream f(utf8_path(g_shader_progress));
+        int phase = 0;
+        uint64_t done = 0, total = 0;
+        if (f >> phase >> done >> total)  // a line being rewritten reads short: the last one is kept
+            g_shader_state.phase = phase, g_shader_state.done = done, g_shader_state.total = total;
+    }
+    int code = 0;
+    if (SDL_WaitProcess(g_shaders, false, &code)) {
+        SDL_DestroyProcess(g_shaders);
+        g_shaders = nullptr;
+        g_shader_state.running = false, g_shader_state.finished = true, g_shader_state.exit_code = code;
+    }
+    return g_shader_state;
+}
+
+void shader_build_cancel() {
+    if (g_shaders) SDL_KillProcess(g_shaders, true);
 }
 
 #if defined(_WIN32)

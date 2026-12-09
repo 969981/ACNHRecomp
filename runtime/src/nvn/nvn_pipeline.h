@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstring>
+#include <functional>
 #include <vector>
 
 #include "nvn_shaders.h"
@@ -111,6 +112,13 @@ struct WarmRec {
 bool warm_load(std::vector<WarmRec>& out);
 void warm_record(const PipelineKey& canonical);  // a pipeline this session built; saved with the cache
 void pipeline_warm_step();
+// The pipeline builder (nvn_pipeline_builder.cpp), on every core into the pipeline cache: each program's stage
+// libraries as the game queues them when it binds the program, each compute stage's pipeline as the game queues it
+// when it loads the shader, and each key's whole pipeline and stages. `progress` (phase 0 preparing, 1 compiling;
+// done, total) is called from this thread.
+void build_offline(const std::vector<std::vector<const ShaderInfo*>>& programs,
+                   const std::vector<const ShaderInfo*>& computes, const std::vector<PipelineKey>& keys, bool motion,
+                   const std::function<void(int, size_t, size_t)>& progress);
 bool depth_remap();  // NX_CLIP_Z_PATCH: clip z -w..w mapped in the vertex shaders, not by VK_EXT_depth_clip_control
 bool patch_clip_z(const std::vector<uint32_t>& in, std::vector<uint32_t>& out);  // nvn_spirv_clip.cpp
 void clip_z_module(const ShaderInfo* s, std::vector<uint32_t>& code);

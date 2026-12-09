@@ -339,6 +339,8 @@ void game_thread() {
 int main() {
     nx::config_apply();  // config.ini -> NX_* defaults, before anything reads them (config.h)
     if (nx::report_mode()) return 0;
+    // The launcher's shader cache builder (nvn_pipeline_builder.cpp): the game's device on a hidden window, no game.
+    if (std::getenv("NX_BUILD_PIPELINES")) _putenv_s("NX_HEADLESS", "1");
     SetUnhandledExceptionFilter(crash_handler);
     if (const char* t = std::getenv("NX_THROW_TRACE"); t && *t == '1') AddVectoredExceptionHandler(1, throw_tracer);
     if (const char* w = std::getenv("NX_WATCH")) {
@@ -360,7 +362,11 @@ int main() {
 
     // The game on its own thread, with a big stack (recompiled calls nest deeply); the main thread keeps the event
     // loop.
-    nx::plat::start_thread([](void*) { game_thread(); nx::plat::exit_process(0); }, nullptr, 64ull << 20);
+    nx::plat::start_thread([](void*) {
+        if (std::getenv("NX_BUILD_PIPELINES")) nx::plat::exit_process(nx::pipeline_builder_main());
+        game_thread();
+        nx::plat::exit_process(0);
+    }, nullptr, 64ull << 20);
 
     nx::plat::sdl_main_loop();
 }

@@ -69,6 +69,7 @@ VkDevice vk_device();
 bool vk_depth_clip_control();
 bool vk_fragment_interlock();
 bool vk_pipeline_libraries();  // VK_EXT_graphics_pipeline_library with fast linking, enabled (nvn_pipeline.cpp)
+bool vk_cache_control();       // pipelineCreationCacheControl: a create can fail instead of compiling
 bool vk_object_motion();  // the GPU has what nvn_spirv_motion.cpp's patch needs
 // The core features the device was created with (all the GPU has): depthClamp, depthBiasClamp, depthBounds, ...
 const VkPhysicalDeviceFeatures& vk_features();
@@ -209,12 +210,19 @@ Upload staging_alloc(uint64_t size);
 // nvn_pipeline_cache.cpp: the on-disk pipeline cache, and the cost of what the replay creates (logged per window).
 VkPipelineCache pipeline_cache();
 void pipeline_cache_save();
+void pipeline_cache_save_now();                      // the pipeline builder's: written when it returns
+std::string pipeline_cache_sibling(const char* ext);  // the cache file's path with `ext` in place of .bin
+// The instance, a surface (of a hidden window under NX_HEADLESS) and the device, as the game would get them: the
+// pipeline builder's, which never submits.
+bool vk_open();
+bool vk_pick_gpu();  // the instance and the GPU only, no device (vk_physical): the pipeline builder's stamp check
 void note_pipeline_created(uint64_t ns, bool worker);  // worker: compiled off the replay thread
 void note_pipeline_alias();               // a new raw key that maps to a pipeline already built (canonical_key)
 void note_texture_uploaded(uint64_t ns, uint64_t bytes);  // a texture copied from guest memory (the hitch lines)
 void note_module_created(uint64_t ns);    // a shader module built (SPIR-V patches + vkCreateShaderModule)
 void note_pipeline_waited(uint64_t ns);   // the replay waited this long for a compile in flight
 void note_pipeline_skipped();             // a draw skipped because its pipeline compiles (NX_ASYNC_PIPELINES)
+void note_pipeline_cached(bool linked);   // an async draw's stages looked up in the pipeline cache (link_cached)
 void note_pipeline_prewarmed();           // a pipeline of an earlier session sent to a worker
 void note_astc_decoded(uint64_t ns);
 void creation_log(uint64_t frames);
