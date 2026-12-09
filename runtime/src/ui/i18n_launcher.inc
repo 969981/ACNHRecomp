@@ -22,7 +22,6 @@ const Entry kLauncherEn[] = {
     {"launcher.update.failed", "The update could not be installed ({}): download it from its page"},
     {"launcher.update.check", "Look for new versions when the launcher opens"},
     {"launcher.update.recomplauncher", "RecompLauncher keeps this up to date."},
-    {"launcher.autostart.setting", "Start the game automatically when the launcher opens"},
     {"launcher.fullscreen", "Show the launcher in fullscreen"},
     {"launcher.update.newer", "{} is available"},
     {"launcher.update.latest", "this is the latest version"},
@@ -122,8 +121,6 @@ const Entry kLauncherEn[] = {
     {"launcher.done.title", "Your island is ready!"},
     {"launcher.done.text", "Installed in {}. Press Play to start; in the game, F1 opens the settings."},
     {"launcher.play", "Play"},
-    {"launcher.autostart", "Starting the game in {}..."},
-    {"launcher.autostart.stay", "Click on the launcher to stay"},
     {"launcher.home", "Home"},
     {"launcher.home.title", "Ready to play"},
     {"launcher.home.title_missing", "Build not found"},
@@ -380,7 +377,6 @@ const Entry kLauncherPtBr[] = {
     {"launcher.update.failed", "Não deu para instalar a atualização ({}): baixe pela página dela"},
     {"launcher.update.check", "Procurar novas versões ao abrir o launcher"},
     {"launcher.update.recomplauncher", "O RecompLauncher mantém este jogo atualizado."},
-    {"launcher.autostart.setting", "Iniciar o jogo automaticamente ao abrir o launcher"},
     {"launcher.fullscreen", "Exibir o launcher em tela cheia"},
     {"launcher.update.newer", "a {} está disponível"},
     {"launcher.update.latest", "esta é a versão mais recente"},
@@ -476,8 +472,6 @@ const Entry kLauncherPtBr[] = {
     {"launcher.done.title", "A sua ilha está pronta!"},
     {"launcher.done.text", "Instalado em {}. Clique em Jogar para começar; no jogo, F1 abre as configurações."},
     {"launcher.play", "Jogar"},
-    {"launcher.autostart", "Iniciando o jogo em {}..."},
-    {"launcher.autostart.stay", "Clique no launcher para ficar"},
     {"launcher.home", "Início"},
     {"launcher.home.title", "Pronto para jogar"},
     {"launcher.home.title_missing", "Versão não encontrada"},
@@ -753,7 +747,6 @@ const Entry kLauncherEs[] = {
     {"launcher.update.failed", "No se pudo instalar la actualización ({}): descárgala desde su página"},
     {"launcher.update.check", "Buscar nuevas versiones al abrir el launcher"},
     {"launcher.update.recomplauncher", "RecompLauncher mantiene este juego actualizado."},
-    {"launcher.autostart.setting", "Iniciar el juego automáticamente al abrir el launcher"},
     {"launcher.fullscreen", "Mostrar el launcher en pantalla completa"},
     {"launcher.update.newer", "la {} está disponible"},
     {"launcher.update.latest", "es la versión más reciente"},
@@ -849,8 +842,6 @@ const Entry kLauncherEs[] = {
     {"launcher.done.title", "¡Tu isla está lista!"},
     {"launcher.done.text", "Instalado en {}. Pulsa Jugar para empezar; en el juego, F1 abre los ajustes."},
     {"launcher.play", "Jugar"},
-    {"launcher.autostart", "Iniciando el juego en {}..."},
-    {"launcher.autostart.stay", "Haz clic en el launcher para quedarte"},
     {"launcher.home", "Inicio"},
     {"launcher.home.title", "Listo para jugar"},
     {"launcher.home.title_missing", "No se encuentra la versión"},
@@ -1090,7 +1081,6 @@ const Entry kLauncherEs[] = {
 
 const Entry kLauncherFr[] = {
     {"launcher.cpu_unsupported", "Le processeur de cet ordinateur ne prend pas en charge {}, nécessaire au jeu : il fonctionne sur les processeurs 64 bits avec SSE4.2 (Intel Core de 1re génération, AMD FX ou plus récent)"},
-    {"launcher.autostart.setting", "Lancer le jeu automatiquement à l'ouverture du lanceur"},
     {"launcher.fullscreen", "Afficher le lanceur en plein écran"},
     {"launcher.welcome.title", "Bienvenue !"},
     {"launcher.welcome.text", "Project Dodo transforme votre propre copie d'Animal Crossing: New Horizons en un programme natif pour cet ordinateur. Comment voulez-vous commencer ?"},
@@ -1183,8 +1173,6 @@ const Entry kLauncherFr[] = {
     {"launcher.done.title", "Votre île est prête !"},
     {"launcher.done.text", "Installé dans {}. Appuyez sur Jouer pour commencer ; dans le jeu, F1 ouvre les paramètres."},
     {"launcher.play", "Jouer"},
-    {"launcher.autostart", "Lancement du jeu dans {}..."},
-    {"launcher.autostart.stay", "Cliquez sur le lanceur pour rester ici"},
     {"launcher.home", "Accueil"},
     {"launcher.home.title", "Prêt à jouer"},
     {"launcher.home.title_missing", "Version introuvable"},
@@ -1287,7 +1275,6 @@ const Entry kLauncherFr[] = {
 
 const Entry kLauncherDe[] = {
     {"launcher.cpu_unsupported", "Der Prozessor dieses Computers unterstützt kein {}, das das Spiel benötigt: Es läuft auf 64-Bit-Prozessoren mit SSE4.2 (Intel Core 1. Generation, AMD FX oder neuer)"},
-    {"launcher.autostart.setting", "Spiel beim Öffnen des Launchers automatisch starten"},
     {"launcher.fullscreen", "Launcher im Vollbild anzeigen"},
     {"launcher.welcome.title", "Willkommen!"},
     {"launcher.welcome.text", "Project Dodo macht aus deiner eigenen Kopie von Animal Crossing: New Horizons ein natives Programm für diesen Computer. Wie möchtest du beginnen?"},
@@ -1380,8 +1367,6 @@ const Entry kLauncherDe[] = {
     {"launcher.done.title", "Deine Insel ist bereit!"},
     {"launcher.done.text", "Installiert in {}. Klicke auf Spielen, um loszulegen; im Spiel öffnet F1 die Einstellungen."},
     {"launcher.play", "Spielen"},
-    {"launcher.autostart", "Das Spiel startet in {}..."},
-    {"launcher.autostart.stay", "Auf den Launcher klicken, um hier zu bleiben"},
     {"launcher.home", "Start"},
     {"launcher.home.title", "Bereit zum Spielen"},
     {"launcher.home.title_missing", "Build nicht gefunden"},
@@ -1484,7 +1469,6 @@ const Entry kLauncherDe[] = {
 
 const Entry kLauncherIt[] = {
     {"launcher.cpu_unsupported", "Il processore di questo computer non supporta {}, necessario al gioco: funziona sui processori a 64 bit con SSE4.2 (Intel Core di 1ª generazione, AMD FX o successivi)"},
-    {"launcher.autostart.setting", "Avvia il gioco automaticamente all'apertura del launcher"},
     {"launcher.fullscreen", "Mostra il launcher a schermo intero"},
     {"launcher.welcome.title", "Benvenuto!"},
     {"launcher.welcome.text", "Project Dodo trasforma la tua copia di Animal Crossing: New Horizons in un programma nativo per questo computer. Come vuoi cominciare?"},
@@ -1577,8 +1561,6 @@ const Entry kLauncherIt[] = {
     {"launcher.done.title", "La tua isola è pronta!"},
     {"launcher.done.text", "Installato in {}. Premi Gioca per iniziare; nel gioco, F1 apre le impostazioni."},
     {"launcher.play", "Gioca"},
-    {"launcher.autostart", "Avvio del gioco tra {}..."},
-    {"launcher.autostart.stay", "Clicca sul launcher per restare qui"},
     {"launcher.home", "Home"},
     {"launcher.home.title", "Pronto per giocare"},
     {"launcher.home.title_missing", "Versione non trovata"},
@@ -1681,7 +1663,6 @@ const Entry kLauncherIt[] = {
 
 const Entry kLauncherNl[] = {
     {"launcher.cpu_unsupported", "De processor van deze computer heeft geen {}, dat het spel nodig heeft: het draait op 64-bitprocessors met SSE4.2 (Intel Core 1e generatie, AMD FX of nieuwer)"},
-    {"launcher.autostart.setting", "Start het spel automatisch wanneer de launcher opent"},
     {"launcher.fullscreen", "Launcher op volledig scherm weergeven"},
     {"launcher.welcome.title", "Welkom!"},
     {"launcher.welcome.text", "Project Dodo maakt van je eigen exemplaar van Animal Crossing: New Horizons een native programma voor deze computer. Hoe wil je beginnen?"},
@@ -1774,8 +1755,6 @@ const Entry kLauncherNl[] = {
     {"launcher.done.title", "Je eiland is klaar!"},
     {"launcher.done.text", "Geïnstalleerd in {}. Druk op Spelen om te beginnen; in het spel opent F1 de instellingen."},
     {"launcher.play", "Spelen"},
-    {"launcher.autostart", "Het spel start over {}..."},
-    {"launcher.autostart.stay", "Klik op de launcher om hier te blijven"},
     {"launcher.home", "Start"},
     {"launcher.home.title", "Klaar om te spelen"},
     {"launcher.home.title_missing", "Build niet gevonden"},
@@ -1866,9 +1845,6 @@ const Entry kLauncherNl[] = {
 
 const Entry kLauncherRu[] = {
     {"launcher.cpu_unsupported", "Процессор этого компьютера не поддерживает {}, необходимый игре: она работает на 64-битных процессорах с SSE4.2 (Intel Core 1-го поколения, AMD FX или новее)"},
-    {"launcher.autostart", "Запуск игры через {}..."},
-    {"launcher.autostart.stay", "Нажмите на лаунчер, чтобы остаться"},
-    {"launcher.autostart.setting", "Автоматически запускать игру при открытии лаунчера"},
     {"launcher.fullscreen", "Показывать лаунчер на весь экран"},
     {"launcher.welcome.title", "Добро пожаловать!"},
     {"launcher.welcome.text", "Project Dodo превращает вашу собственную копию Animal Crossing: New Horizons в нативную программу для этого компьютера. С чего начнём?"},
@@ -2051,9 +2027,6 @@ const Entry kLauncherRu[] = {
 
 const Entry kLauncherJa[] = {
     {"launcher.cpu_unsupported", "このコンピューターのプロセッサーは、ゲームに必要な {} に対応していません。ゲームは SSE4.2 対応の 64 ビットプロセッサー (第 1 世代 Intel Core、AMD FX 以降) で動作します"},
-    {"launcher.autostart", "{} 秒後にゲームを開始します..."},
-    {"launcher.autostart.stay", "ランチャーをクリックするとここに留まります"},
-    {"launcher.autostart.setting", "ランチャーを開いたときにゲームを自動で開始する"},
     {"launcher.fullscreen", "ランチャーを全画面で表示"},
     {"launcher.welcome.title", "ようこそ！"},
     {"launcher.welcome.text", "Project Dodo は、あなたが持っている『あつまれ どうぶつの森』を、このコンピューターで動くネイティブのプログラムにします。どちらから始めますか？"},
@@ -2232,9 +2205,6 @@ const Entry kLauncherJa[] = {
 
 const Entry kLauncherKo[] = {
     {"launcher.cpu_unsupported", "이 컴퓨터의 프로세서는 게임에 필요한 {}을(를) 지원하지 않습니다. 게임은 SSE4.2를 지원하는 64비트 프로세서(1세대 Intel Core, AMD FX 이상)에서 실행됩니다"},
-    {"launcher.autostart", "{}초 후 게임을 시작합니다..."},
-    {"launcher.autostart.stay", "런처를 클릭하면 여기에 머무릅니다"},
-    {"launcher.autostart.setting", "런처를 열 때 게임을 자동으로 시작"},
     {"launcher.fullscreen", "런처를 전체 화면으로 표시"},
     {"launcher.welcome.title", "환영합니다!"},
     {"launcher.welcome.text", "Project Dodo는 직접 가지고 있는 『모여봐요 동물의 숲』을 이 컴퓨터에서 실행되는 네이티브 프로그램으로 바꿔 줍니다. 어떻게 시작할까요?"},
@@ -2413,9 +2383,6 @@ const Entry kLauncherKo[] = {
 
 const Entry kLauncherZhCn[] = {
     {"launcher.cpu_unsupported", "此电脑的处理器不支持游戏需要的 {}：游戏可在支持 SSE4.2 的 64 位处理器（第 1 代 Intel Core、AMD FX 或更新）上运行"},
-    {"launcher.autostart", "{} 秒后启动游戏..."},
-    {"launcher.autostart.stay", "点击启动器以留在此处"},
-    {"launcher.autostart.setting", "打开启动器时自动启动游戏"},
     {"launcher.fullscreen", "全屏显示启动器"},
     {"launcher.welcome.title", "欢迎！"},
     {"launcher.welcome.text", "Project Dodo 会把你自己拥有的《集合啦！动物森友会》变成在这台电脑上运行的原生程序。想怎样开始？"},
@@ -2594,9 +2561,6 @@ const Entry kLauncherZhCn[] = {
 
 const Entry kLauncherZhTw[] = {
     {"launcher.cpu_unsupported", "此電腦的處理器不支援遊戲需要的 {}：遊戲可在支援 SSE4.2 的 64 位元處理器（第 1 代 Intel Core、AMD FX 或更新）上執行"},
-    {"launcher.autostart", "{} 秒後啟動遊戲..."},
-    {"launcher.autostart.stay", "點擊啟動器以留在此處"},
-    {"launcher.autostart.setting", "開啟啟動器時自動啟動遊戲"},
     {"launcher.fullscreen", "全螢幕顯示啟動器"},
     {"launcher.welcome.title", "歡迎！"},
     {"launcher.welcome.text", "Project Dodo 會把你自己擁有的《集合啦！動物森友會》變成在這台電腦上執行的原生程式。想怎麼開始？"},
