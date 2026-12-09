@@ -873,12 +873,8 @@ void pane_calculate(CPU& c) {
     // Pictures and windows; and a screen mask (a parts pane named L_Mask: what is drawn beside it is cut away).
     const bool picture = vptr == kPictureVtable || vptr == kWindowVtable || vptr == kGamePictureVtable ||
                          (vptr == kPartsVtable && std::memcmp(p->name, "L_Mask", 6) == 0);
-    // The field HUD's clock and minimap: placed inside the outer eighth of the 16:9 layout, so the edge test below
-    // misses them; moved to their side's edge all the same.
-    const bool hud =
-        !root && (std::strncmp(p->name, "L_Clock_00", 24) == 0 || std::strncmp(p->name, "L_MapMini_00", 24) == 0);
     // Plain panes (nn::ui2d::Pane, and the game's own null pane class): groups that may sit at a screen edge.
-    const bool group = !root && (vptr == kNullVtable || vptr == kGameNullVtable || hud);
+    const bool group = !root && (vptr == kNullVtable || vptr == kGameNullVtable);
     static std::atomic<bool> touched{false};  // 16:9 since the start: nothing to look at
     if ((!root && !picture && !group) || (k == 1.0f && !touched.load(std::memory_order_relaxed))) return;
     touched = true;
@@ -931,6 +927,19 @@ void pane_calculate(CPU& c) {
         const float pm00 = parent->global_matrix[0][0], pm11 = parent->global_matrix[1][1];
         const float gx = parent->global_matrix[0][3] + pm00 * fix.tbase[0], gy = parent->global_matrix[1][3] + pm11 * fix.tbase[1];
         float shift[2] = {0.0f, 0.0f};
+        // The field HUD's clock (N_Pos_00 in MainScreen's full-screen part L_Clock_00, at 83% of the half width: the
+        // pictures that draw the captured time and date) and minimap (MapMini's N_InOut_00: the part L_MapMini_00
+        // with its frame and backing, at 78%) sit short of the outer eighth: moved to their side's edge by name.
+        auto named = [](const Pane* q, const char* n) { return q && std::strncmp(q->name, n, 24) == 0; };
+        auto has_child = [&](const Pane* q, const char* n) {
+            const nn::util::IntrusiveListNode* head = &q->children;
+            int count = 0;
+            for (const auto* node = head->next; node && node != head && count < 64; node = node->next, count++)
+                if (named(reinterpret_cast<const Pane*>(uintptr_t(node) - offsetof(Pane, link)), n)) return true;
+            return false;
+        };
+        const bool hud = (named(p, "N_Pos_00") && named(parent, "L_Clock_00")) ||
+                         (named(p, "N_InOut_00") && has_child(p, "L_MapMini_00"));
         if (r != g_panes.end() && !nested && std::fabs(pm00) > 1e-3f && std::fabs(pm11) > 1e-3f) {
             const float W = r->second.base[0] * 0.5f, H = r->second.base[1] * 0.5f;
             const float w = std::fabs(p->size[0] * pm00), h = std::fabs(p->size[1] * pm11);
