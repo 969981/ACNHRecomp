@@ -4,12 +4,11 @@
 //             before (a release); from a checkout, set up from the game folder or pick a build folder made before
 //   prepare   the preparation's picks: the extracted ExeFS and RomFS, add-on content, the game folder, the platforms and
 //             60 FPS; each pick checked by prepare/io's probe (prepare_job.h), its findings shown translated
-//   preparing the preparation running (prepare/prepare.h): stages, progress, log, stop; the error explained; then Play
+//   preparing the preparation running (prepare/prepare.h): stages, progress, log, stop; the error explained; then home
 //   files     step 1: a card each for the keys, base game, update (any version, optional), DLC and the pt-BR translation: Browse…,
 //             Search (the usual folders, results to pick from) or a file dropped on it; each file checked when chosen
 //   install   step 2: where the build goes, and what this computer has (with the command to install the rest)
-//   build     step 3: tools/setup_acnh.py running: stages, progress, log, stop; the error state
-//   done      step 4: Play
+//   build     step 3: tools/setup_acnh.py running: stages, progress, log, stop; the error state; then home
 //   home      later starts, with a valid build remembered: Play, Settings, Rebuild, Change build folder
 //   settings  a few of the game's config.ini settings (the rest is in the game, F1)
 //
@@ -136,7 +135,7 @@ void draw_icon(ImDrawList* dl, int icon, ImVec2 c, float r, ImU32 col) {
     dl->AddText(g_icons, fs, ImVec2(std::round(c.x - ts.x * 0.5f), std::round(c.y - ts.y * 0.5f)), col, g);
 }
 
-enum class Page { Welcome, Files, Install, Build, Done, Home, Settings, Online, Credits, Prepare, Preparing, Count };
+enum class Page { Welcome, Files, Install, Build, Home, Settings, Online, Credits, Prepare, Preparing, Count };
 
 Page g_page = Page::Welcome;
 
@@ -1033,14 +1032,13 @@ void ribbon() {
     ImGui::Dummy(ImVec2(0, S(4)));
 }
 
-// The steps of the setup (1..4) or, in the preparation's flow (g_prep_flow), of the preparation (1..3), the current
+// The steps of the setup (1..3) or, in the preparation's flow (g_prep_flow), of the preparation (1..2), the current
 // one highlighted.
 void steps(int current) {
-    const char* setup[] = {tr("launcher.step.files"), tr("launcher.step.install"), tr("launcher.step.build"),
-                           tr("launcher.step.done")};
-    const char* prep[] = {tr("launcher.step.files"), tr("launcher.step.prepare"), tr("launcher.step.done")};
+    const char* setup[] = {tr("launcher.step.files"), tr("launcher.step.install"), tr("launcher.step.build")};
+    const char* prep[] = {tr("launcher.step.files"), tr("launcher.step.prepare")};
     const char* const* labels = g_prep_flow ? prep : setup;
-    const int n = g_prep_flow ? 3 : 4;
+    const int n = g_prep_flow ? 2 : 3;
     ImDrawList* dl = ImGui::GetWindowDrawList();
     ImVec2 p = ImGui::GetCursorScreenPos();
     float w = ImGui::GetContentRegionAvail().x, r = S(15), h = S(40);
@@ -1757,7 +1755,8 @@ void page_build() {
     if (s.finished && s.exit_code == 0 && !s.cancelled) {
         set_build(g_rebuild ? g_build.data : g_install, true);
         load_game_ini();
-        g_page = Page::Done;
+        g_page = Page::Home;
+        toast(tr("launcher.done.title"));
         return;
     }
     const bool failed = s.finished && !s.cancelled, stopped = s.finished && s.cancelled;
@@ -2331,7 +2330,9 @@ void prep_done(const PrepareState& s) {
         if (*g_build_problem == 0) {
             load_game_ini();
             contents(true);
-            g_page = Page::Done;
+            g_prep_flow = false;
+            g_page = Page::Home;  // Play is there, with the rest a prepared game offers
+            toast(tr("launcher.done.title"));
         } else {
             g_banner = trf("launcher.build_invalid", tr(g_build_problem));
             g_page = Page::Prepare;
@@ -2604,31 +2605,6 @@ void select_save_profile(const std::string& id, bool start_empty) {
 void play_button(float w, float h = 0) {
     if (h <= 0) h = S(80);
     if (big_button(tr("launcher.play"), nx::ui::kIconPlay, kGreen, w, h)) play();
-}
-
-void play_block() {
-    float w = std::min(ImGui::GetContentRegionAvail().x, S(420));
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (ImGui::GetContentRegionAvail().x - w) * 0.5f);
-    play_button(w);
-    ImGui::Dummy(ImVec2(0, S(8)));
-}
-
-void page_done() {
-    steps(g_prep_flow ? 2 : 3);
-    if (!g_banner.empty()) heading("", "");
-    ImGui::Dummy(ImVec2(0, S(10)));
-    hero(nx::ui::kIconCheck, kGreen, S(48));
-    centered(tr("launcher.done.title"), g_title, 1.15f, kInk);
-    ImGui::Dummy(ImVec2(0, S(4)));
-    centered(trf(g_prep_flow ? "launcher.prep.done.text" : "launcher.done.text", g_build.data).c_str(), g_body, 1.0f,
-             kInkSoft);
-    ImGui::Dummy(ImVec2(0, S(18)));
-    play_block();
-}
-
-void footer_done() {
-    align_right({tr("launcher.home")});
-    if (button(tr("launcher.home"), kWhite)) g_page = Page::Home;
 }
 
 // A secondary action as a row of the home page's list: a tinted badge with its icon, the title in the title font and
@@ -4191,7 +4167,6 @@ void pages_init(SDL_Window* window) {
         if (n == "files") g_page = Page::Files;
         if (n == "install") g_prereqs = check_prerequisites(g_install), g_page = Page::Install;
         if (n == "build") start_setup(false);
-        if (n == "done") g_page = Page::Done;
         if (n == "home") g_page = Page::Home;
         if (n == "addons") g_page = Page::Home, g_addons_open = true, g_addons_since = -1;  // the add-on panel open
         if (n == "saves") g_page = Page::Home, g_saves_open = true, g_saves_since = -1;  // the save files open
@@ -4345,7 +4320,7 @@ bool pages_draw(float scale, ImFont* title, ImFont* icons) {
     if (prepare_running()) prepare_state();  // follows the job (its end) whatever the page
     if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) && !popup_before && ctx.ActiveId == 0) {
         switch (g_page) {
-            case Page::Settings: case Page::Online: case Page::Credits: case Page::Done: g_page = Page::Home; break;
+            case Page::Settings: case Page::Online: case Page::Credits: g_page = Page::Home; break;
             case Page::Files: g_page = Page::Welcome; break;
             case Page::Install: g_page = Page::Files; break;
             case Page::Prepare: g_page = g_prep_back; break;
@@ -4411,7 +4386,7 @@ bool pages_draw(float scale, ImFont* title, ImFont* icons) {
     // pixel every frame.
     static float content_h[int(Page::Count)] = {};
     const int pi = int(g_page);
-    const bool center = g_page == Page::Welcome || g_page == Page::Done || g_page == Page::Home;
+    const bool center = g_page == Page::Welcome || g_page == Page::Home;
     // Home's update notice floats at the top of the card, in the space above the centred page: it moves nothing
     // when it appears.
     // NX_LAUNCHER_UPDATE_AUTO=1 (tests, with NX_LAUNCHER_VERSION): the update installed at once, on any page
@@ -4433,7 +4408,6 @@ bool pages_draw(float scale, ImFont* title, ImFont* icons) {
         case Page::Files: page_files(); break;
         case Page::Install: page_install(); break;
         case Page::Build: page_build(); break;
-        case Page::Done: page_done(); break;
         case Page::Home: page_home(); break;
         case Page::Settings: page_settings(); break;
         case Page::Online: page_online(); break;
@@ -4463,7 +4437,6 @@ bool pages_draw(float scale, ImFont* title, ImFont* icons) {
         case Page::Files: footer_files(); break;
         case Page::Install: footer_install(); break;
         case Page::Build: footer_build(); break;
-        case Page::Done: footer_done(); break;
         case Page::Home: footer_home(); break;
         case Page::Settings: footer_settings(); break;
         case Page::Online: footer_online(); break;
