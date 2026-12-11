@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+#include "byml.h"
+
 namespace nx {
 
 // The enabled mods' romfs folders, the first listed (the one that wins) first (hle_fs.cpp).
@@ -16,6 +18,9 @@ std::vector<std::string> romfs_mod_roots();
 // Reads the patches of every enabled mod and serves the files they change, patched, as virtual files (with the
 // ResourceSizeTable raised to fit them where resource_sizes_hooked is not set). Once, when the RomFS mounts; nothing when no mod has patches.
 void nookkit_install();
+
+// Records in `growth` (ResourceSizeTable name -> bytes to add) a served file that grew from `before` to `after` bytes
+void grew(std::map<std::string, int64_t>& growth, const std::string& name, size_t before, size_t after);
 
 namespace nookkit {
 
@@ -86,14 +91,7 @@ struct BcsvPatches {
 
 // ---- NookKit/Pack: BYML files in Pack/<archive>.pack ----------------------------------------------------------------
 
-struct BymlNode {
-    enum Kind { String, Array, Dict, Bool, Int, Float, Int64, Null } kind = Null;
-    std::string str;
-    std::vector<BymlNode> arr;
-    std::map<std::string, BymlNode> dict;  // sorted, as the game looks keys up by binary search
-    int64_t num = 0;                        // Bool, Int, Int64
-    float f = 0;
-};
+using BymlNode = byml::Node;  // byml.h
 
 struct PackFile {
     std::string source;
@@ -109,8 +107,6 @@ struct PackPatches {
     std::string apply(const std::string& archive, const std::string& sarc, int* files) const;
 };
 
-// A BYML document (version 1 to 4, "YB" little or "BY" big endian); empty when the root is not a container.
-std::string write_byml(const BymlNode& root, bool big_endian, uint16_t version);
 
 // ---- shared -------------------------------------------------------------------------------------------------------
 

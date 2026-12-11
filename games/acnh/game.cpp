@@ -21,6 +21,7 @@ void play_report_wait_install(uint64_t main);  // play_report_wait.cpp
 void font_swap_install(uint64_t main);         // font_swap.cpp
 void audio_mute_install(uint64_t main);        // audio_mute.cpp
 void smaa_install(uint64_t main);              // smaa.cpp
+void online_install(uint64_t main);            // online.cpp
 
 const game::Info game::kInfo = {"acnh", "Animal Crossing: New Horizons", 0x01006F8002326000ull,
                                 "io.github.acnhrecomp", "private/acnh",
@@ -98,6 +99,8 @@ void game::after_init() {
     else log("acnh: main is not 3.0.3's: the music, effects and dialog volumes are the game's own");
     if (b) smaa_install(main_base());
     resource_sizes_install(*module_at(main_base()));
+    if (b) online_install(main_base());
+    else log("acnh: main is not 3.0.3's: joining and opening the gate from Discord are off");
     // Script mods know 3.0.3's main only (modkit/games/acnh: its classes' vtables, fields and functions)
     if (b)
         mods_load(b->version, main_base(), kModkitLibs, sizeof kModkitLibs / sizeof *kModkitLibs);

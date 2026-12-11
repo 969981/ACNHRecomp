@@ -1100,6 +1100,7 @@ void page_online() {
                                         : p == OnlineProblem::Peer ? "online.error.peer"
                                                                    : "online.error.other"));
         }
+        row("online.auto_open", "online.auto_open.desc", [&](float w) { toggle("online.auto_open", false, w); });
         const std::string sdesc = status_text();  // asks whichever server is chosen
         row("online.server", sdesc.c_str(), [&](float w) {
             if (theme_button(tr(g_status.running ? "online.server.checking_button" : "online.server.check"), ImVec2(w, 0)))
@@ -1836,6 +1837,12 @@ const char* const kDiscordUrl = "https://discord.gg/VJW9Dtdu7a";
 void page_discord() {
 #if !defined(__ANDROID__)  // Rich Presence talks to the Discord desktop app (discord_presence.cpp)
     row("discord.presence", "discord.presence.desc", [&](float w) { toggle("discord.enabled", true, w); });
+    row("discord.join", "discord.join.desc", [&](float w) {
+        combo("discord.join", "private",
+              {{"private", tr("discord.join.private")}, {"invite", tr("discord.join.invite")},
+               {"public", tr("discord.join.public")}},
+              w);
+    });
     ImGui::Dummy(ImVec2(0, 6 * g_scale));
 #endif
     ImGui::TextWrapped("%s", tr("discord.server.desc"));

@@ -20,6 +20,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 
 #include "imgui.h"
@@ -27,6 +28,8 @@
 #include "backends/imgui_impl_sdlrenderer3.h"
 
 #include "brand.h"
+#include "discord_join.h"
+#include "discord_url.h"
 #include "launcher.h"
 #include "prepare_job.h"
 #include "ui/i18n.h"
@@ -40,7 +43,8 @@ using namespace launcher;
 
 int main(int argc, char** argv) {
     launcher::update_cleanup();  // the files the last update renamed aside, now that they no longer run
-    (void)argc, (void)argv;
+    bool discord_join = false;
+    for (int i = 1; i < argc; i++) discord_join |= std::strcmp(argv[i], "--discord-join") == 0;
     SDL_SetAppMetadata(NX_PRODUCT_NAME, NX_VERSION_STRING, "io.github.acnhrecomp");
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         std::fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
@@ -88,7 +92,8 @@ int main(int argc, char** argv) {
     io.ConfigNavMoveSetMousePos = false;
     ImGui_ImplSDL3_InitForSDLRenderer(window, renderer);
     ImGui_ImplSDLRenderer3_Init(renderer);
-    pages_init(window);
+    register_discord_url(nx::discord::kClientId);
+    pages_init(window, discord_join);
     nx::ui::theme_set_embedded_fonts(kNunito_700, int(sizeof kNunito_700), kFredoka_600, int(sizeof kFredoka_600));
     nx::ui::theme_set_embedded_icons(kLucide_launcher, int(sizeof kLucide_launcher));
 

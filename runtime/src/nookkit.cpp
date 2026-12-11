@@ -31,6 +31,7 @@
 //   { "file": "Param/NpcHouse/wol13.byml", "archive": "StaticParam", "data": { ...the whole file as plain JSON... } }
 // An integer is an Int (an Int64 past 32 bits), a number with a point or an exponent a Float.
 #include "nookkit.h"
+#include "online_flows.h"
 #include "json.h"
 #include "zip.h"
 
@@ -756,113 +757,6 @@ void write_cell(const BcsvCell& c, char* out, size_t size) {
     }
 }
 
-// ---- BYML (nookkit-formats/src/byml/document.rs) ------------------------------------------------------------------
-
-uint8_t byml_type(const BymlNode& n) {
-    switch (n.kind) {
-        case BymlNode::String: return 0xA0;
-        case BymlNode::Array: return 0xC0;
-        case BymlNode::Dict: return 0xC1;
-        case BymlNode::Bool: return 0xD0;
-        case BymlNode::Int: return 0xD1;
-        case BymlNode::Float: return 0xD2;
-        case BymlNode::Int64: return 0xD4;
-        case BymlNode::Null: return 0xFF;
-    }
-    return 0xFF;
-}
-
-struct BymlWriter {
-    std::string out;
-    bool be = false;
-    std::vector<std::string> keys, strings;
-
-    void put(uint64_t v, int n) {
-        for (int k = 0; k < n; k++) out += char(v >> (8 * (be ? n - 1 - k : k)));
-    }
-    void fill32(size_t at, uint32_t v) {
-        for (int k = 0; k < 4; k++) out[at + size_t(k)] = char(v >> (8 * (be ? 3 - k : k)));
-    }
-    void align4() {
-        while (out.size() % 4) out += '\0';
-    }
-    static uint32_t index(const std::vector<std::string>& t, const std::string& s) {
-        return uint32_t(std::lower_bound(t.begin(), t.end(), s) - t.begin());
-    }
-    uint32_t table(const std::vector<std::string>& t) {
-        if (t.empty()) return 0;
-        uint32_t start = uint32_t(out.size());
-        put(0xC2, 1), put(t.size(), 3);
-        size_t at = 4 + (t.size() + 1) * 4;
-        for (auto& s : t) put(at, 4), at += s.size() + 1;
-        put(at, 4);
-        for (auto& s : t) out += s, out += '\0';
-        align4();
-        return start;
-    }
-    bool value(const BymlNode& n, uint32_t& v, int depth = 0) {
-        if (depth > 256 || out.size() > 0xFFFFFFF0) return false;
-        switch (n.kind) {
-            case BymlNode::String: v = index(strings, n.str); return true;
-            case BymlNode::Bool: v = n.num != 0; return true;
-            case BymlNode::Int: v = uint32_t(int32_t(n.num)); return true;
-            case BymlNode::Float: std::memcpy(&v, &n.f, 4); return true;
-            case BymlNode::Null: v = 0; return true;
-            case BymlNode::Int64: v = uint32_t(out.size()), put(uint64_t(n.num), 8); return true;
-            case BymlNode::Array: {
-                if (n.arr.size() > 0xFFFFFF) return false;
-                v = uint32_t(out.size());
-                put(0xC0, 1), put(n.arr.size(), 3);
-                for (auto& item : n.arr) put(byml_type(item), 1);
-                align4();
-                size_t slots = out.size();
-                out.resize(out.size() + n.arr.size() * 4);
-                for (size_t k = 0; k < n.arr.size(); k++) {
-                    uint32_t item;
-                    if (!value(n.arr[k], item, depth + 1)) return false;
-                    fill32(slots + k * 4, item);
-                }
-                return true;
-            }
-            case BymlNode::Dict: {
-                if (n.dict.size() > 0xFFFFFF) return false;
-                v = uint32_t(out.size());
-                put(0xC1, 1), put(n.dict.size(), 3);
-                std::vector<size_t> slots;
-                for (auto& [key, item] : n.dict) {
-                    put(index(keys, key), 3), put(byml_type(item), 1);
-                    slots.push_back(out.size());
-                    out.resize(out.size() + 4);
-                }
-                size_t k = 0;
-                for (auto& [key, item] : n.dict) {
-                    uint32_t x;
-                    if (!value(item, x, depth + 1)) return false;
-                    fill32(slots[k++], x);
-                }
-                return true;
-            }
-        }
-        return false;
-    }
-};
-
-bool collect_strings(const BymlNode& n, std::set<std::string>& keys, std::set<std::string>& strings, int depth = 0) {
-    if (depth > 256) return false;
-    if (n.kind == BymlNode::String) {
-        if (n.str.find('\0') != std::string::npos) return false;
-        strings.insert(n.str);
-    }
-    for (auto& item : n.arr)
-        if (!collect_strings(item, keys, strings, depth + 1)) return false;
-    for (auto& [key, item] : n.dict) {
-        if (key.find('\0') != std::string::npos) return false;
-        keys.insert(key);
-        if (!collect_strings(item, keys, strings, depth + 1)) return false;
-    }
-    return true;
-}
-
 bool byml_from_json(const Json& j, BymlNode& n, std::string& error, int depth = 0) {
     if (depth > 256) return error = "nesting too deep", false;
     switch (j.kind) {
@@ -1221,27 +1115,6 @@ std::string BcsvPatches::apply(const std::string& file, const std::string& d, in
     return out;
 }
 
-std::string write_byml(const BymlNode& root, bool big_endian, uint16_t version) {
-    if (root.kind != BymlNode::Array && root.kind != BymlNode::Dict && root.kind != BymlNode::Null) return {};
-    std::set<std::string> keys, strings;
-    if (!collect_strings(root, keys, strings)) return {};
-    BymlWriter w;
-    w.be = big_endian;
-    w.keys.assign(keys.begin(), keys.end());
-    w.strings.assign(strings.begin(), strings.end());
-    w.out = big_endian ? "BY" : "YB";
-    w.put(version, 2);
-    w.out.resize(16);
-    w.fill32(4, w.table(w.keys));
-    w.fill32(8, w.table(w.strings));
-    if (root.kind != BymlNode::Null) {
-        uint32_t at;
-        if (!w.value(root, at)) return {};
-        w.fill32(12, at);
-    }
-    return w.out;
-}
-
 bool PackPatches::add(const std::string& source, const std::string& json, std::string* error) {
     std::vector<std::tuple<std::string, std::string, PackFile>> decoded;
     if (!decode_all(json, decoded, error, [&](const Json& p, auto& out, std::string& e) { return decode_pack(source, p, out, e); }))
@@ -1284,7 +1157,7 @@ std::string PackPatches::apply(const std::string& archive, const std::string& sa
         } else {
             version = 0, big = false;
         }
-        std::string bytes = version >= 1 && version <= 4 ? write_byml(pf.root, big, version) : std::string();
+        std::string bytes = version >= 1 && version <= 4 ? byml::write(pf.root, big, version) : std::string();
         if (bytes.empty()) {
             log("nookkit: pack patch %s on %s/%s: %s", pf.source.c_str(), archive.c_str(), name.c_str(),
                 version >= 1 && version <= 4 ? "can't be written as BYML" : "the game's file isn't BYML");
@@ -1348,11 +1221,15 @@ int load_patches(const char* kind, Set& set) {
     return read;
 }
 
+}  // namespace
+
 // What a file that grew from `before` to `after` bytes adds to its ResourceSizeTable entry: whole blocks of the
 // largest load alignment (0x2000, archives), at least what any smaller alignment needs.
 void grew(std::map<std::string, int64_t>& growth, const std::string& name, size_t before, size_t after) {
     if (after > before) growth[name] = int64_t((after - before + 0x1FFF) & ~size_t(0x1FFF));
 }
+
+namespace {
 
 void install_bcsv(std::map<std::string, int64_t>& growth) {
     nookkit::BcsvPatches patches;
@@ -1450,6 +1327,7 @@ void install_messages(std::map<std::string, int64_t>& growth) {
 
 void install() {
     std::map<std::string, int64_t> growth;  // RSTB name -> bytes to add
+    install_online_flows(growth);
     install_messages(growth);
     install_bcsv(growth);
     install_pack(growth);

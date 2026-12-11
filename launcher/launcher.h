@@ -31,7 +31,7 @@ namespace launcher {
 
 // ---- pages (pages.cpp) ----------------------------------------------------------------------------------------
 
-void pages_init(SDL_Window* window);
+void pages_init(SDL_Window* window, bool discord_join = false);  // discord_join: Play pressed for a Discord join
 void pages_style(float scale);  // the launcher's colours over theme_apply_style's (the island notice board of the Importer)
 // One frame of the current page inside an ImGui frame; false once the launcher should exit (the game started).
 bool pages_draw(float scale, ImFont* title, ImFont* icons);  // icons: Lucide (nullptr: the drawn ones)
