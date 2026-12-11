@@ -63,7 +63,7 @@ struct CloudSave {
 };
 // found: false when the account has no save for this title. Returns false when the server could not be asked.
 bool cloud_save_info(uint64_t title_id, bool& found, CloudSave& out);
-// The last Island Backup request's refusal as a coded line (RUS-201: Discord not linked...), "" after a success.
+// The last Island Backup request's refusal as a line for the player (Discord not linked...), "" after a success.
 std::string cloud_error();
 
 // ---- Server status (runtime only, rustendo_status.cpp) ----------------------------------------------------------

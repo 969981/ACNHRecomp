@@ -47,20 +47,20 @@ std::string error_text(const HttpResponse& r) {
     return r.status ? "server answered " + std::to_string(r.status) : (r.error.empty() ? "no answer" : r.error);
 }
 
-// What the account API refused, as a coded line the player can look up (docs/RUSTENDO.md, "Error codes"). The
+// What the account API refused, as a line the player can act on (docs/RUSTENDO.md, "Error codes"). The
 // server's reasons are matched by their text: it gives no codes of its own.
 std::string refusal(const HttpResponse& r, const std::string& what) {
     const std::string why = json_str(r.body, "error");
     const auto says = [&](const char* s) { return why.find(s) != std::string::npos; };
-    if (!r.status) return "RUS-104: Rustendo did not answer (" + error_text(r) + "). Check your connection and the server status.";
-    if (r.status == 401) return "RUS-103: your Rustendo sign-in has expired. Sign out, then sign in again.";
+    if (!r.status) return "Rustendo did not answer (" + error_text(r) + "). Check your connection and the server status.";
+    if (r.status == 401) return "Your Rustendo sign-in has expired. Sign out, then sign in again.";
     if (says("verify your email"))
-        return "RUS-101: online play needs a confirmed e-mail address. Confirm it on rustendo.network, then restart the game.";
-    if (says("suspended")) return "RUS-102: this Rustendo account is suspended.";
-    if (says("Discord")) return "RUS-201: Island Backups need your Discord linked to your account (rustendo.network, Settings).";
+        return "Online play needs a confirmed e-mail address. Confirm it on rustendo.network, then restart the game.";
+    if (says("suspended")) return "This Rustendo account is suspended.";
+    if (says("Discord")) return "Island Backups need your Discord linked to your account (rustendo.network, Settings).";
     if (says("insufficient_scope"))
-        return "RUS-105: the sign-in lacks a permission the game needs. Sign out, then sign in again and allow all.";
-    return "RUS-199: Rustendo refused " + what + (why.empty() ? " (HTTP " + std::to_string(r.status) + ")." : ": " + why);
+        return "The sign-in lacks a permission the game needs. Sign out, then sign in again and allow all.";
+    return "Rustendo refused " + what + (why.empty() ? " (HTTP " + std::to_string(r.status) + ")." : ": " + why);
 }
 
 std::string g_cloud_error;  // the last Island Backup refusal, "" after a success (g_mu)
