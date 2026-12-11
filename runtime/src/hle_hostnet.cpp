@@ -6,6 +6,7 @@
 #include "ldn_net.h"
 #include "nextendo.h"
 #include "online_diag.h"
+#include "rustendo.h"
 
 #include <algorithm>
 #include <array>
@@ -409,6 +410,9 @@ uint64_t resolver_slot() {
     return a;
 }
 
+// The online server the game's names are redirected to, for the log.
+const char* server_name() { return rustendo::active() ? "Rustendo" : "Nextendo"; }
+
 // IPv4 for a hostname, with the Nextendo redirect applied. False: unknown host.
 bool resolve_host(const std::string& host, uint32_t& ip_be) {
     std::string redirected;
@@ -418,7 +422,7 @@ bool resolve_host(const std::string& host, uint32_t& ip_be) {
                     ? placeholder_for(v6)
                     : inet_addr(redirected.c_str());
         nextendo::remember_sni(ip_be, host);
-        log("hostnet: %s -> %s (Nextendo)", host.c_str(), redirected.c_str());
+        log("hostnet: %s -> %s (%s)", host.c_str(), redirected.c_str(), server_name());
         return true;
     }
     net_init();
@@ -685,8 +689,8 @@ void report_udp(UdpStats& u, const sockaddr_in& me, const char* when, bool limit
     std::string who;
     for (const UdpStats::Peer& p : peers) {
         who += who.empty() ? "" : "; ";
-        who += !p.ip ? "other addresses" : p.ip == u.nat1 ? "Nextendo's server" : p.ip == u.nat2
-            ? "Nextendo's second NAT address" : masked_address(p.ip);
+        who += !p.ip ? "other addresses" : p.ip == u.nat1 ? std::string(server_name()) + "'s server" : p.ip == u.nat2
+            ? std::string(server_name()) + "'s second NAT address" : masked_address(p.ip);
         who += " " + std::to_string(p.sent) + " sent, " + std::to_string(p.received) + " received";
     }
     std::string error;

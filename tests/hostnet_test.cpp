@@ -41,6 +41,9 @@ void remember_sni(uint32_t, const std::string&) {}
 std::string server_ip() { return "192.0.2.1"; }  // never sent to (RFC 5737)
 std::string nat_ip() { return "192.0.2.2"; }
 }  // namespace nextendo
+namespace rustendo {
+bool active() { return false; }
+}  // namespace rustendo
 }  // namespace nx
 
 using namespace nx;
@@ -121,6 +124,7 @@ static void diag_test() {
     CHECK(error_code_text(0, 0).empty() && error_code_text(2618, 10000).empty());
     CHECK(online_problem("2306-0802") == OnlineProblem::Login && online_problem("2618-0513") == OnlineProblem::Peer);
     CHECK(online_problem("2618-0519") == OnlineProblem::Peer && online_problem("2306-0819") == OnlineProblem::Other);
+    CHECK(online_problem("2618-0521") == OnlineProblem::Peer);
 
     CHECK(result_code_text(0x1778db) == "2219-3004" && result_code_text(0).empty());
 

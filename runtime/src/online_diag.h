@@ -386,7 +386,7 @@ inline bool local_play_error(int64_t ended_ms, int64_t now_ms) { return ended_ms
 enum class OnlineProblem { Other, Login, Peer };
 inline OnlineProblem online_problem(const std::string& code) {
     if (code == "2306-0802") return OnlineProblem::Login;
-    if (code == "2618-0513" || code == "2618-0519") return OnlineProblem::Peer;
+    if (code == "2618-0513" || code == "2618-0519" || code == "2618-0521") return OnlineProblem::Peer;
     return OnlineProblem::Other;
 }
 
