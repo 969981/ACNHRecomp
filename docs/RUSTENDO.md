@@ -1,6 +1,6 @@
 # Rustendo
 
-Rustendo is a self-hostable server for ACNH's online play, offered as an alternative to [Nextendo](NEXTENDO.md).
+Rustendo is a self-hostable server for ACNH's online play.
 Choose **Rustendo** as the network mode (launcher, or in-game Settings > Online), or in `config.ini`:
 
 ```ini
@@ -8,8 +8,8 @@ Choose **Rustendo** as the network mode (launcher, or in-game Settings > Online)
 mode = rustendo
 ```
 
-Its account API is a variant of Nextendo's, so sign-in, friends and presence run through the same code
-(`nextendo.cpp`); what differs, and what only Rustendo has, is in `runtime/src/rustendo.cpp` (`rustendo.h`).
+Sign-in, friends and presence use the shared online account code; what differs, and what only Rustendo has, is in
+`runtime/src/rustendo.cpp` (`rustendo.h`).
 
 ## Servers
 
@@ -47,7 +47,7 @@ Sign in on the website and press **Allow** (OAuth with PKCE and a loopback redir
 Project Dodo). The game's `id_token` comes signed by the server (`GET /api/game/id-token`).
 
 The sign-in is kept in `<data root>/rustendo_network_account.json` (live server) or `rustendo_account.json` (custom
-server), apart from Nextendo's, so switching never sends one server's tokens to another. Do not share those files.
+server). Do not share those files.
 
 Online play needs only a confirmed e-mail address on the account: the server refuses a game token until it is
 confirmed. Island Backups (cloud saves) also need the account's Discord linked.
@@ -57,7 +57,7 @@ another network's id belongs to that account.
 
 ## TLS
 
-As with Nextendo, the game servers' public key is pinned instead of checking a certificate chain. The live server's
+The game servers' public key is pinned instead of checking a certificate chain. The live server's
 key is built in; a custom server's goes in `rustendo.tls_pins`.
 
 When a game server presents another key, the game asks the website (`GET /api/tls-pins`, at most once a minute) and
@@ -98,7 +98,7 @@ sends were matched to them by name, not checked in game.
 |---|---|---|---|
 | `2306-0103` | Core::NotImplemented | The game called a method Rustendo doesn't have yet. One server log shows MatchmakeExtension method 5 refused this way, over and over | Nothing on the player's side; send the log |
 | `2306-0111` | Core::InvalidArgument | A request the server couldn't read | Send the log |
-| `2306-0303` | RendezVous::InvalidUsername | The game server refused the sign-in token: unreadable, wrongly signed or expired. Retail and Nextendo show `2306-0802` for a refused token | Sign out, sign in again and restart the game |
+| `2306-0303` | RendezVous::InvalidUsername | The game server refused the sign-in token: unreadable, wrongly signed or expired. Retail shows `2306-0802` for a refused token | Sign out, sign in again and restart the game |
 | `2306-0318` | RendezVous::SessionVoid | The island's session is gone: the gates closed between finding it and joining | Ask for a new Dodo code |
 | `2306-0322` | RendezVous::SessionFull | The island already has its eight players | Wait for someone to leave |
 | `2306-0333` | RendezVous::InvalidOperation | A matchmaking call that doesn't fit the session's state | Send the log |
@@ -109,7 +109,7 @@ sends were matched to them by name, not checked in game.
 | `2306-0341` | RendezVous::SessionClosed | The host closed the gates | Ask the host to open them again |
 
 An outdated game version is refused by the server's `dauth` before the game server, so the game doesn't show
-`2306-0819` (ApplicationVersionIsOld) as it does on Nextendo; which code it shows instead isn't known yet. A
+`2306-0819` (ApplicationVersionIsOld); which code it shows instead isn't known yet. A
 suspended account and an unconfirmed e-mail address are refused by the website, before the game logs in (above).
 
 ### Codes from the players' connections
@@ -125,6 +125,5 @@ suspended account and an unconfirmed e-mail address are refused by the website, 
 | `2618-0519` | ResultRelayFailedRelayNumLimit | The direct connection failed and so did the relay the game tried after it | Try another network |
 | `2618-0521` | ResultNatTraversalRequestTimeout | The request to connect to the other player timed out. | Try another network (Wi-Fi or mobile data); send both players' logs if it goes on |
 
-What players' logs showed for these codes on Nextendo is in [NEXTENDO.md](NEXTENDO.md). Nextendo's own wiki also
-lists codes its game server picks for account reasons (`2306-0803` to `2306-0820`: no Discord, e-mail not confirmed,
-online elsewhere...); Rustendo doesn't send those.
+Rustendo doesn't send the account-reason codes `2306-0803` to `2306-0820` (no Discord, e-mail not confirmed, online
+elsewhere).
