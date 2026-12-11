@@ -81,15 +81,49 @@ IPv4 server nothing changes.
 
 ## Error codes
 
-What the server refuses shows on the Online page (Settings > Online, and the launcher) as a coded line. The game's
-own codes (`2306-0802` and the like) show there too, with what is known of them.
+What the website refuses shows on the Online page (Settings > Online, and the launcher) as a line that says what to
+do: an e-mail address that isn't confirmed, a suspended account, a sign-in that expired or lacks a permission, Island
+Backups without a linked Discord, or the server not answering. Those happen before the game logs in, or outside the
+game, so the game shows no code for them.
 
-| Code | Meaning | What to do |
-|---|---|---|
-| `RUS-101` | The account's e-mail address is not confirmed: no online play | Confirm it on rustendo.network, then restart the game |
-| `RUS-102` | The account is suspended | Contact the server's staff |
-| `RUS-103` | The sign-in has expired or was revoked | Sign out, then sign in again |
-| `RUS-104` | The server did not answer | Check the connection and **Check server status** |
-| `RUS-105` | The sign-in lacks a permission the game needs | Sign out, sign in again and allow all |
-| `RUS-199` | Any other refusal; the server's reason follows | Send your log if it goes on |
-| `RUS-201` | Island Backups need a linked Discord account | Link Discord on rustendo.network (Settings); online play works without it |
+The codes the game shows come from two places. `2306-xxxx` is the game server's answer (a NEX result): Rustendo picks
+the result, and the game turns it into the code. `2618-xxxx` comes from the game's peer-to-peer library (Pia): the
+players' own connections, not a server answer. The names are from the NintendoClients wiki's
+[Switch error codes](https://github.com/kinnay/NintendoClients/wiki/Switch-Error-Codes); the NEX results Rustendo
+sends were matched to them by name, not checked in game.
+
+### Codes Rustendo sends
+
+| Code | Name | When Rustendo sends it | What to do |
+|---|---|---|---|
+| `2306-0103` | Core::NotImplemented | The game called a method Rustendo doesn't have yet. One server log shows MatchmakeExtension method 5 refused this way, over and over | Nothing on the player's side; send the log |
+| `2306-0111` | Core::InvalidArgument | A request the server couldn't read | Send the log |
+| `2306-0303` | RendezVous::InvalidUsername | The game server refused the sign-in token: unreadable, wrongly signed or expired. Retail and Nextendo show `2306-0802` for a refused token | Sign out, sign in again and restart the game |
+| `2306-0318` | RendezVous::SessionVoid | The island's session is gone: the gates closed between finding it and joining | Ask for a new Dodo code |
+| `2306-0322` | RendezVous::SessionFull | The island already has its eight players | Wait for someone to leave |
+| `2306-0333` | RendezVous::InvalidOperation | A matchmaking call that doesn't fit the session's state | Send the log |
+| `2306-0334` | RendezVous::NotParticipatedGathering | The game acted on a session it isn't in | Send the log |
+| `2306-0335` | RendezVous::MatchmakeSessionUserPasswordUnmatch | A wrong Dodo code | Check the code |
+| `2306-0336` | RendezVous::MatchmakeSessionSystemPasswordUnmatch | The session's system password didn't match | Send the log |
+| `2306-0339` | RendezVous::PermissionDenied | Only the host may do this (closing the gates, changing the session) | Send the log if it happens to the host |
+| `2306-0341` | RendezVous::SessionClosed | The host closed the gates | Ask the host to open them again |
+
+An outdated game version is refused by the server's `dauth` before the game server, so the game doesn't show
+`2306-0819` (ApplicationVersionIsOld) as it does on Nextendo; which code it shows instead isn't known yet. A
+suspended account and an unconfirmed e-mail address are refused by the website, before the game logs in (above).
+
+### Codes from the players' connections
+
+| Code | Name | What it means here | What to do |
+|---|---|---|---|
+| `2306-0502` | Transport::ConnectionFailure | Sign-in worked, but the connection to the secure game server never got through | Check **Check server status**; a firewall or network that blocks the game server's port can cause it |
+| `2618-0201` | ResultNatCheckFailed | The NAT check didn't finish: the second check address (`rustendo.nat`) never answered | On a custom server, check that the second NAT-check address is set, differs from the first, and answers on UDP |
+| `2618-0502` | ResultStationConnectionFailed | The game waited for another player who never arrived | Try again; both players' logs help |
+| `2618-0510` | ResultStationConnectionNatTraversalFailedUnknown | Two players whose connections can't reach each other | Try another network |
+| `2618-0513` | ResultNatTraversalFailedBothEim | No direct connection between the two players | Try another network; either player's network can be the cause |
+| `2618-0519` | ResultRelayFailedRelayNumLimit | The direct connection failed and so did the relay the game tried after it | Try another network |
+| `2618-0521` | ResultNatTraversalRequestTimeout | The request to connect to the other player timed out. | Try another network (Wi-Fi or mobile data); send both players' logs if it goes on |
+
+What players' logs showed for these codes on Nextendo is in [NEXTENDO.md](NEXTENDO.md). Nextendo's own wiki also
+lists codes its game server picks for account reasons (`2306-0803` to `2306-0820`: no Discord, e-mail not confirmed,
+online elsewhere...); Rustendo doesn't send those.
