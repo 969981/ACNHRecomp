@@ -65,6 +65,7 @@ void handle_close(uint32_t h);
 void notify_all();
 KThread* self_thread();
 void backtrace(CPU& c);
+bool vm_readable(uint64_t addr, uint64_t size);  // memory.cpp: wholly in mapped guest memory with read access
 uint64_t heap_size();  // svcSetHeapSize's current size
 
 // svc_process.cpp

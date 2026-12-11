@@ -461,8 +461,7 @@ uint32_t bits_of(float f) {
 // A remembered object's memory can be unmapped since (the game shrinks its heap, unmaps physical memory): reading it
 // then crashed the game at the next aspect change. Read only what the memory map says is still readable.
 bool readable(uint64_t object, uint64_t size) {
-    const VmInfo v = vm_query(object);
-    return v.state != kMemFree && v.state != kMemInaccessible && (v.perm & 1) && object + size <= v.addr + v.size;
+    return vm_readable(object, size);
 }
 
 bool is_projection(uint64_t object) {

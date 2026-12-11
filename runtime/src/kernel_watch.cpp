@@ -25,9 +25,7 @@ static uint32_t load32(uint64_t a) { return __atomic_load_n(reinterpret_cast<uin
 void backtrace(CPU& c) {
     log("  at lr %s", describe(c.x[30]).c_str());
     uint64_t fp = c.x[29];
-    for (int k = 0; k < 24 && fp && (fp & 7) == 0; k++) {
-        const VmInfo v = vm_query(fp);
-        if (v.state == kMemFree) break;
+    for (int k = 0; k < 24 && fp && (fp & 7) == 0 && vm_readable(fp, sizeof(FrameRecord)); k++) {
         uint64_t lr = as<FrameRecord>(fp)->lr;
         if (!lr) break;
         log("  #%-2d %s  (fp %llx)", k, describe(lr).c_str(), (unsigned long long)fp);
@@ -138,10 +136,9 @@ static void watchdog(void*) {
 // A guest thread's callers past its lr, by the frame-pointer chain: " < main+... < main+...".
 static std::string callers(uint64_t fp, int depth) {
     std::string chain;
-    for (int k = 0; k < depth && fp && (fp & 7) == 0 && fp >= kModuleBase; k++) {
-        // A running thread's fp may be stale: read only a record wholly inside mapped memory (as backtrace()).
-        const VmInfo v = vm_query(fp);
-        if (v.state == kMemFree || fp + sizeof(FrameRecord) > v.addr + v.size) break;
+    // The thread runs on while it is sampled, so its x29 may be stale or a scratch value: read only a record wholly
+    // inside readable memory.
+    for (int k = 0; k < depth && fp && (fp & 7) == 0 && fp >= kModuleBase && vm_readable(fp, sizeof(FrameRecord)); k++) {
         uint64_t lr = as<FrameRecord>(fp)->lr;
         if (!lr) break;
         chain += " < " + describe(lr);
