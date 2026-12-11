@@ -115,7 +115,7 @@ fi
   echo "(Apache 2.0). MoltenVK: https://github.com/KhronosGroup/MoltenVK (Apache 2.0). libvpx: https://chromium.googlesource.com/webm/libvpx"
   echo "(BSD 3-clause). libvorbis and libogg: https://xiph.org (BSD 3-clause). Dear ImGui (in the launcher and the"
   echo "settings screen): https://github.com/ocornut/imgui (MIT, LICENSE-imgui.txt). Mbed TLS (linked into acnh, for"
-  echo "Nextendo Online): https://github.com/Mbed-TLS/mbedtls (Apache 2.0, text in LICENSE-mbedtls.txt). Zstandard (linked"
+  echo "online play): https://github.com/Mbed-TLS/mbedtls (Apache 2.0, text in LICENSE-mbedtls.txt). Zstandard (linked"
   echo "into acnh, for NookKit patches): https://github.com/facebook/zstd (BSD 3-clause, LICENSE-zstd.txt). Luau (linked into"
   echo "acnh, for script mods): https://github.com/luau-lang/luau (MIT, with parts of Lua, MIT: LICENSE-luau.txt, LICENSE-lua.txt)."
   echo

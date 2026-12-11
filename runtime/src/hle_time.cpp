@@ -14,7 +14,7 @@
 
 #include "game_clock.h"
 #include "platform.h"
-#include "nextendo.h"
+#include "rustendo.h"
 #include "types/calendar.h"
 #include "types/clock.h"
 
@@ -76,7 +76,7 @@ void no(CPU& c) { c.x[0] = 0; }  // bool false
 // (an inaccurate clock ended Orville's connection with a timeout, ens 2219-1028). Offline it stays the game clock,
 // as before, so time travel is untouched.
 void network_time(CPU& c) {
-    st<int64_t>(c.x[0], nextendo::online_services_active() ? game_clock_real_unix_seconds() : unix_now());
+    st<int64_t>(c.x[0], rustendo::online_services_active() ? game_clock_real_unix_seconds() : unix_now());
     c.x[0] = 0;
 }
 // libc time for the game's own libraries (libcurl's clock): gettimeofday(timeval* {s64 sec, s64 usec}, tz), time(t*),
@@ -84,7 +84,7 @@ void network_time(CPU& c) {
 // its request already past its deadline and gave up before resolving (CURLE_OPERATION_TIMEDOUT, ens 2219-1028). Only
 // online: offline the SDK's own functions answer, as they always did.
 bool sdk_libc(CPU& c, const char* name) {
-    if (nextendo::online_services_active()) return false;
+    if (rustendo::online_services_active()) return false;
     const uint64_t fn = find_symbol(name);
     if (!fn) return false;
     call(c, fn);
@@ -124,7 +124,7 @@ void clock_(CPU& c) {  // CLOCKS_PER_SEC is 1000000 on the Switch (musl)
     c.x[0] = (plat::monotonic_ns() - start) / 1000;
 }
 
-void network_accurate(CPU& c) { c.x[0] = nextendo::online_services_active() ? 1 : 0; }
+void network_accurate(CPU& c) { c.x[0] = rustendo::online_services_active() ? 1 : 0; }
 
 // void GetDeviceLocationName(LocationName*): 0x24 chars. The rule behind it is the host's, whatever the name.
 void GetDeviceLocationName(CPU& c) {

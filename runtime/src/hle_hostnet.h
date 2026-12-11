@@ -1,4 +1,4 @@
-// Host TCP/UDP sockets + GetAddrInfo with Nextendo DNS redirect, used when online_services_active().
+// Host TCP/UDP sockets + GetAddrInfo with the Rustendo DNS redirect, used when online_services_active().
 #pragma once
 
 #include <cstdint>

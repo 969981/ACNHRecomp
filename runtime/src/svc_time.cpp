@@ -6,7 +6,7 @@
 
 #include "game_clock.h"
 #include "ipc.h"
-#include "nextendo.h"
+#include "rustendo.h"
 #include "types/calendar.h"
 #include "types/clock.h"
 
@@ -18,9 +18,9 @@ namespace {
 constexpr uint64_t kSourceLo = 0x4E58525443524543ull, kSourceHi = 0x484144455354494Dull;
 
 int64_t unix_now() { return game_clock_unix_seconds(); }
-// The network clock: real UTC while Nextendo online is active (a console's is synced; the island services compare
+// The network clock: real UTC while Rustendo online is active (a console's is synced; the island services compare
 // token times against it), else the game clock as before, so time travel offline is unchanged.
-int64_t network_now() { return nextendo::online_services_active() ? game_clock_real_unix_seconds() : unix_now(); }
+int64_t network_now() { return rustendo::online_services_active() ? game_clock_real_unix_seconds() : unix_now(); }
 
 int64_t steady_seconds() { return int64_t(system_tick() / 19200000); }
 

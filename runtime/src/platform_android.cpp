@@ -92,7 +92,7 @@ std::atomic<uint64_t> g_shown_count{0};  // window_shown_count
 
 // This thread's JNIEnv: attached for the scope when it was not already, and detached again at its end. A thread that
 // ends while attached aborts the app (ART: "Native thread exited without calling DetachCurrentThread"), which is what
-// the short-lived threads of Nextendo's sign-in and requests are.
+// the short-lived threads of Rustendo's sign-in and requests are.
 struct JniScope {
     JNIEnv* env = nullptr;
     bool attached = false;
@@ -189,7 +189,7 @@ void restart_app() {
 }
 
 bool open_url_in_app(const std::string& url, const char* package) {
-    JniScope jni;  // Nextendo's sign-in thread opens the browser and then ends
+    JniScope jni;  // Rustendo's sign-in thread opens the browser and then ends
     JNIEnv* env = jni.env;
     if (!env) return false;
     jobject act = g_app->activity->clazz;
@@ -222,7 +222,7 @@ bool open_url_in_app(const std::string& url, const char* package) {
 
 bool open_sign_in(const std::string& url) {
     {
-        JniScope jni;  // Nextendo's sign-in thread, which then waits for the redirect
+        JniScope jni;  // Rustendo's sign-in thread, which then waits for the redirect
         JNIEnv* env = jni.env;
         if (!env) return false;
         jobject act = g_app->activity->clazz;
@@ -239,7 +239,7 @@ bool open_sign_in(const std::string& url) {
             if (!env->ExceptionCheck())
                 env->CallVoidMethod(act, env->GetMethodID(actc, "startActivity", "(Landroid/content/Intent;)V"), intent);
             if (!env->ExceptionCheck()) {
-                nx::log("app: Nextendo's sign-in page opened in the app");
+                nx::log("app: Rustendo's sign-in page opened in the app");
                 return true;
             }
         }
@@ -249,8 +249,8 @@ bool open_sign_in(const std::string& url) {
     return open_url_in_app(url, nullptr);
 }
 
-// nextendo_http.cpp on Android, where there is no curl: java.net.HttpURLConnection, so Android's own TLS and its
-// certificate store check nextendo.network. Redirects are followed (same protocol); errors read the error stream.
+// rustendo_http.cpp on Android, where there is no curl: java.net.HttpURLConnection, so Android's own TLS and its
+// certificate store check rustendo.network. Redirects are followed (same protocol); errors read the error stream.
 bool https_request(const std::string& method, const std::string& url,
                    const std::vector<std::pair<std::string, std::string>>& headers, const std::string& body,
                    int& status, std::string& out, std::string& error) {
@@ -1255,7 +1255,7 @@ struct sigaction g_previous[32];  // the handlers before ours (debuggerd's)
 
 void crash(int sig, siginfo_t* info, void* uc);
 
-// Something else in the process that sets its own fault handler (the WebView of Nextendo's sign-in may, as Chromium
+// Something else in the process that sets its own fault handler (the WebView of Rustendo's sign-in may, as Chromium
 // does) takes the faults the game needs (write_watch_fault). Ours is put back on top when the game is in front again.
 // The newcomer is not chained: it likely saved ours as its previous one, and chaining back would loop on a real crash.
 void keep_signal_handlers() {
@@ -1422,7 +1422,7 @@ void on_cmd(android_app* app, int32_t cmd) {
             break;
         case APP_CMD_RESUME:
             nx::plat::driver_trial_paused(false);
-            keep_signal_handlers();  // back from Nextendo's sign-in screen, whose WebView may have set its own
+            keep_signal_handlers();  // back from Rustendo's sign-in screen, whose WebView may have set its own
             audio_pause(false);
             rumble_resumed(true);
             thermal_pause(false);

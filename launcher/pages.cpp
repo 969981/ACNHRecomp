@@ -18,7 +18,6 @@
 #include "brand.h"
 #include "launcher.h"
 #include "ldn_lan.h"
-#include "nextendo.h"
 #include "rustendo.h"
 #include "prepare_job.h"
 
@@ -3819,40 +3818,40 @@ void footer_settings() {
 
 // Rustendo: the account (browser sign-in); signed out, under it the live server or a custom one (domain + IP).
 void page_online_rustendo() {
-    nx::nextendo::set_data_root(g_build.data);
-    nx::nextendo::set_mode_override("rustendo");
+    nx::rustendo::set_data_root(g_build.data);
+    nx::rustendo::set_mode_override("rustendo");
     nx::rustendo::set_api_override(g_game_ini.get("online.rustendo_api", ""));
     bool custom = g_game_ini.get("online.rustendo.custom", "0") == "1";
     nx::rustendo::set_custom_override(custom);
     const BuildContents& c = contents();  // cached: not a scan of the game folder every frame
-    if (!c.version.empty()) nx::nextendo::set_game_version(c.version);
+    if (!c.version.empty()) nx::rustendo::set_game_version(c.version);
     static double account_read = -1.0;  // the account file again once a second (a sign-in elsewhere shows up)
     if (const double now = ImGui::GetTime(); account_read < 0.0 || now - account_read >= 1.0)
-        account_read = now, nx::nextendo::load_account();
-    if (!nx::nextendo::version_ok_for_nextendo()) {
-        ImGui::TextWrapped("%s", tr("online.nextendo.need_303"));
+        account_read = now, nx::rustendo::load_account();
+    if (!nx::rustendo::version_ok_for_online()) {
+        ImGui::TextWrapped("%s", tr("online.rustendo.need_303"));
         ImGui::Separator();
         return;
     }
-    auto acc = nx::nextendo::account();
+    auto acc = nx::rustendo::account();
     if (acc.signed_in) {
-        ImGui::TextUnformatted(trf("online.nextendo.signed_in", acc.username).c_str());
-        if (!acc.friend_code.empty()) ImGui::TextUnformatted(trf("online.nextendo.friend_code", acc.friend_code).c_str());
+        ImGui::TextUnformatted(trf("online.rustendo.signed_in", acc.username).c_str());
+        if (!acc.friend_code.empty()) ImGui::TextUnformatted(trf("online.rustendo.friend_code", acc.friend_code).c_str());
         ImGui::TextWrapped("%s", tr("online.rustendo.requirements"));
-        if (!nx::nextendo::last_error().empty()) ImGui::TextWrapped("%s", nx::nextendo::last_error().c_str());
-        if (button(tr("online.nextendo.sign_out"), kWhite)) {
-            nx::nextendo::sign_out();
-            toast(tr("online.nextendo.sign_out"));
+        if (!nx::rustendo::last_error().empty()) ImGui::TextWrapped("%s", nx::rustendo::last_error().c_str());
+        if (button(tr("online.rustendo.sign_out"), kWhite)) {
+            nx::rustendo::sign_out();
+            toast(tr("online.rustendo.sign_out"));
         }
         ImGui::Separator();
         return;
     }
     ImGui::TextWrapped("%s", tr("online.rustendo.desc"));
     ImGui::TextWrapped("%s", tr("online.rustendo.requirements"));
-    const bool busy = nx::nextendo::sign_in_busy();
-    if (button(tr(busy ? "online.nextendo.signing_in" : "online.rustendo.sign_in"), kMint, !busy))
-        nx::nextendo::sign_in_start();
-    if (!nx::nextendo::last_error().empty()) ImGui::TextWrapped("%s", nx::nextendo::last_error().c_str());
+    const bool busy = nx::rustendo::sign_in_busy();
+    if (button(tr(busy ? "online.rustendo.signing_in" : "online.rustendo.sign_in"), kMint, !busy))
+        nx::rustendo::sign_in_start();
+    if (!nx::rustendo::last_error().empty()) ImGui::TextWrapped("%s", nx::rustendo::last_error().c_str());
     text_small(tr("online.rustendo.custom.desc"));
     if (ImGui::Checkbox(tr("online.rustendo.custom"), &custom)) {
         g_game_ini.set("online.rustendo.custom", custom ? "1" : "0");
@@ -3892,80 +3891,24 @@ void page_online() {
     ImGui::PushStyleColor(ImGuiCol_ChildBg, col4(kPaper));
     ImGui::BeginChild("##rows", ImVec2(0, 0), ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_NavFlattened);
     std::string mode = g_game_ini.get("online.mode", "rustendo");
-    if (mode != "local" && mode != "nextendo" && mode != "rustendo") mode = "rustendo";
+    if (mode != "local") mode = "rustendo";  // a former "nextendo" too (rustendo_client.cpp mode())
     ImGui::TextUnformatted(tr("online.mode"));
     text_small(tr("online.mode.desc"));
-    if (ImGui::RadioButton(tr("online.mode.rustendo"), mode == "rustendo")) {
-        mode = "rustendo";
-        g_game_ini.set("online.mode", mode);
-        if (!g_game_ini.save()) toast(tr("launcher.settings.save_failed"));
-    }
-    nav_item();
-    // Nextendo is unavailable for now: offered only to a player who has it chosen, so they can see it and leave.
-    if (mode == "nextendo") {
-        ImGui::RadioButton(tr("online.mode.nextendo"), true);
+    for (const char* m : {"rustendo", "local"}) {
+        if (ImGui::RadioButton(tr((std::string("online.mode.") + m).c_str()), mode == m)) {
+            mode = m;
+            g_game_ini.set("online.mode", mode);
+            if (!g_game_ini.save()) toast(tr("launcher.settings.save_failed"));
+        }
         nav_item();
     }
-    if (ImGui::RadioButton(tr("online.mode.local"), mode == "local")) {
-        mode = "local";
-        g_game_ini.set("online.mode", mode);
+    bool ping = g_game_ini.get("online.show_ping", "0") == "1";
+    if (toggle(tr("online.show_ping"), &ping)) {
+        g_game_ini.set("online.show_ping", ping ? "1" : "0");
         if (!g_game_ini.save()) toast(tr("launcher.settings.save_failed"));
     }
-    nav_item();
+    text_small(tr("online.show_ping.desc"));
     ImGui::Separator();
-    if (mode == "nextendo") {
-        nx::nextendo::set_data_root(g_build.data);
-        nx::nextendo::set_mode_override("nextendo");
-        nx::nextendo::set_client_id_override(g_game_ini.get("online.nextendo.client_id", ""));
-        const BuildContents& c = contents();  // cached: not a scan of the game folder every frame
-        if (!c.version.empty()) nx::nextendo::set_game_version(c.version);
-        static double account_read = -1.0;  // the account file again once a second (a sign-in elsewhere shows up)
-        if (const double now = ImGui::GetTime(); account_read < 0.0 || now - account_read >= 1.0)
-            account_read = now, nx::nextendo::load_account();
-        if (!nx::nextendo::version_ok_for_nextendo()) {
-            ImGui::TextWrapped("%s", tr("online.nextendo.need_303"));
-        } else {
-            auto acc = nx::nextendo::account();
-            if (acc.signed_in) {
-                ImGui::TextUnformatted(trf("online.nextendo.signed_in", acc.username).c_str());
-                if (!acc.friend_code.empty())
-                    ImGui::TextUnformatted(trf("online.nextendo.friend_code", acc.friend_code).c_str());
-                ImGui::TextWrapped("%s", tr("online.nextendo.requirements"));
-                if (button(tr("online.nextendo.sign_out"), kWhite)) {
-                    nx::nextendo::sign_out();
-                    toast(tr("online.nextendo.sign_out"));
-                }
-            } else {
-                ImGui::TextWrapped("%s", tr("online.nextendo.desc"));
-                ImGui::TextWrapped("%s", tr("online.nextendo.requirements"));
-                std::string cid = g_game_ini.get("online.nextendo.client_id", "");
-                if (cid.empty()) cid = nx::nextendo::client_id();
-                if (cid.empty()) {
-                    ImGui::TextWrapped("%s", tr("online.nextendo.need_client_id"));
-                    static char client_id_buf[128] = {};
-                    static bool loaded_cid = false;
-                    if (!loaded_cid) {
-                        loaded_cid = true;
-                        std::snprintf(client_id_buf, sizeof client_id_buf, "%s",
-                                      g_game_ini.get("online.nextendo.client_id").c_str());
-                    }
-                    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
-                    if (ImGui::InputText("##nx_client", client_id_buf, sizeof client_id_buf)) {
-                        g_game_ini.set("online.nextendo.client_id", client_id_buf);
-                        nx::nextendo::set_client_id_override(client_id_buf);
-                        if (!g_game_ini.save()) toast(tr("launcher.settings.save_failed"));
-                    }
-                    nav_item();
-                }
-                const bool busy = nx::nextendo::sign_in_busy();
-                if (button(tr(busy ? "online.nextendo.signing_in" : "online.nextendo.sign_in"), kMint, !busy))
-                    nx::nextendo::sign_in_start();
-                if (!nx::nextendo::last_error().empty())
-                    ImGui::TextWrapped("%s", nx::nextendo::last_error().c_str());
-            }
-        }
-        ImGui::Separator();
-    }
     if (mode == "rustendo") page_online_rustendo();
     bool on = g_game_ini.get("online.enabled", "0") == "1";
     bool enabled_changed = toggle(tr("online.enabled"), &on);

@@ -119,7 +119,7 @@ public class SignIn extends Activity {
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setPadding(dp(16), dp(4), dp(8), dp(4));
         TextView title = new TextView(this);
-        title.setText("Nextendo");
+        title.setText("Rustendo");
         title.setTextColor(Color.WHITE);
         title.setTextSize(18);
         bar.addView(title, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));

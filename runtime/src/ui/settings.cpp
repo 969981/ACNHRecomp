@@ -5,7 +5,6 @@
 // when the screen is narrow or portrait), each setting a row with its name and a short explanation on the left and
 // the control on the right (under them when narrow). Sizes are in design pixels times `scale` (ui.cpp).
 #include "../hle_ldn.h"
-#include "../nextendo.h"
 #include "../rustendo.h"
 #include "../online_diag.h"
 #include "../save_unlink.h"
@@ -181,10 +180,10 @@ void save_settings() {
 bool needs_restart(const std::string& key) {
     if (key.rfind("online.", 0) == 0) {
         if (key == "online.mode" || key == "online.rustendo_api" || key == "online.rustendo.custom") {
-            ::nx::nextendo::load_account();    // each server keeps its own sign-in
-            ::nx::nextendo::presence_start();  // starts once, when signed in and online; idles while not online
+            ::nx::rustendo::load_account();    // each server keeps its own sign-in
+            ::nx::rustendo::presence_start();  // starts once, when signed in and online; idles while not online
         }
-        return false;  // LDN reads online.enabled at session start; Nextendo reads mode live
+        return false;  // LDN reads online.enabled at session start; Rustendo reads mode live
     }
 #if defined(__ANDROID__)
     for (const char* k : {"video.upscaler", "video.fsr_sharpness_pct", "video.antialiasing", "video.frame_gen"})
@@ -745,32 +744,24 @@ void section(const char* key) {
 // The choice that matches the console, tagged as such ("1080p (TV mode) · console original").
 std::string console(const char* key) { return std::string(tr(key)) + " · " + tr("common.console_tag"); }
 
-// ---- Nextendo: server status and the Friends view of the Online page ------------------------------------------
+// ---- Rustendo: server status and the Friends view of the Online page ------------------------------------------
 
-namespace nxo = ::nx::nextendo;
+namespace nxo = ::nx::rustendo;
 
 // The status check runs on a worker thread (its HTTP requests take a moment); the page shows the last result.
 struct StatusCheck {
     std::mutex mu;
     std::atomic<bool> running{false};
     bool done = false;
-    bool rustendo = false;  // which server the last result is from: each has its own check
-    nxo::ServiceStatus result;
-    ::nx::rustendo::ServerStatus rustendo_result;
+    ::nx::rustendo::ServerStatus result;
 } g_status;
 
 void status_check_start() {
     if (g_status.running.exchange(true)) return;
     std::thread([] {
-        const bool rustendo = ::nx::rustendo::active();
-        nxo::ServiceStatus s;
-        ::nx::rustendo::ServerStatus rs;
-        if (rustendo) rs = ::nx::rustendo::check_status();
-        else s = nxo::check_service_status();
+        const ::nx::rustendo::ServerStatus rs = ::nx::rustendo::check_status();
         std::lock_guard lk(g_status.mu);
-        g_status.result = s;
-        g_status.rustendo_result = rs;
-        g_status.rustendo = rustendo;
+        g_status.result = rs;
         g_status.done = true;
         g_status.running = false;
     }).detach();
@@ -813,16 +804,8 @@ std::string rustendo_status_text(const ::nx::rustendo::ServerStatus& s) {
 std::string status_text() {
     if (g_status.running) return tr("online.server.checking");
     std::lock_guard lk(g_status.mu);
-    if (!g_status.done || g_status.rustendo != ::nx::rustendo::active()) return tr("online.server.desc");
-    if (g_status.rustendo) return rustendo_status_text(g_status.rustendo_result);
-    const nxo::ServiceStatus& s = g_status.result;
-    int ok = 0, total = 0;
-    std::string lines = status_line("online.server.health", s.health, false, ok, total) + "\n";
-    if (s.account) lines += status_line("online.server.account", s.account, false, ok, total) + "\n";
-    lines += status_line("online.server.game", s.game, true, ok, total);
-    if (s.players >= 0) lines += "\n" + trf("online.server.players", std::to_string(s.players));
-    const char* overall = ok == total ? "online.server.operational" : ok ? "online.server.partial" : "online.server.offline";
-    return std::string(tr(overall)) + "\n" + lines;
+    if (!g_status.done) return tr("online.server.desc");
+    return rustendo_status_text(g_status.result);
 }
 
 // Friend actions (send a request, accept, decline) run on a worker thread too; their outcome shows on the Friends view.
@@ -1017,23 +1000,22 @@ void rustendo_server_rows() {
     });
 }
 
-// Network mode: Local Only (no online server), Nextendo, or Rustendo (account, friends, server status).
+// Network mode: Local Only (no online server) or Rustendo (account, friends, server status).
 // Local Play peer visits (docs/LOCAL_PLAY.md) follow their own switch in all of them.
 void page_online() {
     const std::string mode = config_get("online.mode", "rustendo");
-    const bool rustendo = mode == "rustendo", nextendo = mode == "nextendo" || rustendo;  // nextendo: any online server
+    const bool rustendo = mode != "local";  // a former "nextendo" too (rustendo_client.cpp mode())
     const nxo::Account acc = nxo::account();
-    if (g_friends_view && nextendo && acc.signed_in) return page_friends();
+    if (g_friends_view && rustendo && acc.signed_in) return page_friends();
     g_friends_view = false;
 #if !defined(__ANDROID__)
     if (g_fix_link_view) return page_fix_link();
 #endif
     row("online.mode", tr("online.mode.desc"), [&](float w) {
         [[maybe_unused]] const float x = ImGui::GetCursorPosX();  // the control column, on the right
-        // Nextendo is unavailable for now: offered only to a player who has it chosen, so they can see it and leave.
-        Choices modes = {{"rustendo", tr("online.mode.rustendo")}, {"local", tr("online.mode.local")}};
-        if (mode == "nextendo") modes.insert(modes.begin() + 1, {"nextendo", tr("online.mode.nextendo")});
-        combo("online.mode", "rustendo", modes, w);
+        const Choices modes = {{"rustendo", tr("online.mode.rustendo")}, {"local", tr("online.mode.local")}};
+        g_row_key = "online.mode";  // as combo(), showing a former "nextendo" as Rustendo
+        combo_control(rustendo ? "rustendo" : "local", modes, w, [](const std::string& v) { store("online.mode", v); });
 #if !defined(__ANDROID__)
         // A save linked on another network (Rustendo, Pretendo, a console) refuses to load here: the red button,
         // under the dropdown in any mode, opens the page that explains the fix and runs it (save_unlink.h).
@@ -1042,19 +1024,20 @@ void page_online() {
         page_nav_item();
 #endif
     });
-    if (nextendo) {
-        section(rustendo ? "online.section.rustendo" : "online.section.nextendo");
-        if (!nxo::version_ok_for_nextendo()) {
-            ImGui::TextWrapped("%s", tr("online.nextendo.need_303"));
+    row("online.show_ping", tr("online.show_ping.desc"), [&](float w) { toggle("online.show_ping", false, w); });
+    if (rustendo) {
+        section("online.section.rustendo");
+        if (!nxo::version_ok_for_online()) {
+            ImGui::TextWrapped("%s", tr("online.rustendo.need_303"));
         } else if (acc.signed_in) {
-            std::string desc = trf("online.nextendo.signed_in", acc.username);
-            if (!acc.friend_code.empty()) desc += "\n" + trf("online.nextendo.friend_code", acc.friend_code);
+            std::string desc = trf("online.rustendo.signed_in", acc.username);
+            if (!acc.friend_code.empty()) desc += "\n" + trf("online.rustendo.friend_code", acc.friend_code);
             // the game's only sign is a generic error
-            desc += std::string("\n") + tr(rustendo ? "online.rustendo.requirements" : "online.nextendo.requirements");
+            desc += std::string("\n") + tr("online.rustendo.requirements");
             if (!nxo::last_error().empty()) desc += "\n" + nxo::last_error();  // e.g. a refused game token
-            if (rustendo && !::nx::rustendo::cloud_error().empty()) desc += "\n" + ::nx::rustendo::cloud_error();
-            row(rustendo ? "online.rustendo.account" : "online.nextendo.account", desc.c_str(), [&](float w) {
-                if (theme_button(tr("online.nextendo.sign_out"), ImVec2(w, 0))) nxo::sign_out();
+            if (!::nx::rustendo::cloud_error().empty()) desc += "\n" + ::nx::rustendo::cloud_error();
+            row("online.rustendo.account", desc.c_str(), [&](float w) {
+                if (theme_button(tr("online.rustendo.sign_out"), ImVec2(w, 0))) nxo::sign_out();
                 page_nav_item();
             });
             const nxo::FriendLists lists = nxo::friend_lists_cached();
@@ -1067,25 +1050,21 @@ void page_online() {
                 page_nav_item();
             });
         } else {
-            std::string desc = rustendo ? std::string(tr("online.rustendo.desc")) + "\n" + tr("online.rustendo.requirements")
-                                        : std::string(tr("online.nextendo.desc")) + "\n" + tr("online.nextendo.requirements");
-            if (nxo::client_id().empty()) desc += std::string("\n") + tr("online.nextendo.need_client_id");
+            std::string desc = std::string(tr("online.rustendo.desc")) + "\n" + tr("online.rustendo.requirements");
             if (!nxo::last_error().empty()) desc += "\n" + nxo::last_error();
-            row(rustendo ? "online.rustendo.account" : "online.nextendo.account", desc.c_str(), [&](float w) {
+            row("online.rustendo.account", desc.c_str(), [&](float w) {
                 const bool busy = nxo::sign_in_busy();
-                if (theme_button(tr(busy ? "online.nextendo.signing_in"
-                                        : rustendo ? "online.rustendo.sign_in" : "online.nextendo.sign_in"),
-                                 ImVec2(w, 0)) &&
+                if (theme_button(tr(busy ? "online.rustendo.signing_in" : "online.rustendo.sign_in"), ImVec2(w, 0)) &&
                     !busy)
                     nxo::sign_in_start();
                 page_nav_item();
             });
-            if (rustendo) rustendo_server_rows();
+            rustendo_server_rows();
         }
         if (const std::string code = online_last_error(); !code.empty()) {
             const OnlineProblem p = online_problem(code);
             ImGui::TextWrapped("%s", trf("online.error.last", code).c_str());
-            ImGui::TextWrapped("%s", tr(p == OnlineProblem::Login  ? (rustendo ? "online.error.login.rustendo" : "online.error.login")
+            ImGui::TextWrapped("%s", tr(p == OnlineProblem::Login  ? "online.error.login.rustendo"
                                         : p == OnlineProblem::Peer ? "online.error.peer"
                                                                    : "online.error.other"));
         }

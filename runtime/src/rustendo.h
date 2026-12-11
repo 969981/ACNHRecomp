@@ -1,8 +1,7 @@
-// Rustendo: a self-hostable server for ACNH's online play, chosen as online.mode = rustendo (an alternative to
-// Nextendo). It speaks a variant of Nextendo's account API, so sign-in, friends and presence run through nextendo.cpp,
-// which asks this file wherever Rustendo differs: its addresses, OAuth paths and scopes, account file, game token,
-// friend fields and TLS key. Island Backups (hle_olsc.cpp) and the BCAT delivery cache (hle_bcat.cpp) are Rustendo's
-// alone and live here.
+// Rustendo: a self-hostable server for ACNH's online play, chosen as online.mode = rustendo. Sign-in, friends and
+// presence run through the online client in rustendo_client.cpp, which asks this file for what is Rustendo's own: its
+// addresses, OAuth paths and scopes, account file, game token, friend fields and TLS key. Island Backups
+// (hle_olsc.cpp) and the BCAT delivery cache (hle_bcat.cpp) live here too.
 //
 // The live server: website https://rustendo.network (browser sign-in, API), game servers 188.40.72.254, second NAT
 // check 188.40.72.239. With
@@ -13,7 +12,7 @@
 #include <string>
 #include <vector>
 
-#include "nextendo.h"
+#include "rustendo_client.h"
 
 namespace nx::rustendo {
 
@@ -26,11 +25,11 @@ std::string api();        // the website: https://rustendo.network, or the custo
 std::string server_ip();  // where the Nintendo names go (RUSTENDO_SERVER_IP / online.rustendo.server)
 std::string nat_ip();     // second NAT-check address (RUSTENDO_NAT_IP / online.rustendo.nat)
 std::string client_id();  // the live server's registered app id; any name on a custom server
-// Its own sign-in file under the data root, apart from Nextendo's and the live server's apart from a custom one's,
+// Its own sign-in file under the data root, the live server's apart from a custom one's,
 // so switching never sends one server's tokens to another.
 const char* account_file();
 
-// Where its account API differs from Nextendo's.
+// Its account API.
 constexpr const char* kAuthorizePath = "/oauth/authorize";
 constexpr const char* kTokenPath = "/oauth/token";
 constexpr const char* kUserInfoPath = "/api/me";
@@ -42,11 +41,13 @@ constexpr const char* kTlsPinsKey = "online.rustendo.tls_pins";  // config: a cu
 
 // GET /api/game/id-token: the game's id_token, signed by the server, kept in a.nex_token (baas_id_token hands it to
 // the game as is). False with error set when refused.
-bool fetch_id_token(nextendo::Account& a, std::string& error);
-// A friend entry's Rustendo fields: baas_id, and "playing"/"online_play" in place of Nextendo's presence object.
-void read_friend(const std::string& obj, nextendo::Friend& f);
+bool fetch_id_token(Account& a, std::string& error);
+// A friend entry's Rustendo fields: baas_id, and "playing"/"online_play" for its presence.
+void read_friend(const std::string& obj, Friend& f);
+// Blocking (a worker thread): send a request by friend code, or answer one (by friend code, from the request list).
+// `message` is what to show the player.
 bool send_friend_request(const std::string& friend_code, std::string& message);
-bool answer_friend_request(uint64_t pid, bool accept, std::string& message);  // by friend code, from the request list
+bool answer_friend_request(uint64_t pid, bool accept, std::string& message);
 // A game-server key (sha256 of the public key, base64) the server vouches for: the live server's built-in one, else
 // one its website announces at GET /api/tls-pins over HTTPS (asked when a key is refused: blocking HTTP).
 bool pinned(const std::string& key);

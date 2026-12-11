@@ -1,7 +1,6 @@
-// nn::friends: empty / not-linked offline; when signed into Nextendo, the friend list comes from the account API
-// (nextendo.cpp caches it). ACNH matches the network service account id each player announces against these
-// entries (best friends, letters, visits), so an entry carries the id that friend announces: their baasUserID ("nsa")
-// when both accounts have one (linked to a console), else the pid (friend_id below).
+// nn::friends: empty / not-linked offline; when signed into Rustendo, the friend list comes from the account API
+// (rustendo_client.cpp caches it). ACNH matches the network service account id each player announces against these
+// entries (best friends, letters, visits), so an entry carries the id that friend announces: the pid (friend_id below).
 #include <cstring>
 #include <vector>
 
@@ -9,7 +8,6 @@
 #include <nx/runtime.h>
 
 #include "kernel.h"
-#include "nextendo.h"
 #include "rustendo.h"
 #include "types/friends.h"
 
@@ -52,18 +50,14 @@ void AsyncGetSystemEvent(CPU& c) {
     c.x[0] = kOk;
 }
 
-// The id this friend's game announces, which ACNH matches against: their baasUserID only when ours is known too (both
-// sides are then linked to a console and announce it); otherwise every Nextendo client announces its pid.
-uint64_t friend_id(const nextendo::Friend& f) {
-    if (rustendo::active()) return f.pid;  // as network_service_account_id(): the NEX pid on Rustendo
-    return f.nsa && nextendo::account().nsa ? f.nsa : f.pid;
+// The id this friend's game announces, which ACNH matches against: as network_service_account_id(), the NEX pid.
+uint64_t friend_id(const rustendo::Friend& f) { return f.pid; }
+
+bool same_game(const rustendo::Friend& f) {
+    return f.status != kOffline && std::strtoull(f.app_id.c_str(), nullptr, 16) == rustendo::kAcnhTitleId;
 }
 
-bool same_game(const nextendo::Friend& f) {
-    return f.status != kOffline && std::strtoull(f.app_id.c_str(), nullptr, 16) == nextendo::kAcnhTitleId;
-}
-
-void write_friend(FriendEntry* out, uint64_t uid, const nextendo::Friend& f) {
+void write_friend(FriendEntry* out, uint64_t uid, const rustendo::Friend& f) {
     std::memset(out, 0, sizeof *out);
     if (uid) std::memcpy(out->uid, reinterpret_cast<const void*>(uid), 16);
     out->network_service_account_id = friend_id(f);
@@ -77,7 +71,7 @@ void write_friend(FriendEntry* out, uint64_t uid, const nextendo::Friend& f) {
     out->valid = 1;
 }
 
-bool passes(const FriendFilter* filter, const nextendo::Friend& f) {
+bool passes(const FriendFilter* filter, const rustendo::Friend& f) {
     if (!filter) return true;
     if (filter->presence == 1 && f.status != 1) return false;
     if (filter->presence == 2 && f.status != 2) return false;
@@ -89,14 +83,14 @@ bool passes(const FriendFilter* filter, const nextendo::Friend& f) {
 
 // GetFriendList(int* count, Friend* out, const Uid&, int offset, int max, const FriendFilter&)
 void GetFriendList(CPU& c) {
-    if (!nextendo::online_services_active()) return empty_list(c);
+    if (!rustendo::online_services_active()) return empty_list(c);
     const uint64_t out_count = c.x[0], uid = c.x[2];
     auto* out = as<FriendEntry>(c.x[1]);
     const auto* filter = as<const FriendFilter>(c.x[5]);
     const int offset = int(c.x[3]) < 0 ? 0 : int(c.x[3]);
     const int max = int(c.x[4]) < 0 ? 0 : int(c.x[4]);
-    std::vector<nextendo::Friend> list;
-    for (const auto& f : nextendo::friends_cached())
+    std::vector<rustendo::Friend> list;
+    for (const auto& f : rustendo::friends_cached())
         if (passes(filter, f)) list.push_back(f);
     int written = 0;
     for (int i = offset; i < int(list.size()) && written < max; i++, written++)
@@ -112,7 +106,7 @@ void UpdateFriendInfo(CPU& c) {
     const uint64_t uid = c.x[1];
     const auto* ids = as<const uint64_t>(c.x[2]);
     const int count = int(c.x[3]);
-    const auto list = nextendo::online_services_active() ? nextendo::friends_cached() : std::vector<nextendo::Friend>{};
+    const auto list = rustendo::online_services_active() ? rustendo::friends_cached() : std::vector<rustendo::Friend>{};
     for (int i = 0; out && ids && i < count; i++) {
         std::memset(&out[i], 0, sizeof out[i]);
         for (const auto& f : list)
@@ -124,25 +118,25 @@ void UpdateFriendInfo(CPU& c) {
 // EnsureFriendListAvailable(AsyncContext*, const Uid&): fetches the list now, so the GetFriendList after the
 // context's event (signaled at once, AsyncGetSystemEvent) sees it.
 void EnsureFriendListAvailable(CPU& c) {
-    if (!nextendo::online_services_active()) return not_linked(c);
-    nextendo::friends_refresh_blocking();
+    if (!rustendo::online_services_active()) return not_linked(c);
+    rustendo::friends_refresh_blocking();
     ok(c);
 }
 
 // ShowUserDetailInfo / StartSendingFriendRequest open system applets the runtime does not run. Friend requests go
-// through the Nextendo site or app; report success so the game carries on.
+// through the Rustendo site or the Online page; report success so the game carries on.
 void online_ok(CPU& c) {
-    if (!nextendo::online_services_active()) return not_linked(c);
+    if (!rustendo::online_services_active()) return not_linked(c);
     ok(c);
 }
 
 void DeclareOpen(CPU& c) {
-    nextendo::presence_set_playing(true);
+    rustendo::presence_set_playing(true);
     ok(c);
 }
 
 void DeclareClose(CPU& c) {
-    nextendo::presence_set_playing(false);
+    rustendo::presence_set_playing(false);
     ok(c);
 }
 

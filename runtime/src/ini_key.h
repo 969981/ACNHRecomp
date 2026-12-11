@@ -17,7 +17,7 @@ inline std::string ini_full_key(const std::string& section, const std::string& k
     }
     if (k.find('.') == std::string::npos) return section + "." + k;
     if (section == "input" && (k.rfind("key.", 0) == 0 || k.rfind("key2.", 0) == 0)) return "input." + k;
-    // Saving splits online.nextendo.tls_pins into nextendo.tls_pins under [online]: a dotted key is full only when it
+    // Saving splits online.rustendo.tls_pins into rustendo.tls_pins under [online]: a dotted key is full only when it
     // starts with a top-level group.
     // shortcut: the groups config_get uses today; add one here when a new top-level group appears.
     static const char* const kGroups[] = {"audio", "controls", "discord", "game", "input",

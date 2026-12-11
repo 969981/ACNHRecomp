@@ -1,10 +1,10 @@
-// nn::ssl for Nextendo Online: TLS client connections run here with Mbed TLS over the host sockets of
-// hle_hostnet.cpp, instead of the console's ssl service. The game reaches it through the C API (libcurl:
-// nnsslConnection*) and a few C++ calls (NEX: nn::ssl::Context). The Nextendo servers present certificates for
-// Nintendo's hostnames that no trust store accepts (self-signed, or from Nextendo's own CA), so instead of a chain
-// the server's public key is checked against the keys Nextendo's game servers use (nextendo_peer_pinned; Rustendo's: rustendo.h): a
-// connection whose key is not one of them is closed before the game sends anything, so its tokens never reach a
-// stranger in the middle. Every name the game contacts is redirected to Nextendo, so nothing else needs to pass.
+// nn::ssl for Rustendo: TLS client connections run here with Mbed TLS over the host sockets of hle_hostnet.cpp,
+// instead of the console's ssl service. The game reaches it through the C API (libcurl: nnsslConnection*) and a few
+// C++ calls (NEX: nn::ssl::Context). The servers present certificates for Nintendo's hostnames that no trust store
+// accepts (from Rustendo's own CA), so instead of a chain the server's public key is checked against the keys
+// Rustendo's game servers use (peer_pinned; the keys: rustendo.h): a connection whose key is not one of them is closed
+// before the game sends anything, so its tokens never reach a stranger in the middle. Every name the game contacts is
+// redirected to Rustendo, so nothing else needs to pass.
 //
 // Object layouts, read from the SDK: nn::ssl::Context holds its context id at +0; nn::ssl::Connection holds its
 // connection id at +0 and its context id at +8. The SDK's own getters read those fields, so Create writes them.
@@ -38,8 +38,9 @@
 
 #include "config.h"
 #include "hle_hostnet.h"
+#include "host_ping.h"
 #include "ldn_net.h"
-#include "nextendo.h"
+#include "nex_watch.h"
 #include "rustendo.h"
 #include "online_diag.h"
 #include "platform.h"
@@ -49,8 +50,8 @@ namespace nx {
 
 void npns_observe_request(const std::string& host, const uint8_t* p, size_t n);  // hle_npns.cpp
 
-// One RNG for every connection and the id_token signer (nextendo_token.cpp), serialized here as well. Mbed TLS is
-// built with its threading layer (runtime/src/mbedtls/nx_mbedtls_config.h): on Windows its mutexes are SRW locks.
+// One RNG for every connection, serialized here as well. Mbed TLS is built with its threading layer
+// (runtime/src/mbedtls/nx_mbedtls_config.h): on Windows its mutexes are SRW locks.
 namespace {
 
 #if defined(_WIN32)
@@ -95,17 +96,6 @@ bool tls_ready() {
     return ok;
 }
 
-// The public keys (SHA-256 of the DER SubjectPublicKeyInfo, base64) of Nextendo's game servers as of November 2026:
-// the island services, NEX (authentication and secure servers share one), and the NookLink service (issued by
-// Nextendo's CA). More can be added without a rebuild, in case Nextendo changes a key: comma-separated in
-// online.nextendo.tls_pins (config.ini) or NEXTENDO_TLS_PINS. NEXTENDO_TLS_PINS=any turns the check off, for a
-// developer's own test server.
-static const char* const kNextendoPins[] = {
-    "Arqg+TyNT5zPJ5G0ysgg4Ernyi/UYdc7gWGeNP+VuSU=",  // api.hac.lp1.acbaa.srv.nintendo.net
-    "0uc4jkjuMM++z761IodPLMa4X3qhEFxXZp88Kqhfsw4=",  // g2ee2e300-lp1.s.n.srv.nintendo.net (:443 and :60007)
-    "6yJjGQLydiGDaOWd+sc/ZWv4ORw1bmw38HkEnbQNWW8=",  // api-lp1.znc.srv.nintendo.net
-};
-
 std::string spki_sha256_b64(const mbedtls_x509_crt& crt) {
     unsigned char der[4096];
     const int n = mbedtls_pk_write_pubkey_der(const_cast<mbedtls_pk_context*>(&crt.pk), der, sizeof der);
@@ -118,23 +108,16 @@ std::string spki_sha256_b64(const mbedtls_x509_crt& crt) {
     return std::string(reinterpret_cast<char*>(b64), len);
 }
 
-bool nextendo_peer_pinned(const mbedtls_ssl_context* ssl, const std::string& host) {
-    const bool rustendo = rustendo::active();  // its keys: rustendo.h
-    std::string extra = config_get(rustendo ? rustendo::kTlsPinsKey : "online.nextendo.tls_pins", "");
-    const char* env_pins = std::getenv("NEXTENDO_TLS_PINS");
-    // "any" as the whole variable only: a pin is base64 and may start with those letters (config.ini can't turn it off)
-    if (env_pins && std::strcmp(env_pins, "any") == 0) return true;
-    if (env_pins && env_pins[0]) extra = std::string(env_pins) + "," + extra;
+// The server's key is Rustendo's (rustendo.h) or one listed in online.rustendo.tls_pins (a custom server's).
+bool peer_pinned(const mbedtls_ssl_context* ssl, const std::string& host) {
+    const std::string extra = config_get(rustendo::kTlsPinsKey, "");
     const mbedtls_x509_crt* crt = mbedtls_ssl_get_peer_cert(ssl);
     const std::string key = crt ? spki_sha256_b64(*crt) : std::string();
     if (key.empty()) {
         log("ssl: %s: no server certificate; refused", server_label(host).c_str());
         return false;
     }
-    if (rustendo && rustendo::pinned(key)) return true;
-    if (!rustendo)
-        for (const char* pin : kNextendoPins)
-            if (key == pin) return true;
+    if (rustendo::pinned(key)) return true;
     for (size_t i = 0; i <= extra.size();) {
         size_t e = extra.find(',', i);
         if (e == std::string::npos) e = extra.size();
@@ -144,9 +127,8 @@ bool nextendo_peer_pinned(const mbedtls_ssl_context* ssl, const std::string& hos
         if (!pin.empty() && pin == key) return true;
         i = e + 1;
     }
-    log("ssl: %s: the server's key (sha256/%s) is not %s's; refused%s", server_label(host).c_str(), key.c_str(),
-        rustendo ? "Rustendo" : "Nextendo",
-        rustendo && rustendo::custom() ? " (add it to online.rustendo.tls_pins for a custom server)" : "");
+    log("ssl: %s: the server's key (sha256/%s) is not Rustendo's; refused%s", server_label(host).c_str(), key.c_str(),
+        rustendo::custom() ? " (add it to online.rustendo.tls_pins for a custom server)" : "");
     return false;
 }
 
@@ -182,6 +164,7 @@ struct Conn {
     bool game_api = false;        // the game itself named its API server (not a name found from the address)
     int trace = 0;                // its entry in g_conn_trace, 0 before the first handshake call
     std::vector<uint8_t> peeked;  // plaintext Peek took off the TLS layer, handed out first by Read
+    NexWatch nex{host_ping_set_online_host};  // the island host this player joins, for the ping overlay
     const char* alpn_list[2] = {"http/1.1", nullptr};
 
     Conn() {
@@ -297,7 +280,7 @@ bool configure(Conn& c) {
     // an HTTP/1.1 upgrade; offering h2 lets a server pick a protocol the game's client then reads as garbage.
     if (c.alpn_requested) mbedtls_ssl_conf_alpn_protocols(&c.conf, c.alpn_list);
     if (mbedtls_ssl_setup(&c.ssl, &c.conf) != 0) return false;
-    // SNI routes the connection at Nextendo's proxy: the name the game set, else the one its address was resolved
+    // SNI routes the connection at the server's proxy: the name the game set, else the one its address was resolved
     // from (a connection opened by IP).
     c.game_api = c.host == kGameApiHost;
     std::string sni = c.host;
@@ -306,7 +289,7 @@ bool configure(Conn& c) {
         sockaddr_in peer{};
         socklen_t l = sizeof peer;
         if (s != kBadSock && getpeername(s, reinterpret_cast<sockaddr*>(&peer), &l) == 0)
-            sni = nextendo::host_for_ip(peer.sin_addr.s_addr);
+            sni = rustendo::host_for_ip(peer.sin_addr.s_addr);
     }
     if (!sni.empty() && !is_ip_literal(sni)) mbedtls_ssl_set_hostname(&c.ssl, sni.c_str());
     mbedtls_ssl_set_bio(&c.ssl, &c, bio_send, bio_recv, nullptr);
@@ -327,7 +310,7 @@ uint32_t handshake(Conn& c) {
         if (r != MBEDTLS_ERR_SSL_WANT_READ && r != MBEDTLS_ERR_SSL_WANT_WRITE) log_tls_error("handshake", c, r);
         return map_error(r);
     }
-    if (!nextendo_peer_pinned(&c.ssl, c.host)) {  // before the game writes anything on it
+    if (!peer_pinned(&c.ssl, c.host)) {  // before the game writes anything on it
         c.refused = true;
         {
             std::lock_guard lk(g_conn_trace_mu);
@@ -384,6 +367,7 @@ int tls_read(Conn& c, uint8_t* buf, size_t n) {
             trace_end(c, "read error " + tls_error(r));  // here for Peek too
         if (r == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) return 0;
         if (r > 0) {
+            c.nex.received(buf, size_t(r));
             int status;
             std::string request;
             {
@@ -406,7 +390,7 @@ void Ok(CPU& c) { c.x[0] = kOk; }
 // Context::Create(this, SslVersion)
 void ContextCreate(CPU& c) {
     if (!c.x[0]) return void(c.x[0] = kBadObject);
-    if (!nextendo::online_services_active()) return void(c.x[0] = kNoSocket);  // offline: as before, no TLS at all
+    if (!rustendo::online_services_active()) return void(c.x[0] = kNoSocket);  // offline: no TLS at all
     st<uint64_t>(c.x[0], g_next_id++);
     c.x[0] = kOk;
 }
@@ -462,6 +446,7 @@ void ConnectionDestroy(CPU& c) {
     if (conn) {
         trace_end(*conn, "closed by the game");
         note_unanswered(*conn);
+        conn->nex.closed();
     }
     if (conn && conn->handshaken) mbedtls_ssl_close_notify(&conn->ssl);
     st<uint64_t>(obj, 0);
@@ -607,6 +592,7 @@ void Write(CPU& c) {
         return void(c.x[0] = map_error(r));
     }
     if (r > 0) {
+        k.nex.sent(buf, size_t(r));
         // The word only where it is the kind of request: the game's server, and no request, now or before this one,
         // that was sent while another waited (these bytes could be its body, and its answer taken for this one's).
         std::lock_guard lk(g_conn_trace_mu);

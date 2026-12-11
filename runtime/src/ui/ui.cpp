@@ -34,6 +34,7 @@
 #include <nx/runtime.h>
 
 #include "config.h"
+#include "host_ping.h"
 #include "mods.h"
 #include "platform.h"
 #include "ui/i18n.h"
@@ -506,6 +507,22 @@ void draw_fps_overlay(float scale) {
     if (gen[0]) dl->AddText(ImVec2(p0.x + pad.x + fs.x, p0.y + pad.y), IM_COL32(255, 236, 140, 245), gen);
 }
 
+// The round trip to the visited island's host (host_ping.h), as the FPS counter and under it when that is shown too.
+void draw_ping_overlay(float scale, int ms, bool below_fps) {
+    char text[32];
+    if (ms >= 0) std::snprintf(text, sizeof text, host_ping_near() ? "~%d ms" : "%d ms", ms);  // ~: a router near it
+    else std::snprintf(text, sizeof text, "- ms");  // the host's router does not answer ICMP
+    const ImVec2 ts = ImGui::CalcTextSize(text);
+    const ImVec2 pad(10.0f * scale, 5.0f * scale);
+    const float margin = 12.0f * scale, h = ts.y + pad.y * 2.0f;
+    const float top = margin + (below_fps ? h + 6.0f * scale : 0.0f);
+    const ImVec2 p1(ImGui::GetIO().DisplaySize.x - margin, top + h);
+    const ImVec2 p0(p1.x - ts.x - pad.x * 2.0f, top);
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    dl->AddRectFilled(p0, p1, IM_COL32(20, 18, 15, 190), 8.0f * scale);
+    dl->AddText(ImVec2(p0.x + pad.x, p0.y + pad.y), IM_COL32(255, 252, 240, 245), text);
+}
+
 }  // namespace
 
 void ui_vulkan_ready(PFN_vkGetInstanceProcAddr gipa, VkInstance instance, VkPhysicalDevice physical, VkDevice device,
@@ -631,6 +648,8 @@ void ui_record(VkCommandBuffer cb, VkImage image, VkFormat format, VkExtent2D ex
     if (hint_t > 8.0f) g_first_hint = false;
     const bool hint = g_first_hint && pic;
     const bool show_fps = config_show_fps();
+    const int ping_ms = config_show_ping() ? host_ping_ms() : kPingNotVisiting;
+    const bool show_ping = ping_ms != kPingNotVisiting;
     static bool was_visible = false;
     static clock::time_point opened_at;
     const bool visible = g_visible.load();
@@ -640,7 +659,9 @@ void ui_record(VkCommandBuffer cb, VkImage image, VkFormat format, VkExtent2D ex
     const float notice_t = g_notice_ns ? float(now_ns - g_notice_ns) / 1e9f : -1.0f;
     const bool notice = notice_t >= 0 && notice_t < g_notice_seconds;
     const bool mods = mods_have_ui();
-    if ((!visible && !hint && !show_fps && !g_hdr_panel && !notice && !mods) || !extent.width || !extent.height) return;
+    if ((!visible && !hint && !show_fps && !show_ping && !g_hdr_panel && !notice && !mods) || !extent.width ||
+        !extent.height)
+        return;
     if (!init_imgui(format)) return;
     ImGuiIO& io = ImGui::GetIO();
     float scale = theme_scale(up_w, up_h);
@@ -688,6 +709,7 @@ void ui_record(VkCommandBuffer cb, VkImage image, VkFormat format, VkExtent2D ex
     if (show_fps) {
         draw_fps_overlay(scale);
     }
+    if (show_ping) draw_ping_overlay(scale, ping_ms, show_fps);
     ImGui::PopFont();
     ImGui::Render();
     ImDrawData* dd = ImGui::GetDrawData();

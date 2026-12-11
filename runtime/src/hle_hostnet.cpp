@@ -1,12 +1,11 @@
-// Real host sockets for Nextendo Online (NEX, Pia, HTTPS). LDN keeps using hle_vsock virtual datagrams.
+// Real host sockets for Rustendo (NEX, Pia, HTTPS). LDN keeps using hle_vsock virtual datagrams.
 // The guest sees the Switch's ABI: BSD socket option numbers, Linux errno values, sockaddr {len, family, port be,
 // addr be}, pollfd {int fd; s16 events; s16 revents}. Everything below translates between that and the host.
 #include "hle_hostnet.h"
 
 #include "ldn_net.h"
-#include "nextendo.h"
-#include "online_diag.h"
 #include "rustendo.h"
+#include "online_diag.h"
 
 #include <algorithm>
 #include <array>
@@ -75,7 +74,7 @@ struct UdpStats {
     };
     static constexpr size_t kMaxPeers = 16;
     std::mutex mu;
-    uint32_t nat1 = 0, nat2 = 0;  // Nextendo's NAT-check addresses
+    uint32_t nat1 = 0, nat2 = 0;  // the server's NAT-check addresses
     bool kept = false;            // on the host socket of a closed one (Parked)
     std::vector<Peer> peers;
     Peer others{0};
@@ -331,8 +330,8 @@ void write_sockaddr(uint64_t addr, uint64_t plen, const sockaddr_in& in) {
 // changes: plain IPv4 sockets, as before.
 
 bool dual_stack() {
-    static const bool on = nextendo::server_ip().find(':') != std::string::npos ||
-                           nextendo::nat_ip().find(':') != std::string::npos;
+    static const bool on = rustendo::server_ip().find(':') != std::string::npos ||
+                           rustendo::nat_ip().find(':') != std::string::npos;
     return on;
 }
 
@@ -410,19 +409,16 @@ uint64_t resolver_slot() {
     return a;
 }
 
-// The online server the game's names are redirected to, for the log.
-const char* server_name() { return rustendo::active() ? "Rustendo" : "Nextendo"; }
-
-// IPv4 for a hostname, with the Nextendo redirect applied. False: unknown host.
+// IPv4 for a hostname, with the Rustendo redirect applied. False: unknown host.
 bool resolve_host(const std::string& host, uint32_t& ip_be) {
     std::string redirected;
-    if (nextendo::redirect_host(host, redirected)) {
+    if (rustendo::redirect_host(host, redirected)) {
         in6_addr v6{};
         ip_be = redirected.find(':') != std::string::npos && inet_pton(AF_INET6, redirected.c_str(), &v6) == 1
                     ? placeholder_for(v6)
                     : inet_addr(redirected.c_str());
-        nextendo::remember_sni(ip_be, host);
-        log("hostnet: %s -> %s (%s)", host.c_str(), redirected.c_str(), server_name());
+        rustendo::remember_sni(ip_be, host);
+        log("hostnet: %s -> %s (Rustendo)", host.c_str(), redirected.c_str());
         return true;
     }
     net_init();
@@ -431,7 +427,7 @@ bool resolve_host(const std::string& host, uint32_t& ip_be) {
     if (getaddrinfo(host.c_str(), nullptr, &hints, &res) != 0 || !res) return false;
     ip_be = reinterpret_cast<sockaddr_in*>(res->ai_addr)->sin_addr.s_addr;
     freeaddrinfo(res);
-    nextendo::remember_sni(ip_be, host);
+    rustendo::remember_sni(ip_be, host);
     return true;
 }
 
@@ -486,7 +482,7 @@ void hostnet_local_play_ended() { g_local_ended_ms = std::max<int64_t>(log_ms(),
 
 bool hostnet_error_is_online() { return hostnet_active() && !local_play_error(g_local_ended_ms, log_ms()); }
 
-bool hostnet_active() { return nextendo::online_services_active() && !ldn_enabled(); }
+bool hostnet_active() { return rustendo::online_services_active() && !ldn_enabled(); }
 
 bool hostnet_owns_fd(int fd) { return lookup(fd) != kBadSock; }
 
@@ -521,8 +517,8 @@ void hostnet_Socket(CPU& c) {
     if (type == kSockDgram) {
         set_nonblocking(s, true);
         h->udp = std::make_shared<UdpStats>();
-        h->udp->nat1 = ntohl(inet_addr(nextendo::server_ip().c_str()));
-        h->udp->nat2 = ntohl(inet_addr(nextendo::nat_ip().c_str()));
+        h->udp->nat1 = ntohl(inet_addr(rustendo::server_ip().c_str()));
+        h->udp->nat2 = ntohl(inet_addr(rustendo::nat_ip().c_str()));
     }
     std::lock_guard lk(g_mu);
     for (int i = 0; i < kMaxSocks; i++) {
@@ -689,8 +685,8 @@ void report_udp(UdpStats& u, const sockaddr_in& me, const char* when, bool limit
     std::string who;
     for (const UdpStats::Peer& p : peers) {
         who += who.empty() ? "" : "; ";
-        who += !p.ip ? "other addresses" : p.ip == u.nat1 ? std::string(server_name()) + "'s server" : p.ip == u.nat2
-            ? std::string(server_name()) + "'s second NAT address" : masked_address(p.ip);
+        who += !p.ip ? "other addresses" : p.ip == u.nat1 ? "Rustendo's server" : p.ip == u.nat2
+            ? "Rustendo's second NAT address" : masked_address(p.ip);
         who += " " + std::to_string(p.sent) + " sent, " + std::to_string(p.received) + " received";
     }
     std::string error;
@@ -1154,7 +1150,7 @@ uint32_t interface_ip_toward(const char* target) {
 
 uint32_t hostnet_local_ip() {
     net_init();
-    const std::string server = nextendo::server_ip();
+    const std::string server = rustendo::server_ip();
     // An IPv6 server says nothing about the IPv4 interface Pia reports: ask toward the internet instead.
     const uint32_t ip = interface_ip_toward(server.find(':') != std::string::npos ? "8.8.8.8" : server.c_str());
     // A server on this computer (Rustendo on 127.0.0.1) would make the console's address loopback, which Pia never

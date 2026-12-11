@@ -1,5 +1,5 @@
 // HTTPS via curl on PATH (Windows 10+, macOS, Linux) — same pattern as launcher/desktop.cpp.
-#include "nextendo_http.h"
+#include "rustendo_http.h"
 
 #include "platform.h"
 
@@ -24,7 +24,7 @@
 extern char** environ;
 #endif
 
-namespace nx::nextendo {
+namespace nx::rustendo {
 
 namespace {
 
@@ -146,7 +146,7 @@ HttpResponse http_request(const std::string& method, const std::string& url,
     if (!content_type.empty()) h.emplace_back("Content-Type", content_type);
     if (!plat::https_request(method, url, h, body, r.status, r.body, r.error) && r.error.empty())
         r.error = "the request failed";
-    if (r.status == 0 && r.error.empty()) r.error = "no response from Nextendo";
+    if (r.status == 0 && r.error.empty()) r.error = "no response from Rustendo";
     return r;
 #endif
     const std::string body_path = temp_path("nx_http_body_");
@@ -204,8 +204,8 @@ HttpResponse http_request(const std::string& method, const std::string& url,
         r.error = "curl failed (exit " + std::to_string(exit_code) + ")";
         return r;
     }
-    if (r.status == 0) r.error = "no response from Nextendo";
+    if (r.status == 0) r.error = "no response from Rustendo";
     return r;
 }
 
-}  // namespace nx::nextendo
+}  // namespace nx::rustendo

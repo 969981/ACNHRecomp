@@ -28,7 +28,6 @@
 
 #include <nx/runtime.h>
 
-#include "nextendo.h"
 #include "rustendo.h"
 #include "platform.h"
 
@@ -61,7 +60,7 @@ std::map<uint64_t, std::pair<std::string, File>> g_files;  // DeliveryCacheFile 
 
 fs::path cache_dir() {
     char id[17];
-    std::snprintf(id, sizeof id, "%016llx", (unsigned long long)nextendo::kAcnhTitleId);
+    std::snprintf(id, sizeof id, "%016llx", (unsigned long long)rustendo::kAcnhTitleId);
     return fs::u8path(plat::data_root()) / "bcat" / id;
 }
 
@@ -97,7 +96,7 @@ std::vector<rustendo::BcatFile> read_index(const fs::path& dir) {
 
 void load_cache() {
     std::map<std::string, std::vector<File>> cache;
-    // Off Rustendo the cache stays empty: files an earlier Rustendo session synced are not Nextendo's or Local's.
+    // Off Rustendo the cache stays empty: files an earlier Rustendo session synced are not Local's.
     if (rustendo::active())
         for (const auto& f : read_index(cache_dir())) {
             File e{f.name, f.size, {}};
@@ -116,7 +115,7 @@ void sync() {
     if (!rustendo::active()) return;
     std::vector<rustendo::BcatFile> list;
     std::string err;
-    if (!rustendo::bcat_list(nextendo::kAcnhTitleId, list, err)) {
+    if (!rustendo::bcat_list(rustendo::kAcnhTitleId, list, err)) {
         log("bcat: cannot reach Rustendo (%s): the last synced delivery cache is used", err.c_str());
         return;
     }
@@ -135,7 +134,7 @@ void sync() {
         const auto it = old.find(f.directory + "/" + f.name);
         if (it == old.end() || it->second != f.digest || !fs::copy_file(dir / f.directory / f.name, to, ec)) {
             std::string bytes;
-            if (!rustendo::bcat_get(nextendo::kAcnhTitleId, f.directory, f.name, bytes, err)) {
+            if (!rustendo::bcat_get(rustendo::kAcnhTitleId, f.directory, f.name, bytes, err)) {
                 log("bcat: cannot download %s/%s (%s): the last synced delivery cache is used", f.directory.c_str(),
                     f.name.c_str(), err.c_str());
                 fs::remove_all(next, ec);

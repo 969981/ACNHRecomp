@@ -1,7 +1,8 @@
-// Nextendo mode, account session, DNS redirect classification, BAAS helpers.
-#include "nextendo.h"
+// The online mode, the Rustendo account session (rustendo.h has where Rustendo itself differs), DNS redirect
+// classification.
+#include "rustendo_client.h"
 
-#include "nextendo_http.h"
+#include "rustendo_http.h"
 #include "ldn_net.h"
 #include "rustendo.h"
 
@@ -51,7 +52,7 @@ void log(const char* fmt, ...);
 #include <SDL3/SDL.h>
 #endif
 
-namespace nx::nextendo {
+namespace nx::rustendo {
 
 // Defined below; used from sign_in_start.
 bool fetch_nex_token();
@@ -65,7 +66,6 @@ std::string g_game_version;
 std::string g_last_error;
 std::string g_data_root_override;
 std::string g_mode_override;
-std::string g_client_id_override;
 std::atomic<bool> g_sign_in_busy{false};
 std::unordered_map<uint32_t, std::string> g_ip_host;
 
@@ -224,9 +224,8 @@ std::string data_root() {
 #endif
 }
 
-std::string account_path() {
-    return rustendo::active() ? data_root() + "/" + rustendo::account_file() : data_root() + "/nextendo_account.json";
-}
+// Local mode has no account: the game sees the same network service account id as a player never signed in.
+std::string account_path() { return rustendo::active() ? data_root() + "/" + rustendo::account_file() : ""; }
 
 }  // namespace
 
@@ -362,10 +361,9 @@ bool oauth_listen(const std::string& expect_state, std::string& code_out, int ti
         return false;
     }
     buf[n] = 0;
-    const std::string ok = std::string("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
-                                       "Connection: close\r\n\r\n<!doctype html><html><body><p>Signed in to ") +
-                           (rustendo::active() ? "Rustendo" : "Nextendo") +
-                           ". You can close this window and return to Project Dodo.</p></body></html>";
+    const std::string ok = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n"
+                           "<!doctype html><html><body><p>Signed in to Rustendo. You can close this window and return "
+                           "to Project Dodo.</p></body></html>";
     send(client, ok.data(), int(ok.size()), MSG_NOSIGNAL);
     sock_close(client);
     std::string req(buf);
@@ -405,8 +403,8 @@ bool oauth_listen(const std::string& expect_state, std::string& code_out, int ti
     if (code.empty()) {
         // access_denied: the permissions were refused, or (Android) the sign-in screen was closed
         set_error(error == "access_denied" ? "Sign-in was cancelled."
-                  : !oauth_error_code(error).empty() ? "Nextendo refused the sign-in (" + oauth_error_code(error) + ")."
-                  : !error.empty()                   ? "Nextendo refused the sign-in."
+                  : !oauth_error_code(error).empty() ? "Rustendo refused the sign-in (" + oauth_error_code(error) + ")."
+                  : !error.empty()                   ? "Rustendo refused the sign-in."
                                           : "OAuth callback missing authorization code.");
         return false;
     }
@@ -419,7 +417,7 @@ bool oauth_listen(const std::string& expect_state, std::string& code_out, int ti
 }
 
 bool exchange_token(const std::string& form, Account& out) {
-    auto r = http_request("POST", api_base() + (rustendo::active() ? rustendo::kTokenPath : "/api/oauth/token"),
+    auto r = http_request("POST", api() + rustendo::kTokenPath,
                           {{"X-Nextendo-Client-Id", client_id()}, {"Accept", "application/json"}}, form,
                           "application/x-www-form-urlencoded");
     if (r.status != 200) {
@@ -439,7 +437,7 @@ bool exchange_token(const std::string& form, Account& out) {
         set_error("token response missing access_token");
         return false;
     }
-    auto ui = http_request("GET", api_base() + (rustendo::active() ? rustendo::kUserInfoPath : "/api/oauth/userinfo"),
+    auto ui = http_request("GET", api() + rustendo::kUserInfoPath,
                            {{"Authorization", "Bearer " + out.access_token},
                             {"X-Nextendo-Client-Id", client_id()},
                             {"Accept", "application/json"}});
@@ -467,16 +465,10 @@ void set_mode_override(const std::string& mode) {
     g_mode_override = mode;
 }
 
-void set_client_id_override(const std::string& id) {
-    std::lock_guard lk(g_mu);
-    g_client_id_override = id;
-}
-
 Mode mode() {
     {
         std::lock_guard lk(g_mu);
         if (g_mode_override == "local") return Mode::Local;
-        if (g_mode_override == "nextendo") return Mode::Nextendo;
         if (g_mode_override == "rustendo") return Mode::Rustendo;
     }
     static const bool dev = [] {  // a developer's own server
@@ -490,7 +482,7 @@ Mode mode() {
     thread_local Mode cached = Mode::Rustendo;
     if (uint64_t g = config_generation(); g != gen) {
         const std::string m = config_get("online.mode", "rustendo");
-        gen = g, cached = m == "local" ? Mode::Local : m == "nextendo" ? Mode::Nextendo : Mode::Rustendo;
+        gen = g, cached = m == "local" ? Mode::Local : Mode::Rustendo;  // a former "nextendo" too
     }
     return cached;
 #else
@@ -520,21 +512,21 @@ std::string game_version_string() {
     return {};
 }
 
-bool version_ok_for_nextendo() {
+bool version_ok_for_online() {
     std::string v = game_version_string();
     if (v.empty()) return true;
     while (!v.empty() && (v[0] == 'v' || v[0] == 'V')) v.erase(v.begin());
     return v == "3.0.3";
 }
 
-bool online_services_active() { return !is_local() && signed_in() && version_ok_for_nextendo(); }
+bool online_services_active() { return !is_local() && signed_in() && version_ok_for_online(); }
 
 bool ldn_wanted() {
     if (const char* e = std::getenv("NX_LDN"); e && e[0] == '1') return true;
 #if defined(NX_LAUNCHER_UI)
     return false;
 #else
-    // Local Play follows its own switch in both modes: an LDN session and Nextendo's sockets never overlap
+    // Local Play follows its own switch in both modes: an LDN session and Rustendo's sockets never overlap
     // (hostnet_active() is false while the session is open), so neither needs the other off.
     return config_get("online.enabled", "0") == "1";
 #endif
@@ -594,6 +586,7 @@ bool save_account() {
     std::filesystem::create_directories(data_root(), mk);
 #endif
     const std::string path = account_path(), tmp = path + ".tmp";
+    if (path.empty()) return false;  // Local mode (a refresh that ended after the switch)
 #if defined(_WIN32)
     {
         std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
@@ -624,7 +617,7 @@ void clear_account() {
         g_account = Account{};
     }
     std::error_code ec;
-    std::filesystem::remove(account_path(), ec);
+    if (const std::string path = account_path(); !path.empty()) std::filesystem::remove(path, ec);
 }
 
 Account account() {
@@ -642,60 +635,9 @@ bool signed_in() {
     return g_account.signed_in && !g_account.access_token.empty();
 }
 
-// ACNHRecomp's registered public PKCE app on Nextendo Network.
-constexpr const char* kDefaultClientId = "nxc_t63scKVq2hF1";
-
-std::string client_id() {
-    if (rustendo::active()) return rustendo::client_id();
-    if (const char* e = std::getenv("NEXTENDO_CLIENT_ID"); e && e[0]) return e;
-    {
-        std::lock_guard lk(g_mu);
-        if (!g_client_id_override.empty()) return g_client_id_override;
-    }
-#if !defined(NX_LAUNCHER_UI)
-    {
-        std::string from_cfg = config_get("online.nextendo.client_id", "");
-        if (!from_cfg.empty()) return from_cfg;
-    }
-#endif
-    return kDefaultClientId;
-}
-
-// Every account request carries the bearer token, so an override may only name Nextendo over https, or this machine
-// (a developer's test server). Anything else falls back to the real server, loudly.
-static std::string checked_base(const char* var, const std::string& fallback) {
-    std::string b = env_or(var, fallback);
-    while (!b.empty() && b.back() == '/') b.pop_back();
-    if (b == fallback) return b;
-    std::string host;
-    bool https = false;
-    if (b.rfind("https://", 0) == 0) {
-        host = b.substr(8), https = true;
-    } else if (b.rfind("http://", 0) == 0) {
-        host = b.substr(7);
-    }
-    host = host.substr(0, host.find_first_of(":/"));
-    for (char& ch : host) ch = char(std::tolower(unsigned(ch)));
-    const bool loopback = host == "127.0.0.1" || host == "localhost" || host == "[::1]";
-    const bool nextendo = host == "nextendo.network" ||
-                          (host.size() > 17 && host.compare(host.size() - 17, 17, ".nextendo.network") == 0);
-    if (loopback || (https && nextendo)) return b;
-    log("nextendo: ignoring %s=%s (only https://*.nextendo.network or loopback); using %s", var, b.c_str(),
-        fallback.c_str());
-    return fallback;
-}
-
-std::string api_base() {
-    return rustendo::active() ? rustendo::api() : checked_base("NEXTENDO_API", "https://nextendo.network");
-}
-
-std::string auth_base() { return rustendo::active() ? api_base() : checked_base("NEXTENDO_AUTH", api_base()); }
-
-// Nextendo's game and NAT-check servers. Nextendo publishes no DNS name for them (nextendo.network is its web front),
-// so the addresses in use in November 2026 are built in. They can be changed without a rebuild, as an IP or a host
-// name: NEXTENDO_SERVER_IP / NEXTENDO_NAT_IP, or online.nextendo.server / online.nextendo.nat in config.ini. A name is
-// resolved (and kept) on first use; the built-in address stands in when it does not resolve. An IPv6 address works too
-// (hle_hostnet.cpp maps it for the game). key: nullptr reads no config.
+// A game or NAT-check server's address (rustendo.cpp): an IP or a host name from the environment or config.ini, else
+// the built-in one. A name is resolved (and kept) on first use; the built-in address stands in when it does not
+// resolve. An IPv6 address works too (hle_hostnet.cpp maps it for the game). key: nullptr reads no config.
 std::string address_of(const char* env, const char* key, const char* builtin) {
     std::string v = env_or(env, "");
 #if !defined(NX_LAUNCHER_UI)
@@ -727,17 +669,9 @@ std::string address_of(const char* env, const char* key, const char* builtin) {
         found = true;
         break;
     }
-    if (!found) log("nextendo: %s does not resolve; using %s", v.c_str(), builtin);
+    if (!found) log("online: %s does not resolve; using %s", v.c_str(), builtin);
     resolved[v] = ip;
     return ip;
-}
-
-std::string server_ip() {
-    return rustendo::active() ? rustendo::server_ip()
-                              : address_of("NEXTENDO_SERVER_IP", "online.nextendo.server", "51.178.29.194");
-}
-std::string nat_ip() {
-    return rustendo::active() ? rustendo::nat_ip() : address_of("NEXTENDO_NAT_IP", "online.nextendo.nat", "164.132.111.120");
 }
 
 bool sign_in_busy() { return g_sign_in_busy.load(); }
@@ -766,13 +700,13 @@ void sign_in_start() {
         } done;
         const std::string cid = client_id();
         if (cid.empty()) {
-            set_error("Nextendo OAuth client id is empty.");
+            set_error("Rustendo OAuth client id is empty.");
             return;
         }
         const std::string verifier = random_token(32);
         const std::string state = random_token(16);
         if (verifier.empty() || state.empty()) {
-            set_error("Could not get random bytes for Nextendo sign-in.");
+            set_error("Could not get random bytes for Rustendo sign-in.");
             return;
         }
         const std::string challenge = pkce_challenge(verifier);
@@ -780,17 +714,16 @@ void sign_in_start() {
         std::string redirect_uri;
         if (!oauth_listen(state, code, 180, [&](uint16_t port) {
                 redirect_uri = "http://127.0.0.1:" + std::to_string(port) + "/callback";
-                log("nextendo: sign-in started, waiting on 127.0.0.1:%u", unsigned(port));
+                log("rustendo: sign-in started, waiting on 127.0.0.1:%u", unsigned(port));
                 const std::string url =
-                    auth_base() + (rustendo::active() ? rustendo::kAuthorizePath : "/api/oauth/authorize") +
-                    "?client_id=" + percent_encode(cid) +
+                    api() + rustendo::kAuthorizePath + "?client_id=" + percent_encode(cid) +
                     "&redirect_uri=" + percent_encode(redirect_uri) + "&response_type=code&scope=" +
-                    percent_encode(rustendo::active() ? rustendo::kScope : "identity friends presence game.matchmaking") + "&state=" + percent_encode(state) +
+                    percent_encode(rustendo::kScope) + "&state=" + percent_encode(state) +
                     "&code_challenge=" + percent_encode(challenge) + "&code_challenge_method=S256";
-                if (!open_browser(url)) set_error("Could not open a browser for Nextendo sign-in.");
+                if (!open_browser(url)) set_error("Could not open a browser for Rustendo sign-in.");
             })) {
             if (last_error().empty()) set_error("Sign-in timed out or was cancelled.");
-            log("nextendo: sign-in did not finish: %s", last_error().c_str());
+            log("rustendo: sign-in did not finish: %s", last_error().c_str());
             return;
         }
         if (code.empty()) return;
@@ -799,13 +732,13 @@ void sign_in_start() {
             "&redirect_uri=" + percent_encode(redirect_uri) + "&code_verifier=" + percent_encode(verifier);
         Account a;
         if (!exchange_token(form, a)) {
-            log("nextendo: sign-in did not finish: %s", last_error().c_str());
+            log("rustendo: sign-in did not finish: %s", last_error().c_str());
             return;
         }
         set_account(a);
         save_account();
         ensure_online_identity();
-        log("nextendo: signed in as %s", account().username.c_str());
+        log("rustendo: signed in as %s", account().username.c_str());
 #if !defined(NX_LAUNCHER_UI)
         presence_start();  // signed in from the settings screen while the game runs
 #endif
@@ -834,12 +767,12 @@ bool refresh_session() {
     if (!last_ok) {
         const std::string e = last_error();
         if (e.size() >= 15 && e.compare(e.size() - 15, 15, ": invalid_grant") == 0) refused = a.refresh_token;
-        log("nextendo: access token refresh failed: %s", e.c_str());
+        log("rustendo: access token refresh failed: %s", e.c_str());
         return false;
     }
     set_account(n);
     save_account();
-    log("nextendo: access token refreshed (%llu min left)",
+    log("rustendo: access token refreshed (%llu min left)",
         (unsigned long long)((n.access_expires_unix - now_unix()) / 60));
     return true;
 }
@@ -850,9 +783,9 @@ std::map<std::string, std::string> bearer(const std::string& token) {
 
 // GET with the access token; one retry when no answer came back (a dropped connection), one refresh and retry on 401.
 HttpResponse api_get(const std::string& path) {
-    auto r = http_request("GET", api_base() + path, bearer(account().access_token));
-    if (r.status == 0) r = http_request("GET", api_base() + path, bearer(account().access_token));
-    if (r.status == 401 && refresh_session()) r = http_request("GET", api_base() + path, bearer(account().access_token));
+    auto r = http_request("GET", api() + path, bearer(account().access_token));
+    if (r.status == 0) r = http_request("GET", api() + path, bearer(account().access_token));
+    if (r.status == 401 && refresh_session()) r = http_request("GET", api() + path, bearer(account().access_token));
     return r;
 }
 
@@ -862,50 +795,30 @@ HttpResponse api_request(const std::string& method, const std::string& path, con
     auto send = [&] {
         auto h = bearer(account().access_token);
         h.insert(extra_headers.begin(), extra_headers.end());
-        return http_request(method, api_base() + path, h, body, content_type, max_seconds);
+        return http_request(method, api() + path, h, body, content_type, max_seconds);
     };
     auto r = send();
     if (r.status == 401 && refresh_session()) r = send();
     return r;
 }
 
-// GET /api/nex-token (scope game.matchmaking): {nex_token, pid, friend_code, username, expires_in}; 24 h.
+// The game's id_token from the server (rustendo.h), kept as the nex token.
 bool fetch_nex_token() {
     if (account().access_token.empty()) return false;
-    if (rustendo::active()) {
-        Account a = account();
-        std::string error;
-        if (!rustendo::fetch_id_token(a, error)) return set_error(error), false;
-        set_account(a);
-        save_account();
-        return true;
-    }
-    auto r = api_get("/api/nex-token");
-    if (r.status != 200) {
-        set_error(r.status == 403 ? "Nextendo refused a game token (approve the game.matchmaking permission, or check "
-                                    "the account: confirmed e-mail, linked Discord)."
-                                  : "Could not get a Nextendo game token (HTTP " + std::to_string(r.status) + ").");
-        return false;
-    }
     Account a = account();
-    a.nex_token = json_str(r.body, "nex_token");
-    if (a.nex_token.empty()) a.nex_token = json_str(r.body, "token");
-    if (uint64_t pid = json_u64(r.body, "pid")) a.pid = pid;
-    if (std::string fc = json_str(r.body, "friend_code"); !fc.empty()) a.friend_code = fc;
-    if (std::string u = json_str(r.body, "username"); !u.empty()) a.username = u;
-    const uint64_t ttl = json_u64(r.body, "expires_in");
-    a.nex_expires_unix = now_unix() + (ttl ? ttl : 24 * 3600);
+    std::string error;
+    if (!rustendo::fetch_id_token(a, error)) return set_error(error), false;
     set_account(a);
     save_account();
-    return !a.nex_token.empty();
+    return true;
 }
 
-// GET /api/me: "nsa" is the account's baasUserID (16 hex digits), the id a Switch on this account announces. ACNH
-// compares the id each player announces with its friend list, so emulator and Switch must use the same one.
+// GET /api/me: the account's baasUserID (16 hex digits), the id a Switch on this account announces. ACNH compares the
+// id each player announces with its friend list, so emulator and Switch must use the same one.
 static bool fetch_nsa() {
     auto r = api_get("/api/me");
     if (r.status != 200) return false;
-    const uint64_t nsa = parse_hex16(json_str(r.body, rustendo::active() ? rustendo::kNsaField : "nsa"));
+    const uint64_t nsa = parse_hex16(json_str(r.body, rustendo::kNsaField));
     if (!nsa) return false;
     Account a = account();
     a.nsa = nsa;
@@ -930,17 +843,11 @@ namespace {
 Friend parse_friend(const std::string& o) {
     Friend f;
     f.pid = json_u64(o, "pid");
-    f.nsa = parse_hex16(json_str(o, "nsa"));
     f.name = json_str(o, "name");
     if (f.name.empty()) f.name = json_str(o, "username");
     f.friend_code = json_str(o, "friend_code");
     f.favorite = json_str(o, "favorite") == "true";
-    const std::string pres = json_member(o, "presence");
-    if (!pres.empty()) {
-        f.status = int(json_u64(pres, "status"));
-        f.app_id = json_str(pres, "app_id");
-    }
-    if (rustendo::active()) rustendo::read_friend(o, f);
+    rustendo::read_friend(o, f);
     return f;
 }
 
@@ -951,16 +858,15 @@ std::vector<Friend> parse_friends(const std::string& arr) {
     return out;
 }
 
-// GET /api/friends: {"friends":[{pid, name, nsa, favorite, presence:{status, app_id, ...}}, ...], "requests":[...],
-// "sent":[...]}: the friends, the requests waiting for this player, and the ones it sent.
+// GET /api/friends: the friends, the requests waiting for this player, and the ones it sent (field names: rustendo.h).
 bool fetch_friend_lists(FriendLists& out) {
     out = {};
     if (account().access_token.empty()) return false;
     auto r = api_get("/api/friends");
     if (r.status != 200) return false;
     out.friends = parse_friends(json_member(r.body, "friends"));
-    out.incoming = parse_friends(json_member(r.body, rustendo::active() ? rustendo::kIncomingField : "requests"));
-    out.outgoing = parse_friends(json_member(r.body, rustendo::active() ? rustendo::kOutgoingField : "sent"));
+    out.incoming = parse_friends(json_member(r.body, rustendo::kIncomingField));
+    out.outgoing = parse_friends(json_member(r.body, rustendo::kOutgoingField));
     out.loaded = true;
     return true;
 }
@@ -1009,7 +915,7 @@ std::vector<Friend> friends_cached() {
         cold = !g_friends_at.time_since_epoch().count();
     }
     // The first read waits a little for the list (a game that reads it once at start would otherwise keep an empty
-    // one), never long: with Nextendo down it carries on with an empty list, filled by a later read.
+    // one), never long: with the server down it carries on with an empty list, filled by a later read.
     if (cold) friends_refresh_blocking();
     friends_refresh_async();
     std::lock_guard lk(g_friends_mu);
@@ -1048,7 +954,7 @@ void friends_refresh_blocking() {
 // show: the server's own "error"/"message" when it gave one.
 bool api_post(const std::string& path, const std::string& body, std::string& message) {
     auto send = [&] {
-        return http_request("POST", api_base() + path, bearer(account().access_token), body, "application/json");
+        return http_request("POST", api() + path, bearer(account().access_token), body, "application/json");
     };
     auto r = send();
     if (r.status == 0) r = send();
@@ -1056,24 +962,13 @@ bool api_post(const std::string& path, const std::string& body, std::string& mes
     message = json_str(r.body, "error");
     if (message.empty()) message = json_str(r.body, "message");
     if (message.empty() && r.status != 200 && r.status != 201)
-        message = r.status ? "Nextendo answered HTTP " + std::to_string(r.status) + "." : "Nextendo did not answer.";
+        message = r.status ? "Rustendo answered HTTP " + std::to_string(r.status) + "." : "Rustendo did not answer.";
     if (r.status >= 200 && r.status < 300) {
         std::lock_guard lk(g_friends_mu);
         g_friends_at = std::chrono::steady_clock::time_point(std::chrono::seconds(1));  // stale: the next read refreshes
         return true;
     }
     return false;
-}
-
-bool send_friend_request(const std::string& friend_code, std::string& message) {
-    if (rustendo::active()) return rustendo::send_friend_request(friend_code, message);
-    return api_post("/api/friends", "{\"friend_code\":\"" + json_escape(friend_code) + "\"}", message);
-}
-
-bool answer_friend_request(uint64_t pid, bool accept, std::string& message) {
-    if (rustendo::active()) return rustendo::answer_friend_request(pid, accept, message);
-    return api_post(accept ? "/api/friends/accept" : "/api/friends/decline",
-                    "{\"pid\":" + std::to_string(pid) + "}", message);
 }
 
 // ---- presence -------------------------------------------------------------------------------------------------
@@ -1088,10 +983,10 @@ bool post_presence(int status) {
     char body[160];
     std::snprintf(body, sizeof body, "{\"status\":%d,\"app_field\":\"\",\"app_id\":\"%016llX\",\"app_detail\":\"\"}",
                   status, (unsigned long long)kAcnhTitleId);
-    auto r = http_request("POST", api_base() + "/api/presence", bearer(account().access_token), body,
+    auto r = http_request("POST", api() + "/api/presence", bearer(account().access_token), body,
                           "application/json");
     if (r.status == 401 && refresh_session())
-        r = http_request("POST", api_base() + "/api/presence", bearer(account().access_token), body,
+        r = http_request("POST", api() + "/api/presence", bearer(account().access_token), body,
                          "application/json");
     return r.status >= 200 && r.status < 300;
 }
@@ -1109,7 +1004,7 @@ void presence_thread() {
 }  // namespace
 
 void presence_start() {
-    if (!signed_in() || is_local()) return;  // no thread for players who never use Nextendo; sign-in starts it
+    if (!signed_in() || is_local()) return;  // no thread for players who never go online; sign-in starts it
     if (g_presence_running.exchange(true)) return;
     std::thread(presence_thread).detach();
 }
@@ -1177,13 +1072,18 @@ std::string host_for_ip(uint32_t ip_be) {
     return it == g_ip_host.end() ? std::string() : it->second;
 }
 
+// The NEX pid: ACNH names friends by this id in its NEX calls and checks it against session owners, which Rustendo's
+// game server knows only by pid.
 uint64_t network_service_account_id() {
     Account a = account();
-    // Rustendo: the NEX pid. ACNH names friends by this id in its NEX calls and checks it against session owners,
-    // which Rustendo's game server knows only by pid.
-    if (rustendo::active() && a.pid) return a.pid;
-    if (a.nsa) return a.nsa;
-    return a.pid ? a.pid : 0x1234ABCD5678EF90ull;
+    if (a.pid) return a.pid;
+    return a.nsa ? a.nsa : 0x1234ABCD5678EF90ull;
 }
 
-}  // namespace nx::nextendo
+// Signed by the server (rustendo.h): the game gets it as is.
+std::string baas_id_token(const std::string&) {
+    const Account a = account();
+    return a.signed_in ? a.nex_token : std::string();
+}
+
+}  // namespace nx::rustendo

@@ -1,7 +1,7 @@
 // Rustendo server support (rustendo.h).
 #include "rustendo.h"
 
-#include "nextendo_http.h"
+#include "rustendo_http.h"
 
 #include <atomic>
 #include <cstdio>
@@ -18,8 +18,6 @@ void log(const char* fmt, ...);
 #endif
 
 namespace nx::rustendo {
-
-using namespace nextendo;
 
 namespace {
 

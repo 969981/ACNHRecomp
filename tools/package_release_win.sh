@@ -96,7 +96,8 @@ for exe in "$R/acnh.exe" "$R/acnh_compat.exe" "$R/ACNHRecomp Launcher.exe" "$R/a
     grep -qix ' *kernel32\.dll' <<<"$deps" || { echo "dumpbin listed no imports of $exe"; exit 1; }
     for dll in $(awk '/^ +[^ ]+\.(dll|DLL)$/ {print $1}' <<<"$deps"); do
         case "${dll,,}" in api-ms-win-*|kernel32.dll|user32.dll|shell32.dll|imm32.dll|winmm.dll|dxgi.dll|ole32.dll|\
-                           psapi.dll|advapi32.dll|gdi32.dll|setupapi.dll|version.dll|oleaut32.dll|ws2_32.dll|bcrypt.dll) continue ;; esac
+                           psapi.dll|advapi32.dll|gdi32.dll|setupapi.dll|version.dll|oleaut32.dll|ws2_32.dll|bcrypt.dll|\
+                           iphlpapi.dll) continue ;; esac
         ls "$R" | grep -qix "$dll" || { echo "$exe imports $dll, which is not in the package"; exit 1; }
     done
 done

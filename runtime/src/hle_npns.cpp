@@ -1,4 +1,4 @@
-// npns:u, the console's push notifications, for ACNH's best friends on Nextendo.
+// npns:u, the console's push notifications, for ACNH's best friends on Rustendo.
 //
 // On a console the island server pushes "a request arrived / was accepted / a best friend was added" through NPNS, and
 // the game re-reads its lists when the push arrives. Without NPNS the game only re-reads them when it signs in. This
@@ -37,14 +37,14 @@
 
 #include "ipc.h"
 #include "ldn_net.h"
-#include "nextendo.h"
+#include "rustendo.h"
 #include "types/npns.h"
 
 namespace nx {
 
 bool tls_ready();                                     // hle_ssl.cpp
 int tls_random(void*, unsigned char* out, size_t n);  // hle_ssl.cpp
-bool nextendo_peer_pinned(const mbedtls_ssl_context* ssl, const std::string& host);  // hle_ssl.cpp
+bool peer_pinned(const mbedtls_ssl_context* ssl, const std::string& host);  // hle_ssl.cpp
 
 namespace {
 
@@ -109,12 +109,12 @@ std::string dechunk(const std::string& body) {
     return out;
 }
 
-// GET on the island server, through Nextendo's address; the body of a 200, or "" on any failure. `status` (may be
+// GET on the island server, through the redirect address; the body of a 200, or "" on any failure. `status` (may be
 // null) gets the HTTP status, 0 when no answer came back.
 std::string replay(const std::string& host, const std::string& request, int* status = nullptr) {
     if (status) *status = 0;
     if (!tls_ready()) return {};
-    const std::string ip = nextendo::server_ip();
+    const std::string ip = rustendo::server_ip();
     sockaddr_storage a{};
     socklen_t alen = sizeof(sockaddr_in);
     if (ip.find(':') != std::string::npos) {  // an IPv6 server (hle_hostnet.cpp)
@@ -140,14 +140,14 @@ std::string replay(const std::string& host, const std::string& request, int* sta
     std::string raw;
     if (mbedtls_ssl_config_defaults(&conf, MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM,
                                     MBEDTLS_SSL_PRESET_DEFAULT) == 0) {
-        // Trust as for the game's own connections: the server's key must be one of Nextendo's (hle_ssl.cpp), checked
+        // Trust as for the game's own connections: the server's key must be one of Rustendo's (hle_ssl.cpp), checked
         // before the request, which carries the game's island-server session, is sent.
         mbedtls_ssl_conf_authmode(&conf, MBEDTLS_SSL_VERIFY_NONE);
         mbedtls_ssl_conf_rng(&conf, tls_random, nullptr);
         if (mbedtls_ssl_setup(&ssl, &conf) == 0 && mbedtls_ssl_set_hostname(&ssl, host.c_str()) == 0) {
             mbedtls_ssl_set_bio(&ssl, &s, bio_send, bio_recv, nullptr);
             const std::string req = for_replay(request);
-            if (mbedtls_ssl_handshake(&ssl) == 0 && nextendo_peer_pinned(&ssl, host) &&
+            if (mbedtls_ssl_handshake(&ssl) == 0 && peer_pinned(&ssl, host) &&
                 mbedtls_ssl_write(&ssl, reinterpret_cast<const unsigned char*>(req.data()), req.size()) ==
                     int(req.size())) {
                 constexpr size_t kMaxResponse = 1 << 20;  // the lists are a few KiB; a server sending more is cut off
@@ -286,7 +286,7 @@ void poll_once() {
 
 void poller() {
     while (g_polling) {
-        if (nextendo::online_services_active()) poll_once();
+        if (rustendo::online_services_active()) poll_once();
         for (int i = 0; i < 30 && g_polling; i++) std::this_thread::sleep_for(std::chrono::seconds(1));
     }
 }
@@ -361,7 +361,7 @@ ServiceRegistrar r_npns_u("npns:u", make_npns);
 
 }  // namespace
 
-std::string nextendo::game_server_get(const std::string& host, const std::string& request, int* status) {
+std::string rustendo::game_server_get(const std::string& host, const std::string& request, int* status) {
     return replay(host, request, status);
 }
 

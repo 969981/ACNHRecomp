@@ -1,10 +1,10 @@
 // olsc:u — Island Backup (nn::olsc, "save data backup"), kept on this computer.
 //
-// Nextendo's cloud saves are reserved to its official applications (and limited to Splatoon 3, 5 MB), so the backup
-// the game makes is a local one: <data root>/user/backups/<island folder>/<stamp>.auto/, listed and restored by the
-// settings screen with the others (saves.cpp: the 3 newest automatic ones of each island are kept, apart from the
-// player's own, so automatic backups never push those out). ACNH keeps one island per console, so each
-// island (save profile) has one Island Backup, whatever user the game names; only the island being played is backed up.
+// The backup the game makes is a local one (on Rustendo also stored on the server, below):
+// <data root>/user/backups/<island folder>/<stamp>.auto/, listed and restored by the settings screen with the others
+// (saves.cpp: the 3 newest automatic ones of each island are kept, apart from the player's own, so automatic backups
+// never push those out). ACNH keeps one island per console, so each island (save profile) has one Island Backup,
+// whatever user the game names; only the island being played is backed up.
 //
 // Like the Switch, the system side makes the backup, not the game: when the player has turned Island Backup on (the
 // game sets the system setting, cmd 14), the save is backed up if main.dat changed since the last Island Backup: at
@@ -45,7 +45,6 @@
 
 #include "ipc.h"
 #include "kernel.h"
-#include "nextendo.h"
 #include "rustendo.h"
 #include "platform.h"
 #include "save_storage.h"
@@ -237,7 +236,7 @@ uint32_t transfer(uint32_t (*work)()) {
 // The restore list offers the copy on Rustendo when it is newer than this computer's (another computer's island, or
 // no local backup at all).
 
-bool cloud_on() { return rustendo::active() && nextendo::signed_in(); }
+bool cloud_on() { return rustendo::active() && rustendo::signed_in(); }
 
 fs::path temp_zip(const char* what) {
     std::error_code ec;
@@ -264,7 +263,7 @@ void upload_now() {
         log("olsc: cannot zip the Island Backup %s for Rustendo: %s", s.backup.c_str(), err.c_str());
         return;
     }
-    if (!rustendo::cloud_save_put(nextendo::kAcnhTitleId, bytes, std::to_string(s.time) + ":" + s.backup_custom, err)) {
+    if (!rustendo::cloud_save_put(rustendo::kAcnhTitleId, bytes, std::to_string(s.time) + ":" + s.backup_custom, err)) {
         log("olsc: Island Backup not stored on Rustendo (%s): retried at the next boot", err.c_str());
         return;
     }
@@ -289,7 +288,7 @@ bool cloud_backup(int64_t local_time, Backup& out) {
     if (!cloud_on()) return false;
     bool found = false;
     rustendo::CloudSave c;
-    if (!rustendo::cloud_save_info(nextendo::kAcnhTitleId, found, c) || !found) return false;
+    if (!rustendo::cloud_save_info(rustendo::kAcnhTitleId, found, c) || !found) return false;
     const size_t colon = c.info.find(':');
     out.time = colon == std::string::npos ? int64_t(c.modified) : std::atoll(c.info.substr(0, colon).c_str());
     if (out.time <= local_time) return false;
@@ -300,7 +299,7 @@ bool cloud_backup(int64_t local_time, Backup& out) {
 
 uint32_t restore_cloud() {
     std::string bytes, err;
-    if (!rustendo::cloud_save_get(nextendo::kAcnhTitleId, bytes, err)) {
+    if (!rustendo::cloud_save_get(rustendo::kAcnhTitleId, bytes, err)) {
         log("olsc: cannot download the Island Backup from Rustendo: %s", err.c_str());
         return kBadBackup;
     }

@@ -1,5 +1,5 @@
-// Minimal HTTPS helper for Nextendo API / OAuth: a curl subprocess (as the launcher's update check), and on Android,
-// which has no curl, HttpURLConnection (platform_android.cpp).
+// Minimal HTTPS helper for the Rustendo API / OAuth: a curl subprocess (as the launcher's update check), and on
+// Android, which has no curl, HttpURLConnection (platform_android.cpp).
 #pragma once
 
 #include <cstdint>
@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-namespace nx::nextendo {
+namespace nx::rustendo {
 
 struct HttpResponse {
     int status = 0;
@@ -21,7 +21,7 @@ HttpResponse http_request(const std::string& method, const std::string& url,
                           const std::string& body = "", const std::string& content_type = "",
                           int max_seconds = 45);
 
-// ---- nextendo.cpp's helpers, shared with rustendo.cpp ---------------------------------------------------------
+// ---- rustendo_client.cpp's helpers, shared with rustendo.cpp -----------------------------------------------
 
 std::string trim(const std::string& s);
 std::string env_or(const char* name, const std::string& fallback);
@@ -41,4 +41,4 @@ HttpResponse api_request(const std::string& method, const std::string& path, con
                          const std::string& content_type, const std::map<std::string, std::string>& extra_headers,
                          int max_seconds);
 
-}  // namespace nx::nextendo
+}  // namespace nx::rustendo

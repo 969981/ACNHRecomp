@@ -1,5 +1,5 @@
-// Networking at the API level. Offline by default; Nextendo mode reports a network and resolves Nintendo
-// hostnames to Nextendo (docs/NEXTENDO.md). Local wireless (ldn) is separate (hle_ldn.cpp).
+// Networking at the API level. Offline by default; Rustendo mode reports a network and resolves Nintendo
+// hostnames to Rustendo (docs/RUSTENDO.md). Local wireless (ldn) is separate (hle_ldn.cpp).
 #include <cstdio>
 #include <atomic>
 #include <chrono>
@@ -13,7 +13,7 @@
 
 #include "game_clock.h"
 #include "hle_hostnet.h"
-#include "nextendo.h"
+#include "rustendo.h"
 #include "nfp_host.h"
 #include "online_diag.h"
 #include "ui/i18n.h"
@@ -29,7 +29,7 @@ constexpr uint32_t kNifmNoNetwork = (3400u << 9) | 110u;  // nifm error "network
 constexpr uint32_t kGenericFail = (1u << 9) | 110u;
 constexpr uint32_t kOk = 0;
 
-bool net_up() { return nextendo::online_services_active(); }
+bool net_up() { return rustendo::online_services_active(); }
 
 void ok(CPU& c) { c.x[0] = 0; }
 void no(CPU& c) { c.x[0] = 0; }
@@ -47,8 +47,8 @@ void IsNetworkAvailable(CPU& c) {
         last = up;
         nx_time_refresh_shared_clocks();  // the network clock follows the online state (svc_time.cpp)
         log("nifm: network %s (online mode %d, signed in %d, version %s ok %d)", up ? "available" : "unavailable",
-            int(!nextendo::is_local()), int(nextendo::signed_in()), nextendo::game_version_string().c_str(),
-            int(nextendo::version_ok_for_nextendo()));
+            int(!rustendo::is_local()), int(rustendo::signed_in()), rustendo::game_version_string().c_str(),
+            int(rustendo::version_ok_for_online()));
     }
     c.x[0] = up ? 1 : 0;
 }
@@ -120,9 +120,9 @@ void show_error(CPU& c) {
         if (words[0] == 1 && (words[1] & 0x1ff) == 219) online_error(result_code_text(words[1]));
         return;
     }
-    // Online errors (2306-xxxx, 2618-xxxx): the Nextendo wiki's error pages explain them by code.
+    // Online errors (2306-xxxx, 2618-xxxx): docs/RUSTENDO.md explains them by code.
     log("nn::err::%s(%#llx)%s", hle_current_name(), (unsigned long long)code,
-        nextendo::is_local() ? "" : nextendo::signed_in() ? " [online signed in]" : " [online not signed in]");
+        rustendo::is_local() ? "" : rustendo::signed_in() ? " [online signed in]" : " [online not signed in]");
     if (std::strstr(hle_current_name(), "ShowErrorENS_6Result") && (code & 0x1ff) == 219)
         online_error(result_code_text(uint32_t(code)));  // the same, given as a Result alone
     if (std::strstr(hle_current_name(), "9ErrorCode")) online_error(error_code_text(uint32_t(code), uint32_t(code >> 32)));
