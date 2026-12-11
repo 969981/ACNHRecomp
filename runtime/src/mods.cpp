@@ -33,6 +33,7 @@ namespace {
 mk_state* g_mods = nullptr;
 std::vector<std::pair<uint64_t, uint64_t>> g_allocs;  // address, size: memory vm_query does not know
 std::thread::id g_load_thread;
+std::vector<FrameFn> g_frame_callbacks;  // added before the game's first frame
 constexpr char kCallbackName[] = "mod callback ";
 thread_local std::exception_ptr g_guest_exception;  // a guest longjmp out of a mod's call: it goes on once Lua is done
 
@@ -268,6 +269,7 @@ void reload_changed() {
 }  // namespace
 
 void mods_load(const char* version, uint64_t base, const mk_lib* libs, size_t lib_count) {
+    g_load_thread = std::this_thread::get_id();
     g_dir = plat::data_root() + "/mods";
     const char* e = std::getenv("NX_MODS");
     const std::string list = e ? e : "";
@@ -299,18 +301,21 @@ void mods_load(const char* version, uint64_t base, const mk_lib* libs, size_t li
     host.save_setting = host_save_setting;
     host.load_data = host_load_data;
     host.save_data = host_save_data;
-    g_load_thread = std::this_thread::get_id();
     g_mods = mk_create(&host);
     for (const std::string& name : g_names) load_mod(name);
     std::thread(watch_files).detach();
 }
 
+void add_frame_callback(FrameFn fn) { g_frame_callbacks.push_back(fn); }
+
 void mods_frame() {
-    if (!g_mods) return;
+    if (!g_mods && g_frame_callbacks.empty()) return;
 
     static uint64_t last = UINT64_MAX;
     if (std::this_thread::get_id() != g_load_thread || std::exchange(last, g_frame.load()) == g_frame) return;
 
+    for (FrameFn fn : g_frame_callbacks) fn(current_cpu());
+    if (!g_mods) return;
     reload_changed();
     mk_frame(g_mods);
     rethrow();

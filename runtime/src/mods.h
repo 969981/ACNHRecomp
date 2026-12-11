@@ -13,6 +13,9 @@ namespace nx {
 void mods_load(const char* version, uint64_t base, const mk_lib* libs, size_t lib_count);
 // The game reads its pads: once per frame, on that thread (hle_hid.cpp)
 void mods_frame();
+// `fn` runs in mods_frame, once per frame on the game thread, whether there are mods or not
+using FrameFn = void (*)(CPU&);
+void add_frame_callback(FrameFn fn);
 // The game committed its save (hle_fs.cpp): the mods' game.data goes with it
 void mods_save();
 // The presenter, inside an ImGui frame
