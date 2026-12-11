@@ -121,7 +121,7 @@ suspended account and an unconfirmed e-mail address are refused by the website, 
 | `2618-0502` | ResultStationConnectionFailed | The game waited for another player who never arrived | Try again; both players' logs help |
 | `2618-0510` | ResultStationConnectionNatTraversalFailedUnknown | Two players whose connections can't reach each other | Try another network |
 | `2618-0513` | ResultNatTraversalFailedBothEim | No direct connection between the two players | Try another network; either player's network can be the cause |
-| `2618-0515` | ResultNatTraversalFailedLocalEimRemoteEdm | No direct connection: this player's NAT keeps one outside port for every address, the other player's NAT check found one that changes it (symmetric). Seen right after a server fix, while one player's game still held its NAT check from before it | The other player restarts the game, then tries again; if it goes on, that player's network is symmetric and needs another network |
+| `2618-0515` | ResultNatTraversalFailedLocalEimRemoteEdm | No direct connection: this player's NAT keeps one outside port for every address, the other player's NAT check found one that changes it (symmetric). | The other player restarts the game, then tries again; if it goes on, that player's network is symmetric and needs another network |
 | `2618-0519` | ResultRelayFailedRelayNumLimit | The direct connection failed and so did the relay the game tried after it | Try another network |
 | `2618-0521` | ResultNatTraversalRequestTimeout | The request to connect to the other player timed out. | Try another network (Wi-Fi or mobile data); send both players' logs if it goes on |
 
