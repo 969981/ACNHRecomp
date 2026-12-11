@@ -124,7 +124,7 @@ static void diag_test() {
     CHECK(error_code_text(0, 0).empty() && error_code_text(2618, 10000).empty());
     CHECK(online_problem("2306-0802") == OnlineProblem::Login && online_problem("2618-0513") == OnlineProblem::Peer);
     CHECK(online_problem("2618-0519") == OnlineProblem::Peer && online_problem("2306-0819") == OnlineProblem::Other);
-    CHECK(online_problem("2618-0521") == OnlineProblem::Peer);
+    CHECK(online_problem("2618-0521") == OnlineProblem::Peer && online_problem("2618-0515") == OnlineProblem::Peer);
 
     CHECK(result_code_text(0x1778db) == "2219-3004" && result_code_text(0).empty());
 
