@@ -1030,9 +1030,10 @@ void page_online() {
 #endif
     row("online.mode", tr("online.mode.desc"), [&](float w) {
         [[maybe_unused]] const float x = ImGui::GetCursorPosX();  // the control column, on the right
-        combo("online.mode", "rustendo",
-              {{"rustendo", tr("online.mode.rustendo")}, {"nextendo", tr("online.mode.nextendo")}, {"local", tr("online.mode.local")}},
-              w);
+        // Nextendo is unavailable for now: offered only to a player who has it chosen, so they can see it and leave.
+        Choices modes = {{"rustendo", tr("online.mode.rustendo")}, {"local", tr("online.mode.local")}};
+        if (mode == "nextendo") modes.insert(modes.begin() + 1, {"nextendo", tr("online.mode.nextendo")});
+        combo("online.mode", "rustendo", modes, w);
 #if !defined(__ANDROID__)
         // A save linked on another network (Rustendo, Pretendo, a console) refuses to load here: the red button,
         // under the dropdown in any mode, opens the page that explains the fix and runs it (save_unlink.h).

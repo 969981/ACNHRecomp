@@ -3901,12 +3901,11 @@ void page_online() {
         if (!g_game_ini.save()) toast(tr("launcher.settings.save_failed"));
     }
     nav_item();
-    if (ImGui::RadioButton(tr("online.mode.nextendo"), mode == "nextendo")) {
-        mode = "nextendo";
-        g_game_ini.set("online.mode", mode);
-        if (!g_game_ini.save()) toast(tr("launcher.settings.save_failed"));
+    // Nextendo is unavailable for now: offered only to a player who has it chosen, so they can see it and leave.
+    if (mode == "nextendo") {
+        ImGui::RadioButton(tr("online.mode.nextendo"), true);
+        nav_item();
     }
-    nav_item();
     if (ImGui::RadioButton(tr("online.mode.local"), mode == "local")) {
         mode = "local";
         g_game_ini.set("online.mode", mode);
