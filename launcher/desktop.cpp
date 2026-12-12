@@ -353,7 +353,11 @@ void update_check_start() {
         g_update.version = tag;
         g_update.url = is_project_url(url) ? url : "https://github.com/Nycolazs/ACNHRecomp/releases/latest";
         // The package for this computer, with GitHub's digest of it ("sha256:<hex>"): without both, no update in place.
-        const size_t at = newer ? json.find("\"" + package_name(tag) + "\"") : std::string::npos;
+        // build.yml names it after the version as typed (v1.1.0's is ACNHRecomp-1.1.0-windows-x64.zip): the tag
+        // with and without its "v".
+        size_t at = newer ? json.find("\"" + package_name(tag) + "\"") : std::string::npos;
+        if (newer && at == std::string::npos && tag[0] == 'v')
+            at = json.find("\"" + package_name(tag.substr(1)) + "\"");
         const std::string asset = json_string_after(json, at, "browser_download_url");
         const std::string digest = json_string_after(json, at, "digest");
         if (is_project_url(asset, "releases/download/") && digest.rfind("sha256:", 0) == 0 && digest.size() == 7 + 64) {
