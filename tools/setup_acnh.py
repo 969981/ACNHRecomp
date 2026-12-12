@@ -659,11 +659,6 @@ def main():
                 run([py, "tools/make_button_glyphs.py", "--shared-font", f, "--out", fonts],
                     log=os.path.join(logs, "button_font.log"))
                 break
-    # ACNH draws its button prompts with its own ParkExt font (Font/ScalableFont.sarc.zs): a copy per controller
-    # style and face-button layout, chosen at boot by controls.glyphs (runtime/src/glyphs.cpp). About 13 MB each.
-    if not os.path.exists(os.path.join(fonts, "glyphs_xbox", "console", "romfs", "Font", "ScalableFont.sarc.zs")) or force("glyphs"):
-        run([py, "tools/make_button_glyphs.py", "--romfs", os.path.join(G, "extract", "romfs"), "--out", fonts],
-            log=os.path.join(logs, "glyphs.log"))
 
     # ---- build --------------------------------------------------------------------------------------------------
     if a.no_build:

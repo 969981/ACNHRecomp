@@ -400,17 +400,17 @@ namespace {
 // What kind of controller, for the button icons and the settings screen's hints (controller_kind): by its maker's USB
 // id, else by its name; "generic" for the rest, which glyphs.cpp shows with Xbox icons, as on the desktop.
 std::string kind_of(const GamepadInfo& pad) {
+    std::string n = pad.name;
+    for (char& c : n) c = char(std::tolower(static_cast<unsigned char>(c)));
+    auto has = [&](const char* w) { return n.find(w) != std::string::npos; };
+    if (has("dualsense") || has("ps5")) return "playstation5";  // a DualSense names itself; Sony's id is shared
     switch (pad.vendor) {
         case 0x045e: return "xbox";         // Microsoft
         case 0x054c: return "playstation";  // Sony
         case 0x057e: return "switch";       // Nintendo
     }
-    std::string n = pad.name;
-    for (char& c : n) c = char(std::tolower(static_cast<unsigned char>(c)));
-    auto has = [&](const char* w) { return n.find(w) != std::string::npos; };
     if (has("xbox")) return "xbox";
-    if (has("dualsense") || has("dualshock") || has("playstation") || has("ps4") || has("ps5") ||
-        n == "wireless controller")
+    if (has("dualshock") || has("playstation") || has("ps4") || n == "wireless controller")
         return "playstation";
     if (has("pro controller") || has("joy-con") || has("nintendo") || has("switch")) return "switch";
     return "generic";
@@ -445,6 +445,8 @@ std::string controller_name() {
     std::lock_guard lk(g_in);
     return g_pad_name;
 }
+
+InputDevice last_input_device() { return InputDevice::None; }  // no keyboard bindings here: the controller's icons
 
 std::string controller_kind() {
     std::lock_guard lk(g_in);

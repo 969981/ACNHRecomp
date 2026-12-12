@@ -10,6 +10,8 @@
 #include <utility>
 #include <vector>
 
+#include "input_device.h"
+
 // The runtime's functions and variables the recompiled code calls (cpu.h, runtime.h, the generated funcs.h). On
 // Android the game's code is its own library (lib<game>_game.so) and these are exported to it from the app's.
 #if defined(__GNUC__) || defined(__clang__)
@@ -268,7 +270,8 @@ int display_refresh_hz();                      // the display the window is on (
 void show_fatal(const char* text);
 void set_master_volume(float v);               // 0..1, live (scales the device output)
 std::string controller_name();                 // the connected controller ("" = none)
-std::string controller_kind();                 // "switch", "xbox", "playstation", "generic" or "" (none)
+std::string controller_kind();                 // "switch", "xbox", "playstation", "playstation5", "generic" or ""
+InputDevice last_input_device();              // keyboard or controller, the last one pressed (the button icons)
 void open_path(const std::string& path);       // shows a folder in the file manager
 // Asks the player for a folder (or a .zip when `zip`): the answer arrives later; poll with pick_result and the request's
 // id (never 0), so that no screen takes another's answer.

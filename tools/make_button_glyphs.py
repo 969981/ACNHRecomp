@@ -9,6 +9,10 @@ combined fonts in Font/Fcpx.sarc.zs list ParkExt first, for E0A0-E153 and E200-E
 extension font (pl type 5) is not in any of them. Messages carry the characters themselves (Dialog_*: E0A0
 "A" etc.), and the key guide's labels get theirs from String_*/STR_KeyIcon.msbt (001 = E0E0 A ... 029 = E236).
 
+The runtime draws the icons it serves itself (runtime/src/glyph_font.cpp, which adds the keyboard's and shares one
+layout between all of them so that they can change while the game runs): this script draws the controller styles
+for inspection (--preview) and the shared font below.
+
 So each style is a copy of ScalableFont.sarc.zs whose ParkExt has those glyphs replaced, drawn here as plain vector
 shapes in the box of the glyph they replace (same advance, baseline and size). The letters inside the icons come
 from the game's own label font (*P_Seurat-B). Output, one archive per style and face-button layout (input.layout):

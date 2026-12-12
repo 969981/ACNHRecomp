@@ -2,6 +2,7 @@
 // cut-outs and labels from the game's label font), and the script says where they come from. Two differences that do
 // not change what is drawn: cubic curves become quadratic ones split until they are within one font unit
 // (fontTools' Cu2QuPen, max_err 1.0, finds fewer points), and loca is written in its long format.
+// The keyboard icons and the layout every variant shares (icon_layout) are only here.
 #include "glyph_font.h"
 
 #include <algorithm>
@@ -9,6 +10,9 @@
 #include <cmath>
 #include <cstdint>
 #include <map>
+#include <memory>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include "nookkit.h"
@@ -239,20 +243,44 @@ uint32_t checksum(const std::string& d) {
     return sum;
 }
 
-// The font with some glyphs replaced (gid -> encoded glyph): glyf and loca (long) rebuilt, head's box and maxp's
-// point and contour counts made to fit, DSIG (a signature over the old tables) dropped, checksums made again.
-std::string rebuild(Ttf f, const std::map<uint32_t, std::string>& replaced) {
+// A glyph that replaces one of ParkExt's: its outline (encoded) and left side bearing. It keeps the old one's advance.
+struct NewGlyph {
+    std::string data;
+    int lsb = 0;
+};
+using Replaced = std::map<uint16_t, NewGlyph>;
+
+// What every variant shares: each icon glyph's slot in glyf (bytes; the others keep their own size), head's box and
+// maxp's point and contour counts.
+struct Shared {
+    std::map<uint16_t, size_t> slots;
+    int16_t box[4] = {0, 0, 0, 0};
+    uint16_t points = 0, contours = 0;
+};
+
+size_t pad4(size_t n) { return (n + 3) / 4 * 4; }
+
+// The font with some glyphs replaced, in the shared layout: glyf and loca (long) rebuilt with every slotted glyph
+// padded to its slot, head's box and maxp's counts the shared ones, DSIG (a signature over the old tables) dropped,
+// post cut to its header (format 3: no glyph names), checksums made again. glyf's data comes last. Empty when a glyph
+// does not fit its slot.
+// base: the glyphs keep their own size instead, while the directory still gives glyf its length in the shared
+// layout; the font then ends where its glyphs do. The game loads it into a heap sized for its own font (see icon_base).
+std::string rebuild(Ttf f, const Replaced& replaced, const Shared& shared, bool base = false) {
     std::string glyf, loca;
-    int16_t box[4] = {INT16_MAX, INT16_MAX, INT16_MIN, INT16_MIN};
+    size_t glyf_length = 0;  // in the shared layout
+    std::string& hmtx = f.tables["hmtx"];
     for (uint32_t gid = 0; gid < f.glyphs; gid++) {
-        auto it = replaced.find(gid);
-        std::string g = it != replaced.end() ? it->second : f.glyph(gid);
-        g.resize((g.size() + 3) / 4 * 4, '\0');
+        auto it = replaced.find(uint16_t(gid));
+        std::string g = it != replaced.end() ? it->second.data : f.glyph(gid);
+        if (it != replaced.end()) put16(hmtx, f.lsb_at(gid), uint16_t(it->second.lsb));
+        auto slot = shared.slots.find(uint16_t(gid));
+        size_t size = slot != shared.slots.end() ? slot->second : pad4(g.size());
+        if (g.size() > size) return {};
+        glyf_length += size;
+        g.resize(base ? pad4(g.size()) : size, '\0');  // zeros after a glyph's points are never read (loca gives where the next one starts)
         loca.append(4, '\0');
         put32(loca, loca.size() - 4, uint32_t(glyf.size()));
-        if (g.size() >= 10 && sbe16(g, 0) != 0)
-            for (int k = 0; k < 4; k++)
-                box[k] = k < 2 ? std::min(box[k], sbe16(g, 2 + 2 * k)) : std::max(box[k], sbe16(g, 2 + 2 * k));
         glyf += g;
     }
     loca.append(4, '\0');
@@ -260,19 +288,22 @@ std::string rebuild(Ttf f, const std::map<uint32_t, std::string>& replaced) {
     f.tables["glyf"] = glyf;
     f.tables["loca"] = loca;
     f.tables.erase("DSIG");
+    if (std::string& post = f.tables["post"]; post.size() > 32) {
+        post.resize(32);
+        put32(post, 0, 0x00030000);
+    }
 
+    // head's checkSumAdjustment and the directory's checksums of glyf, hmtx and loca stay 0: a checksum over the glyphs
+    // would differ between variants, which must share every byte the font engine copies when it loads the font.
     std::string& head = f.tables["head"];
-    put32(head, 8, 0);  // checkSumAdjustment, set below
-    if (box[0] <= box[2])
-        for (int k = 0; k < 4; k++) put16(head, 36 + 2 * k, uint16_t(box[k]));
+    put32(head, 8, 0);
+    for (int k = 0; k < 4; k++) put16(head, 36 + 2 * k, uint16_t(shared.box[k]));
     put16(head, 50, 1);
     std::string& maxp = f.tables["maxp"];
-    if (be32(maxp, 0) == 0x00010000 && maxp.size() >= 10)
-        for (auto& [gid, g] : replaced) {
-            size_t contours = be16(g, 0), points = contours ? be16(g, 10 + 2 * (contours - 1)) + 1 : 0;
-            put16(maxp, 6, std::max<uint32_t>(be16(maxp, 6), uint32_t(points)));
-            put16(maxp, 8, std::max<uint32_t>(be16(maxp, 8), uint32_t(contours)));
-        }
+    if (be32(maxp, 0) == 0x00010000 && maxp.size() >= 10) {
+        put16(maxp, 6, shared.points);
+        put16(maxp, 8, shared.contours);
+    }
 
     size_t n = f.tables.size(), pow2 = 1, log2 = 0;
     while (pow2 * 2 <= n) pow2 *= 2, log2++;
@@ -282,19 +313,23 @@ std::string rebuild(Ttf f, const std::map<uint32_t, std::string>& replaced) {
     put16(out, 6, uint32_t(16 * pow2));
     put16(out, 8, uint32_t(log2));
     put16(out, 10, uint32_t(16 * n - 16 * pow2));
-    size_t k = 0, head_at = 0;
+    // The directory in tag order, the data with glyf last: only its length differs between the base and the variants.
+    size_t k = 0, at = out.size();
     for (auto& [tag, data] : f.tables) {
         size_t r = 12 + 16 * k++;
         out.replace(r, 4, tag);
-        put32(out, r + 4, checksum(data));
-        put32(out, r + 8, uint32_t(out.size()));
-        put32(out, r + 12, uint32_t(data.size()));
-        if (tag == "head") head_at = out.size();
-        out += data;
-        out.resize((out.size() + 3) / 4 * 4, '\0');
+        put32(out, r + 4, tag == "glyf" || tag == "hmtx" || tag == "loca" ? 0 : checksum(data));
+        put32(out, r + 12, uint32_t(tag == "glyf" ? glyf_length : data.size()));
+        if (tag != "glyf") put32(out, r + 8, uint32_t(at)), at += pad4(data.size());
     }
-    put32(out, head_at + 8, 0xB1B0AFBA - checksum(out));
-    return out;
+    k = 0;
+    for (auto& [tag, data] : f.tables) {
+        if (tag == "glyf") put32(out, 12 + 16 * k + 8, uint32_t(at));
+        k++;
+    }
+    for (auto& [tag, data] : f.tables)
+        if (tag != "glyf") out += data, out.resize(pad4(out.size()), '\0');
+    return out + glyf;
 }
 
 // ---- drawing -------------------------------------------------------------------------------------------------------
@@ -403,6 +438,24 @@ private:
     }
 };
 
+// UTF-8 to code points (a bad byte becomes U+FFFD).
+std::u32string utf8(const std::string& s) {
+    std::u32string out;
+    for (size_t k = 0; k < s.size();) {
+        uint8_t b = uint8_t(s[k]);
+        int n = b < 0x80 ? 0 : (b >> 5) == 6 ? 1 : (b >> 4) == 14 ? 2 : (b >> 3) == 30 ? 3 : -1;
+        if (n < 0 || k + n >= s.size()) {
+            out += U'�', k++;
+            continue;
+        }
+        char32_t c = n == 0 ? b : b & (0x3F >> n);
+        for (int j = 1; j <= n; j++) c = c << 6 | (uint8_t(s[k + j]) & 0x3F);
+        out += c;
+        k += n + 1;
+    }
+    return out;
+}
+
 // Letters for the icons, from the game's own font (scaled to a cap height, centred on a point).
 struct Labels {
     const Ttf& font;
@@ -415,16 +468,25 @@ struct Labels {
                 for (auto& p : c) cap = std::max(cap, p.y);
     }
 
+    // Every character of s has a simple glyph here.
+    bool can_draw(const std::string& s) const {
+        Outline o;
+        for (char32_t c : utf8(s))
+            if (uint16_t gid = font.gid_of(c); !gid || !decode(font.glyph(gid), o)) return false;
+        return true;
+    }
+
     double width(const std::string& s, double cap_h) const {
+        const std::u32string u = utf8(s);
         double w = 0;
-        for (char c : s) w += font.advance(font.gid_of(uint8_t(c)));
-        return cap_h / cap * (w - 0.04 * cap * double(s.size() - 1));
+        for (char32_t c : u) w += font.advance(font.gid_of(c));
+        return cap_h / cap * (w - 0.04 * cap * double(u.size() - 1));
     }
 
     bool draw(Pen& pen, const std::string& s, double cx, double cy, double cap_h, bool hole) const {
         double k = cap_h / cap, x = -width(s, cap_h) / (2 * k);
-        for (char c : s) {
-            uint16_t gid = font.gid_of(uint8_t(c));
+        for (char32_t c : utf8(s)) {
+            uint16_t gid = font.gid_of(c);
             Outline o;
             if (!gid || !decode(font.glyph(gid), o)) return false;
             for (Contour& con : o) {
@@ -488,34 +550,32 @@ Outline shoulder(const Box& b, const std::string& label, bool trigger, bool soli
     return pen.out;
 }
 
-// Menu/View (Xbox), Options/Create (PlayStation): in a disc ("disc"), a ring ("ring") or alone ("bare").
+// Menu/View (Xbox): in a disc ("disc"), a ring ("ring") or alone ("bare", "bare ring"). Options/Share/Create
+// (PlayStation) are the pad's upright pill, which is their own frame: solid with the symbol cut out, or outlined in the ring set
+// ("ring", "bare ring").
 Outline system_button(const Box& b, const std::string& kind, const std::string& frame) {
     double cx = (b.x0 + b.x1) / 2, cy = (b.y0 + b.y1) / 2, r = std::min(b.x1 - b.x0, b.y1 - b.y0) / 2;
     Pen pen;
-    if (frame == "disc") {
+    const bool pill = kind == "options" || kind == "share" || kind == "create";
+    if (!pill && frame == "disc") {
         pen.circle(cx, cy, r);
-    } else if (frame == "ring") {
+    } else if (!pill && frame == "ring") {
         pen.circle(cx, cy, r);
         pen.circle(cx, cy, 0.83 * r, true);
     } else {
-        r *= 1.25;  // alone, the symbol takes the whole box
+        r *= pill ? 1.6 : 1.25;  // alone, the symbol takes the whole box; the pill as tall as the disc it replaces
     }
-    bool cut = frame == "disc";
+    bool cut = !pill && frame == "disc";
     double s = 0.5 * r;  // the symbol's half size
-    // the upright pill of Options and Create: ink alone, else cut from the disc or drawn in the ring
-    auto pill = [&] {
-        if (frame == "bare") {
-            pen.rrect(cx - 0.82 * s, cy - 1.25 * s, cx + 0.82 * s, cy + 1.25 * s, 0.82 * s);
-            cut = true;
-        } else {
-            pen.rrect(cx - 0.82 * s, cy - 1.25 * s, cx + 0.82 * s, cy + 1.25 * s, 0.82 * s, cut);
-            cut = !cut;
-        }
-    };
+    if (pill) {
+        const double hw = 0.82 * s, hh = 1.25 * s, w = 0.18 * s;
+        pen.rrect(cx - hw, cy - hh, cx + hw, cy + hh, hw);
+        if (frame == "ring" || frame == "bare ring") pen.rrect(cx - hw + w, cy - hh + w, cx + hw - w, cy + hh - w, hw - w, true);
+        else cut = true;
+    }
     if (kind == "menu" || kind == "options") {
-        // three bars; Options' are shorter and sit in a narrow upright pill, as on the pad
-        double half = kind == "menu" ? s : 0.62 * s, th = 0.13 * r;
-        if (kind == "options") pill();
+        // three bars; Options' are shorter and sit in the pill, as on the pad
+        double half = kind == "menu" ? s : 0.45 * s, th = 0.13 * r;
         for (double dy : {-0.62 * s, 0.0, 0.62 * s})
             pen.rrect(cx - half, cy + dy - th / 2, cx + half, cy + dy + th / 2, th / 2, cut);
     } else if (kind == "view") {
@@ -529,15 +589,27 @@ Outline system_button(const Box& b, const std::string& kind, const std::string& 
                              Box{bx0 + t, by0, fx0 - g, by0 + t},                              // bottom, up to the front
                              Box{bx0 + side - t, fy0 + side + g, bx0 + side, by0 + side - t}})  // right edge, above it
             if (e.x1 > e.x0 && e.y1 > e.y0) pen.rrect(e.x0, e.y0, e.x1, e.y1, 0, cut);
-    } else if (kind == "create") {
-        // an upright pill with an arrow pointing up out of a tray (share)
-        pill();
+    } else if (kind == "share") {
+        // an arrow pointing up out of a tray (DualShock 4)
         double t = 0.12 * r;
         pen.poly({{cx, cy + 0.85 * s}, {cx + 0.5 * s, cy + 0.3 * s}, {cx + t / 2, cy + 0.3 * s},
                   {cx + t / 2, cy - 0.45 * s}, {cx - t / 2, cy - 0.45 * s}, {cx - t / 2, cy + 0.3 * s},
                   {cx - 0.5 * s, cy + 0.3 * s}},
                  cut);
         pen.rrect(cx - 0.5 * s, cy - 0.85 * s, cx + 0.5 * s, cy - 0.85 * s + t, t / 2, cut);
+    } else if (kind == "create") {
+        // three strokes fanning up from one point below the pill's middle (DualSense)
+        double t = 0.045 * r, oy = cy - 0.65 * s;
+        // a stroke with round ends from d0 to d1 straight up from (0, 0), clockwise; one contour, so cut-outs never
+        // overlap
+        auto stroke = [&](double d0, double d1) {
+            std::vector<P> pts;
+            for (int k = 0; k <= 8; k++) pts.push_back({-t * std::cos(k * kPi / 8), d1 + t * std::sin(k * kPi / 8)});
+            for (int k = 0; k <= 8; k++) pts.push_back({t * std::cos(k * kPi / 8), d0 - t * std::sin(k * kPi / 8)});
+            return pts;
+        };
+        pen.poly(rot(stroke(0.35 * s, 1.0 * s), 0, cx, oy), cut);
+        for (double a : {36.0, -36.0}) pen.poly(rot(stroke(0.4 * s, 0.78 * s), a, cx, oy), cut);
     }
     return pen.out;
 }
@@ -577,10 +649,12 @@ std::string position(const std::string& layout, const std::string& game) {
 const std::map<std::string, std::map<std::string, std::string>> kFaceLabels = {
     {"switch", {{"east", "A"}, {"south", "B"}, {"north", "X"}, {"west", "Y"}}},
     {"xbox", {{"south", "A"}, {"east", "B"}, {"west", "X"}, {"north", "Y"}}},
-    {"playstation", {{"south", "cross"}, {"east", "circle"}, {"west", "square"}, {"north", "triangle"}}}};
+    {"playstation", {{"south", "cross"}, {"east", "circle"}, {"west", "square"}, {"north", "triangle"}}},
+    {"playstation5", {{"south", "cross"}, {"east", "circle"}, {"west", "square"}, {"north", "triangle"}}}};
 const std::map<std::string, std::map<std::string, std::string>> kOtherLabels = {
     {"xbox", {{"L", "LB"}, {"R", "RB"}, {"ZL", "LT"}, {"ZR", "RT"}, {"plus", "menu"}, {"minus", "view"}}},
-    {"playstation", {{"L", "L1"}, {"R", "R1"}, {"ZL", "L2"}, {"ZR", "R2"}, {"plus", "options"}, {"minus", "create"}}}};
+    {"playstation", {{"L", "L1"}, {"R", "R1"}, {"ZL", "L2"}, {"ZR", "R2"}, {"plus", "options"}, {"minus", "share"}}},
+    {"playstation5", {{"L", "L1"}, {"R", "R1"}, {"ZL", "L2"}, {"ZR", "R2"}, {"plus", "options"}, {"minus", "create"}}}};
 
 // ParkExt code points by the game button they show: the solid set (E0Ex) and the outlined one (E0Ax).
 const std::map<std::string, std::pair<uint32_t, uint32_t>> kFace = {
@@ -589,8 +663,8 @@ const std::map<std::string, std::pair<uint32_t, uint32_t>> kShoulder = {
     {"L", {0xE0E4, 0xE0A4}}, {"R", {0xE0E5, 0xE0A5}}, {"ZL", {0xE0E6, 0xE0A6}}, {"ZR", {0xE0E7, 0xE0A7}}};
 // + and -: in a disc (filled, outlined) and bare (filled, outlined).
 const std::map<std::string, std::vector<std::pair<uint32_t, const char*>>> kSystem = {
-    {"plus", {{0xE0EF, "disc"}, {0xE0B3, "ring"}, {0xE0F1, "bare"}, {0xE0B5, "bare"}}},
-    {"minus", {{0xE0F0, "disc"}, {0xE0B4, "ring"}, {0xE0F2, "bare"}, {0xE0B6, "bare"}}}};
+    {"plus", {{0xE0EF, "disc"}, {0xE0B3, "ring"}, {0xE0F1, "bare"}, {0xE0B5, "bare ring"}}},
+    {"minus", {{0xE0F0, "disc"}, {0xE0B4, "ring"}, {0xE0F2, "bare"}, {0xE0B6, "bare ring"}}}};
 struct DpadSpec {
     uint32_t cp;
     bool fill;
@@ -606,31 +680,241 @@ const DpadSpec kDpad[] = {
     {0xE0EE, true, "", "r"},    {0xE0AF, false, "", "u"},  {0xE0B0, false, "", "d"},  {0xE0B1, false, "", "l"},
     {0xE0B2, false, "", "r"}};
 
-// ParkExt (TTF) with the style's glyphs replaced; *count the glyphs replaced.
-std::string build(const Ttf& ext, const Labels& labels, const std::string& style, const std::string& layout,
-                  int* count) {
-    std::map<uint32_t, std::string> replaced;
-    Ttf out = ext;
-    std::string& hmtx = out.tables["hmtx"];
-    // The glyph of cp becomes `glyph` (the advance stays; the left side bearing is the new outline's).
-    auto put = [&](uint32_t cp, std::string glyph, int lsb) {
+// ---- keyboard ------------------------------------------------------------------------------------------------------
+// A key is a keycap with its name: solid with the name cut out, or outlined with a thicker bottom edge and the name
+// inked. Every key keeps the width of the glyph it replaces: the game lays many icons out in text panes of a fixed
+// size (LKeyGuideParts: the icon in T_Icon_00, its label at a fixed x), so a wider one would run into its label. The
+// arrow keys and the keys with long names show a symbol instead; the sticks and the d-pad are four small caps in an
+// inverted T.
+
+constexpr size_t kMaxLabel = 4;         // characters on a key; longer names are shortened, then cut
+constexpr size_t kMaxClusterLabel = 1;  // on the small keys of a stick or the d-pad
+// Key names are drawn in Latin, Greek and Cyrillic only (what keyboard layouts name their letters with); the label
+// font also has CJK, whose most complex characters would make every key's room in the font ten times larger.
+constexpr char32_t kLabelEnd = 0x530;
+
+// KeyNames indices (kKeyNames order in platform_sdl.cpp).
+enum Key : int {
+    kMoveUp, kMoveDown, kMoveLeft, kMoveRight, kCamUp, kCamDown, kCamLeft, kCamRight,
+    kKeyA, kKeyB, kKeyX, kKeyY, kKeyL, kKeyR, kKeyZL, kKeyZR, kKeyPlus, kKeyMinus,
+    kPadUp, kPadDown, kPadLeft, kPadRight,
+};
+// A cluster's keys: up, left, down, right (the order of the inverted T's positions below).
+using Cluster = std::array<int, 4>;
+constexpr Cluster kMoveKeys = {kMoveUp, kMoveLeft, kMoveDown, kMoveRight};
+constexpr Cluster kCamKeys = {kCamUp, kCamLeft, kCamDown, kCamRight};
+constexpr Cluster kPadKeys = {kPadUp, kPadLeft, kPadDown, kPadRight};
+
+std::string utf8_of(char32_t c) {
+    std::string s;
+    if (c < 0x80) {
+        s += char(c);
+    } else if (c < 0x800) {
+        s += char(0xC0 | c >> 6), s += char(0x80 | (c & 0x3F));
+    } else if (c < 0x10000) {
+        s += char(0xE0 | c >> 12), s += char(0x80 | (c >> 6 & 0x3F)), s += char(0x80 | (c & 0x3F));
+    } else {
+        s += char(0xF0 | c >> 18), s += char(0x80 | (c >> 12 & 0x3F)), s += char(0x80 | (c >> 6 & 0x3F)),
+            s += char(0x80 | (c & 0x3F));
+    }
+    return s;
+}
+
+// The keys that show a symbol instead of their name: the arrows (u d l r: a direction), Space (s), Shift (S), Enter
+// (e), Backspace (b), Tab (t) and Caps Lock (c); 0 for the others.
+char mark_of(const KeyName& k) {
+    static const std::map<std::string, char> kMarks = {
+        {"Up", 'u'},          {"Down", 'd'},         {"Left", 'l'},   {"Right", 'r'},          {"Space", 's'},
+        {"Left Shift", 'S'},  {"Right Shift", 'S'},  {"Return", 'e'}, {"Keypad Enter", 'e'},   {"Backspace", 'b'},
+        {"Tab", 't'},         {"CapsLock", 'c'}};
+    if (k.shown.empty()) return 0;
+    for (const std::string* n : {&k.us, &k.shown})
+        if (auto it = kMarks.find(*n); it != kMarks.end()) return it->second;
+    return 0;
+}
+bool is_arrow(char mark) { return mark == 'u' || mark == 'd' || mark == 'l' || mark == 'r'; }
+
+// The name on a key: shortened, cut to `max` characters, the US name when the label font cannot draw the shown one;
+// "" when the key is not bound.
+std::string key_label(const KeyName& k, const Labels& labels, size_t max) {
+    static const std::map<std::string, std::string> kShort = {
+        {"Escape", "Esc"},   {"Left Ctrl", "Ctrl"}, {"Right Ctrl", "Ctrl"}, {"Left Alt", "Alt"},
+        {"Right Alt", "Alt"}, {"Delete", "Del"},     {"Insert", "Ins"},     {"PageUp", "PgUp"},
+        {"PageDown", "PgDn"}, {"Left GUI", "Win"},   {"Right GUI", "Win"}};
+    if (k.shown.empty()) return {};
+    for (const std::string* n : {&k.shown, &k.us}) {
+        std::string s = *n;
+        if (auto it = kShort.find(s); it != kShort.end()) s = it->second;
+        else if (s.rfind("Keypad ", 0) == 0) s = (max > 3 ? "Num" : "") + s.substr(7);  // a small key: the digit
+        std::u32string u = utf8(s);
+        if (u.size() > max) u.resize(max);
+        s.clear();
+        bool ok = !u.empty();
+        for (char32_t c : u) s += utf8_of(c), ok = ok && c < kLabelEnd;
+        if (ok && labels.can_draw(s)) return s;
+    }
+    return "?";
+}
+
+// pts as a filled shape, or cut out (hole), whichever way they were listed.
+void shape(Pen& pen, std::vector<P> pts, bool hole) {
+    double area = 0;
+    for (size_t i = 0; i < pts.size(); i++) {
+        const P &a = pts[i], &b = pts[(i + 1) % pts.size()];
+        area += a.x * b.y - b.x * a.y;
+    }
+    if (area > 0) std::reverse(pts.begin(), pts.end());  // Pen::poly fills clockwise ones (y up)
+    pen.poly(pts, hole);
+}
+
+// pts moved d inward along every edge (a ring's inner side): each corner where its two edges, moved, meet.
+std::vector<P> inset(const std::vector<P>& pts, double d) {
+    double area = 0;
+    for (size_t i = 0; i < pts.size(); i++) area += pts[i].x * pts[(i + 1) % pts.size()].y - pts[(i + 1) % pts.size()].x * pts[i].y;
+    const double side = area > 0 ? 1 : -1;  // the inward normal of a counter-clockwise edge is on its left
+    const size_t n = pts.size();
+    std::vector<P> out(n);
+    for (size_t i = 0; i < n; i++) {
+        const P &a = pts[(i + n - 1) % n], &b = pts[i], &c = pts[(i + 1) % n];
+        auto moved = [&](const P& p, const P& q) {
+            double dx = q.x - p.x, dy = q.y - p.y, l = std::hypot(dx, dy);
+            P nrm{-dy / l * side * d, dx / l * side * d};
+            return std::array<P, 2>{P{p.x + nrm.x, p.y + nrm.y}, P{q.x + nrm.x, q.y + nrm.y}};
+        };
+        auto [p1, p2] = moved(a, b);
+        auto [q1, q2] = moved(b, c);
+        double d1x = p2.x - p1.x, d1y = p2.y - p1.y, d2x = q2.x - q1.x, d2y = q2.y - q1.y;
+        double den = d1x * d2y - d1y * d2x;
+        double t = std::abs(den) < 1e-9 ? 1 : ((q1.x - p1.x) * d2y - (q1.y - p1.y) * d2x) / den;
+        out[i] = {p1.x + t * d1x, p1.y + t * d1y};
+    }
+    return out;
+}
+
+// A key's symbol centred on (cx, cy), about s tall: inked, or cut out of a solid key (cut).
+void symbol(Pen& pen, char mark, double cx, double cy, double s, bool cut) {
+    auto at = [&](std::vector<P> pts) {
+        for (P& p : pts) p = {cx + p.x * s, cy + p.y * s};
+        return pts;
+    };
+    const double th = 0.15;  // stroke, in s
+    // An arrow pointing left: its tip at x0, the head reaching hx, the stem to x1, around y.
+    auto left_arrow = [&](double x0, double hx, double x1, double y, double half) {
+        return at({{x0, y}, {hx, y + half}, {hx, y + th / 2}, {x1, y + th / 2}, {x1, y - th / 2}, {hx, y - th / 2},
+                   {hx, y - half}});
+    };
+    // An outlined arrow pointing up (Shift, Caps Lock), its tip at top, its stem down to bottom.
+    auto hollow_up = [&](double top, double bottom) {
+        double base = top - 0.45;
+        std::vector<P> o = at({{0, top}, {0.45, base}, {0.2, base}, {0.2, bottom}, {-0.2, bottom}, {-0.2, base},
+                               {-0.45, base}});
+        shape(pen, o, cut);
+        shape(pen, inset(o, th * s * 0.8), !cut);
+    };
+    switch (mark) {
+        case 's':  // a bracket open at the top
+            shape(pen, at({{-0.55, 0.15}, {-0.55, -0.2}, {0.55, -0.2}, {0.55, 0.15}, {0.55 - th, 0.15},
+                           {0.55 - th, -0.2 + th}, {-0.55 + th, -0.2 + th}, {-0.55 + th, 0.15}}),
+                  cut);
+            break;
+        case 'S': hollow_up(0.5, -0.45); break;
+        case 'c':
+            hollow_up(0.55, -0.15);
+            shape(pen, at({{-0.2, -0.3}, {0.2, -0.3}, {0.2, -0.3 - th}, {-0.2, -0.3 - th}}), cut);
+            break;
+        case 'e':  // down from the top right, then left to an arrowhead
+            shape(pen, at({{0.45, 0.45}, {0.45, -0.1 - th / 2}, {-0.2, -0.1 - th / 2}, {-0.2, -0.38}, {-0.5, -0.1},
+                           {-0.2, 0.18}, {-0.2, -0.1 + th / 2}, {0.45 - th, -0.1 + th / 2}, {0.45 - th, 0.45}}),
+                  cut);
+            break;
+        case 'b': shape(pen, left_arrow(-0.55, -0.2, 0.55, 0, 0.3), cut); break;
+        case 't': {  // an arrow pointing right, against a bar
+            std::vector<P> a = left_arrow(-0.35, -0.05, 0.6, 0, 0.3);
+            for (P& p : a) p.x = 2 * cx - p.x + 0.05 * s;
+            shape(pen, a, cut);
+            shape(pen, at({{0.45, 0.32}, {0.45 + th, 0.32}, {0.45 + th, -0.32}, {0.45, -0.32}}), cut);
+            break;
+        }
+    }
+}
+
+// A keycap over [x0, x1] x [y0, y1]. lip: the thicker bottom edge (the small keys of a cluster have none).
+void keycap(Pen& pen, const Labels& labels, double x0, double y0, double x1, double y1, const std::string& label,
+            char mark, bool solid, bool lip) {
+    double h = y1 - y0, r = 0.2 * h, t = 0.08 * h, b = lip ? 0.17 * h : t;
+    pen.rrect(x0, y0, x1, y1, r);
+    if (!solid) pen.rrect(x0 + t, y0 + b, x1 - t, y1 - t, std::max(0.0, r - t), true);
+    double fx0 = x0 + t, fy0 = y0 + b, fx1 = x1 - t, fy1 = y1 - t, cx = (fx0 + fx1) / 2, cy = (fy0 + fy1) / 2;
+    if (is_arrow(mark)) {
+        double a = 0.22 * h;
+        pen.poly(rot({{0.55 * a, 0}, {-0.45 * a, -0.6 * a}, {-0.45 * a, 0.6 * a}}, dir_angle(mark), cx, cy), solid);
+        return;
+    }
+    if (mark) {
+        symbol(pen, mark, cx, cy, std::min(0.5 * h, 0.75 * (fx1 - fx0)), solid);
+        return;
+    }
+    double cap = utf8(label).size() == 1 ? 0.5 * h : 0.34 * h;
+    cap = std::min(cap, 0.82 * (fx1 - fx0) / std::max(1e-6, labels.width(label, 1.0)));
+    labels.draw(pen, label, cx, cy, cap, solid);
+}
+
+// Four small keys in an inverted T, as large as fits in b and centred in it: up on top, left, down and right below.
+// lit: the directions ("udlr") drawn solid; solid_all: every key.
+void cluster(Pen& pen, const Labels& labels, const Box& b, const std::array<std::string, 4>& names,
+             const std::array<char, 4>& marks, const std::string& lit, bool solid_all) {
+    double w = b.x1 - b.x0, h = b.y1 - b.y0, g = 0.04 * h;
+    double k = std::min((w - 2 * g) / 3, (h - g) / 2);
+    double x0 = b.x0 + (w - 3 * k - 2 * g) / 2, y0 = b.y0 + (h - 2 * k - g) / 2;
+    const P at[4] = {{x0 + k + g, y0 + k + g}, {x0, y0}, {x0 + k + g, y0}, {x0 + 2 * (k + g), y0}};
+    const char dirs[4] = {'u', 'l', 'd', 'r'};
+    for (int i = 0; i < 4; i++)
+        keycap(pen, labels, at[i].x, at[i].y, at[i].x + k, at[i].y + k, names[i], marks[i],
+               solid_all || lit.find(dirs[i]) != std::string::npos, false);
+}
+
+// ---- styles (make_button_glyphs.py: LAYOUTS ... DPAD, plan) ---------------------------------------------------------
+
+// The bounds of cp's glyph in ParkExt.
+bool box_of(const Ttf& ext, uint32_t cp, Box& b) {
+    std::string g = ext.glyph(ext.gid_of(cp));
+    if (g.size() < 10) return false;
+    b = {double(sbe16(g, 2)), double(sbe16(g, 4)), double(sbe16(g, 6)), double(sbe16(g, 8))};
+    return true;
+}
+
+// The keyboard's stick icons: code point, keys, directions lit, all keys solid.
+struct StickSpec {
+    uint32_t cp;
+    const Cluster* keys;
+    const char* lit;
+    bool solid;
+};
+const StickSpec kSticks[] = {
+    {0xE0C0, &kMoveKeys, "", false}, {0xE0C1, &kMoveKeys, "", false}, {0xE0C2, &kCamKeys, "", false},
+    {0xE100, &kMoveKeys, "", true},  {0xE101, &kMoveKeys, "", true},  {0xE102, &kCamKeys, "", true},
+    // a stick with arrows left and right (E230-E232) or up and down (E233-E235), outlined and solid (+6)
+    {0xE230, &kMoveKeys, "lr", false}, {0xE231, &kMoveKeys, "lr", false}, {0xE232, &kCamKeys, "lr", false},
+    {0xE233, &kMoveKeys, "ud", false}, {0xE234, &kMoveKeys, "ud", false}, {0xE235, &kCamKeys, "ud", false},
+    {0xE236, &kMoveKeys, "lr", false}, {0xE237, &kMoveKeys, "lr", false}, {0xE238, &kCamKeys, "lr", false},
+    {0xE239, &kMoveKeys, "ud", false}, {0xE23A, &kMoveKeys, "ud", false}, {0xE23B, &kCamKeys, "ud", false}};
+
+// The glyphs of ParkExt a style replaces (gid -> new glyph). keys: the keyboard's (required for it).
+Replaced draw_style(const Ttf& ext, const Labels& labels, const std::string& style, const std::string& layout,
+                    const KeyNames* keys) {
+    Replaced replaced;
+    // The glyph of cp becomes `o`.
+    auto put = [&](uint32_t cp, const Outline& o) {
         uint16_t gid = ext.gid_of(cp);
         if (!gid) return;  // not in this font version: nothing to replace
-        put16(hmtx, ext.lsb_at(gid), uint16_t(lsb));
-        replaced[gid] = std::move(glyph);
-    };
-    auto box_of = [&](uint32_t cp, Box& b) {
-        std::string g = ext.glyph(ext.gid_of(cp));
-        if (g.size() < 10) return false;
-        b = {double(sbe16(g, 2)), double(sbe16(g, 4)), double(sbe16(g, 6)), double(sbe16(g, 8))};
-        return true;
+        std::array<int, 4> bounds;
+        std::string data = encode(o, &bounds);
+        replaced[gid] = {std::move(data), bounds[0]};
     };
     auto draw = [&](uint32_t cp, uint32_t box_cp, auto&& paint) {
         Box b;
-        if (!ext.gid_of(cp) || !box_of(box_cp, b)) return;
-        std::array<int, 4> bounds;
-        std::string g = encode(paint(b), &bounds);
-        put(cp, std::move(g), bounds[0]);
+        if (!ext.gid_of(cp) || !box_of(ext, box_cp, b)) return;
+        put(cp, paint(b));
     };
 
     if (style == "switch") {
@@ -643,12 +927,63 @@ std::string build(const Ttf& ext, const Labels& labels, const std::string& style
             if (src == game) continue;
             // shortcut: the advance is not copied (the face icons share one in 3.0.3's ParkExt)
             auto copy = [&](uint32_t to, uint32_t from) {
-                if (uint16_t gid = ext.gid_of(from))
-                    put(to, ext.glyph(gid), sbe16(ext.tables.at("hmtx"), ext.lsb_at(gid)));
+                uint16_t gid = ext.gid_of(from), to_gid = ext.gid_of(to);
+                if (gid && to_gid) replaced[to_gid] = {ext.glyph(gid), sbe16(ext.tables.at("hmtx"), ext.lsb_at(gid))};
             };
             copy(cps.first, kFace.at(src).first);
             copy(cps.second, kFace.at(src).second);
         }
+    } else if (style == "keyboard") {
+        // A key in the box of the glyph it replaces.
+        auto key = [&](uint32_t cp, uint32_t box_cp, int k, bool solid) {
+            Box b;
+            char mark = mark_of((*keys)[k]);
+            std::string label = mark ? std::string() : key_label((*keys)[k], labels, kMaxLabel);
+            if (!ext.gid_of(cp) || !box_of(ext, box_cp, b) || (label.empty() && !mark)) return;
+            Pen pen;
+            keycap(pen, labels, b.x0, b.y0, b.x1, b.y1, label, mark, solid, true);
+            put(cp, pen.out);
+        };
+        // Four keys in the box of the glyph cp replaces; nothing when one of them is not bound.
+        auto keys4 = [&](uint32_t cp, const Cluster& which, const std::string& lit, bool solid_all) {
+            Box b;
+            if (!ext.gid_of(cp) || !box_of(ext, cp, b)) return;
+            std::array<std::string, 4> names;
+            std::array<char, 4> marks;
+            for (int i = 0; i < 4; i++) {
+                marks[i] = mark_of((*keys)[which[i]]);
+                names[i] = marks[i] ? std::string() : key_label((*keys)[which[i]], labels, kMaxClusterLabel);
+                if (names[i].empty() && !marks[i]) return;
+            }
+            Pen pen;
+            cluster(pen, labels, b, names, marks, lit, solid_all);
+            put(cp, pen.out);
+        };
+        const std::map<std::string, int> button = {{"A", kKeyA},   {"B", kKeyB},   {"X", kKeyX},   {"Y", kKeyY},
+                                                   {"L", kKeyL},   {"R", kKeyR},   {"ZL", kKeyZL}, {"ZR", kKeyZR},
+                                                   {"plus", kKeyPlus}, {"minus", kKeyMinus}};
+        for (auto* set : {&kFace, &kShoulder})
+            for (auto& [game, cps] : *set) {
+                key(cps.first, cps.first, button.at(game), true);
+                key(cps.second, cps.second, button.at(game), false);
+            }
+        for (auto& [game, cps] : kSystem)
+            for (auto& [cp, frame] : cps) {
+                const std::string f = frame;
+                key(cp, f.rfind("bare", 0) == 0 ? 0xE0F1 : cp, button.at(game), f == "disc" || f == "bare");
+            }
+        for (const DpadSpec& d : kDpad) {
+            std::string lit = d.lit;
+            for (const char* a = d.arrows; *a; a++)
+                if (lit.find(*a) == std::string::npos) lit += *a;
+            if (lit.size() == 1) {  // one direction: just that key
+                const int k = lit[0] == 'u' ? kPadUp : lit[0] == 'd' ? kPadDown : lit[0] == 'l' ? kPadLeft : kPadRight;
+                key(d.cp, d.cp, k, d.fill);
+            } else {
+                keys4(d.cp, kPadKeys, lit, d.fill && lit.empty());
+            }
+        }
+        for (const StickSpec& s : kSticks) keys4(s.cp, *s.keys, s.lit, s.solid);
     } else {
         for (auto& [game, cps] : kFace) {
             const std::string& label = kFaceLabels.at(style).at(position(layout, game));
@@ -666,26 +1001,39 @@ std::string build(const Ttf& ext, const Labels& labels, const std::string& style
             for (auto& entry : cps) {
                 const std::string frame = entry.second;
                 // a bare minus is a flat bar: its replacement gets the bare plus's square box instead
-                draw(entry.first, frame == "bare" ? 0xE0F1 : entry.first,
+                draw(entry.first, frame.rfind("bare", 0) == 0 ? 0xE0F1 : entry.first,
                      [&](const Box& b) { return system_button(b, kind, frame); });
             }
         }
         for (const DpadSpec& d : kDpad)
             draw(d.cp, d.cp, [&](const Box& b) { return dpad(b, d.fill, d.lit, d.arrows); });
     }
-    *count = int(replaced.size());
-    return rebuild(std::move(out), replaced);
+    return replaced;
+}
+
+// A simple glyph's contour and point counts (0, 0 for an empty or composite one).
+std::pair<uint32_t, uint32_t> counts(const std::string& g) {
+    if (g.size() < 12 || sbe16(g, 0) <= 0) return {0, 0};
+    uint32_t c = uint32_t(sbe16(g, 0));
+    return {c, g.size() >= 10 + 2 * c ? be16(g, 10 + 2 * (c - 1)) + 1u : 0u};
 }
 
 }  // namespace
 
-std::string button_glyph_archive(const std::string& sarc_zs, const std::string& style, const std::string& layout,
-                                 std::string* error) {
+struct IconLayout {
+    std::string sarc_zs;
+    uint32_t key = 0;
+    Ttf ext, label;
+    size_t game_size = 0;            // the game's own ParkExt (TrueType bytes)
+    std::unique_ptr<Labels> labels;  // over `label`: the layout does not move once made
+    Shared shared;
+};
+
+std::shared_ptr<const IconLayout> icon_layout(const std::string& sarc_zs, std::string* error) {
     auto fail = [&](const std::string& e) {
         if (error) *error = e;
-        return std::string();
+        return std::shared_ptr<const IconLayout>();
     };
-    if (!kFaceLabels.count(style) || (layout != "console" && layout != "xbox")) return fail("unknown style or layout");
     std::string label_name;
     for (const std::string& n : nookkit::archive_files(sarc_zs))
         if (n.size() >= std::string(kLabelFontSuffix).size() &&
@@ -693,20 +1041,120 @@ std::string button_glyph_archive(const std::string& sarc_zs, const std::string& 
             label_name = n;
     std::string ext_b = nookkit::archive_file(sarc_zs, kExtFont), label_b = nookkit::archive_file(sarc_zs, label_name);
     if (ext_b.empty() || label_b.empty()) return fail("the archive has no ParkExt.bfttf or *P_Seurat-B.bfttf");
+    auto l = std::make_shared<IconLayout>();
     std::string ext_ttf, label_ttf;
-    uint32_t key = 0, label_key = 0;
-    Ttf ext, label;
-    if (!bfttf_decode(ext_b, ext_ttf, key) || !bfttf_decode(label_b, label_ttf, label_key) || !ext.parse(ext_ttf) ||
-        !label.parse(label_ttf))
+    uint32_t label_key = 0;
+    if (!bfttf_decode(ext_b, ext_ttf, l->key) || !bfttf_decode(label_b, label_ttf, label_key) ||
+        !l->ext.parse(ext_ttf) || !l->label.parse(label_ttf))
         return fail("its fonts are not TrueType fonts with glyf outlines");
-    Labels labels(label);
+    l->sarc_zs = sarc_zs;
+    l->game_size = ext_ttf.size();
+    l->labels = std::make_unique<Labels>(l->label);
+    const Ttf& ext = l->ext;
+    const Labels& labels = *l->labels;
     if (labels.cap <= 0) return fail("the label font has no H");
-    int count = 0;
-    std::string ttf = build(ext, labels, style, layout, &count);
-    if (!count) return fail("ParkExt has none of the button glyphs");
-    std::string out = nookkit::replace_in_archive(sarc_zs, kExtFont, bfttf_encode(ttf, key));
-    if (out.empty()) return fail("the archive cannot be written");
-    return out;
+
+    // Every glyph's box and the font's own counts, then every variant's glyphs: their slots, boxes and counts.
+    Shared& s = l->shared;
+    s.box[0] = s.box[1] = INT16_MAX;
+    s.box[2] = s.box[3] = INT16_MIN;
+    s.points = be16(ext.tables.at("maxp"), 6);
+    s.contours = be16(ext.tables.at("maxp"), 8);
+    auto add_box = [&](const std::string& g) {
+        if (g.size() >= 10 && sbe16(g, 0) != 0)
+            for (int k = 0; k < 4; k++)
+                s.box[k] = k < 2 ? std::min(s.box[k], sbe16(g, 2 + 2 * k)) : std::max(s.box[k], sbe16(g, 2 + 2 * k));
+    };
+    for (uint32_t gid = 0; gid < ext.glyphs; gid++) add_box(ext.glyph(gid));
+    auto add = [&](const Replaced& r) {
+        for (auto& [gid, g] : r) {
+            size_t& slot = s.slots[gid];
+            slot = std::max({slot, pad4(g.data.size()), pad4(ext.glyph(gid).size())});
+            auto [c, p] = counts(g.data);
+            s.points = uint16_t(std::max<uint32_t>(s.points, p));
+            s.contours = uint16_t(std::max<uint32_t>(s.contours, c));
+            add_box(g.data);
+        }
+    };
+    for (const char* style : {"switch", "xbox", "playstation", "playstation5"})
+        for (const char* layout : {"console", "xbox"}) add(draw_style(ext, labels, style, layout, nullptr));
+
+    // The keyboard's worst case: every key named with kMaxLabel of the label font's character with the most points,
+    // then of the one with the most contours, then each key with a symbol. A key's shape does not depend on its name,
+    // and each key of a cluster is drawn on its own, so any names give at most the most points and the most contours
+    // of those runs; a glyph is then at most 12 + 2 contours + 5 points bytes (header, end points, no instructions, a
+    // flag and two 2-byte coordinates a point).
+    char32_t most_points = 'W', most_contours = 'W';
+    uint32_t best_p = 0, best_c = 0;
+    for (char32_t c = 0x20; c < kLabelEnd; c++) {
+        uint16_t gid = l->label.gid_of(c);
+        Outline o;
+        if (!gid || !decode(l->label.glyph(gid), o) || o.empty()) continue;
+        uint32_t p = 0;
+        for (auto& con : o) p += uint32_t(con.size());
+        if (p > best_p) best_p = p, most_points = c;
+        if (o.size() > best_c) best_c = uint32_t(o.size()), most_contours = c;
+    }
+    auto run = [&](const std::string& name) {
+        KeyNames keys;
+        keys.fill(KeyName{name, name});
+        return draw_style(ext, labels, "keyboard", "console", &keys);
+    };
+    std::vector<std::string> names;
+    for (char32_t c : {most_points, most_contours}) {
+        std::string name;
+        for (size_t k = 0; k < kMaxLabel; k++) name += utf8_of(c);
+        names.push_back(name);
+    }
+    for (const char* n : {"Space", "Left Shift", "Return", "Backspace", "Tab", "CapsLock"}) names.push_back(n);
+    std::map<uint16_t, std::pair<uint32_t, uint32_t>> most;  // gid -> contours, points
+    for (const std::string& name : names)
+        for (auto& [gid, g] : run(name)) {
+            auto [c, p] = counts(g.data);
+            most[gid].first = std::max(most[gid].first, c);
+            most[gid].second = std::max(most[gid].second, p);
+            add_box(g.data);
+        }
+    for (auto& [gid, cp] : most) {
+        auto [c, p] = cp;
+        size_t& slot = s.slots[gid];
+        slot = std::max({slot, pad4(12 + 2 * size_t(c) + 5 * size_t(p)), pad4(ext.glyph(gid).size())});
+        s.points = uint16_t(std::max<uint32_t>(s.points, p));
+        s.contours = uint16_t(std::max<uint32_t>(s.contours, c));
+    }
+    if (s.slots.empty()) return fail("ParkExt has none of the button glyphs");
+    return l;
+}
+
+std::string icon_font(const IconLayout& l, const std::string& style, const std::string& face_layout,
+                      const KeyNames* keys, std::string* error) {
+    auto fail = [&](const std::string& e) {
+        if (error) *error = e;
+        return std::string();
+    };
+    if (style != "keyboard" && !kFaceLabels.count(style)) return fail("unknown style " + style);
+    if (face_layout != "console" && face_layout != "xbox") return fail("unknown layout " + face_layout);
+    if (style == "keyboard" && !keys) return fail("the keyboard icons need the keys");
+    std::string ttf = rebuild(l.ext, draw_style(l.ext, *l.labels, style, face_layout, keys), l.shared);
+    if (ttf.empty()) return fail("a " + style + " icon does not fit its slot");
+    return ttf;
+}
+
+// The game loads its fonts into a heap with little room to spare: a ParkExt of the shared layout's size (every icon
+// slot at its worst case) leaves the archive unloaded (2026-12: the game's own archive with ParkExt padded to that size
+// fails the same way), one of the game's own size loads.
+std::string icon_base(const IconLayout& l, std::string* error) {
+    std::string ttf = rebuild(l.ext, {}, l.shared, true);
+    if (ttf.size() > l.game_size) {
+        if (error) *error = "the base font is larger than the game's (" + std::to_string(ttf.size()) + " bytes, not " +
+                            std::to_string(l.game_size) + ")";
+        return {};
+    }
+    return ttf;
+}
+
+std::string icon_archive(const IconLayout& l, const std::string& ttf) {
+    return ttf.empty() ? std::string() : nookkit::replace_in_archive(l.sarc_zs, kExtFont, bfttf_encode(ttf, l.key));
 }
 
 }  // namespace nx
