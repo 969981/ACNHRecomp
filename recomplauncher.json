@@ -50,11 +50,12 @@
   },
   "start": {
     "program": [
-      "acnh.exe",
-      "acnh",
-      "ACNHRecomp.app/Contents/MacOS/acnh"
+      "ACNHRecomp Launcher.exe",
+      "ACNHRecomp Launcher",
+      "ACNHRecomp.app/Contents/MacOS/ACNHRecomp Launcher"
     ],
     "env": {
+      "RECOMPLAUNCHER": "1",
       "NX_DATA_ROOT": "{data}/game",
       "NX_LOG": "{data}/game/nx_play.log"
     }

@@ -242,6 +242,8 @@ ImFont* g_title = nullptr;
 ImFont* g_body = nullptr;
 bool g_portrait = false;
 bool g_exit = false;
+// Quick play (launcher.quick_play): the game started at once, once the update check has answered (pages_draw).
+bool g_quick_play = false;
 
 struct Item {
     std::string path;
@@ -3847,6 +3849,12 @@ void page_settings() {
                 if (check) update_check_start();
             }
         }
+        bool quick = li.get("launcher.quick_play", "0") == "1";
+        if (toggle(tr("launcher.quick_play"), &quick)) {
+            li.set("launcher.quick_play", quick ? "1" : "0");
+            if (!li.save()) toast(tr("launcher.settings.save_failed"));
+        }
+        text_small(tr("launcher.quick_play.desc"));
         bool store_on = store::enabled();  // the Mod Store (launcher.store; its list: launcher.store_index_url)
         if (toggle(tr("launcher.store.setting"), &store_on)) {
             li.set("launcher.store", store_on ? "1" : "0");
@@ -4265,6 +4273,13 @@ void pages_init(SDL_Window* window, bool discord_join) {
         load_game_ini();
         g_page = Page::Home;
     }
+    // Started by RecompLauncher (recomplauncher.json): its game folder, not remembered over the player's own.
+    // SDL_getenv: UTF-8 on Windows too.
+    if (const char* root = SDL_getenv("NX_DATA_ROOT"); updated_elsewhere() && root && is_dir(root)) {
+        set_build(root, false);
+        load_game_ini();
+        g_page = Page::Home;
+    }
     // Tests: a card's search shown, a page directly (main.cpp).
     if (const char* q = std::getenv("NX_LAUNCHER_SEARCH")) {
         const char* names[] = {"game", "ptbr"};
@@ -4324,6 +4339,9 @@ void pages_init(SDL_Window* window, bool discord_join) {
             running.release();
             play();
         }
+    } else if (settings().get("launcher.quick_play", "0") == "1" && !std::getenv("NX_LAUNCHER_PAGE") &&
+               g_page == Page::Home && !*g_build_problem && !g_build_stale && !g_rebuild_notice) {
+        g_quick_play = true;  // a folder to prepare or rebuild again stays on the launcher
     }
 }
 
@@ -4441,6 +4459,14 @@ bool pages_draw(float scale, ImFont* title, ImFont* icons) {
     if (first) {
         first = false;
         update_check_start();
+    }
+    // Quick play waits for the update check (when update_check_start runs one); a new release stays on the launcher.
+    if (g_quick_play) {
+        const UpdateInfo u = update_info();
+        if (u.done || updated_elsewhere() || settings().get("launcher.update_check", "1") == "0") {
+            g_quick_play = false;
+            if (!u.available) play();
+        }
     }
     apply_picks();
     if (prepare_running()) prepare_state();  // follows the job (its end) whatever the page
