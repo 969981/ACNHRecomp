@@ -576,7 +576,8 @@ bool theme_button(const char* label, ImVec2 size, ImU32 face) {
 
 void theme_icon(ImDrawList* dl, int icon, ImVec2 c, float r, ImU32 col) {
     // Lucide's glyph, about the line icons' 1.4 r wide.
-    const bool drawn = icon == kIconPlay || icon == kIconUp || icon == kIconDown || icon == kIconTrash;  // not in its subset
+    const bool drawn = icon == kIconPlay || icon == kIconUp || icon == kIconDown || icon == kIconTrash ||
+                       icon == kIconSpeaker || icon == kIconSpeakerOff;  // not in its subset
     if (g_icon_font && !drawn) {
         const char* g = nullptr;
         switch (icon) {
@@ -701,6 +702,20 @@ void theme_icon(ImDrawList* dl, int icon, ImVec2 c, float r, ImU32 col) {
             dl->AddLine(P(0.45f, -0.4f), P(0.38f, 0.7f), col, t);
             dl->AddLine(P(-0.38f, 0.7f), P(0.38f, 0.7f), col, t);
             for (float x : {-0.15f, 0.15f}) dl->AddLine(P(x, -0.1f), P(x, 0.42f), col, t);
+            break;
+        case kIconSpeaker:
+        case kIconSpeakerOff:
+            dl->AddRectFilled(P(-0.7f, -0.25f), P(-0.38f, 0.25f), col);
+            dl->AddQuadFilled(P(-0.4f, -0.25f), P(0.05f, -0.65f), P(0.05f, 0.65f), P(-0.4f, 0.25f), col);
+            if (icon == kIconSpeakerOff) {
+                dl->AddLine(P(0.3f, -0.3f), P(0.75f, 0.3f), col, t);
+                dl->AddLine(P(0.3f, 0.3f), P(0.75f, -0.3f), col, t);
+            } else {
+                dl->PathArcTo(P(0.05f, 0), r * 0.35f, -0.9f, 0.9f);
+                dl->PathStroke(col, 0, t);
+                dl->PathArcTo(P(0.05f, 0), r * 0.65f, -0.9f, 0.9f);
+                dl->PathStroke(col, 0, t);
+            }
             break;
         default:  // info
             dl->AddCircle(c, r * 0.7f, col, 0, t);

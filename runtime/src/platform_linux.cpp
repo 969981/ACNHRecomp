@@ -722,6 +722,7 @@ void apply_gain(int16_t* pcm, int count) {
     float v = g_volume.load(std::memory_order_relaxed);
     if (v < 0) {
         v = std::clamp(nx::config_get_int("audio.volume", 100), 0, 100) / 100.0f;
+        if (nx::config_get_bool("audio.mute", false)) v = 0;
         g_volume = v;
     }
     if (g_window && !(SDL_GetWindowFlags(g_window) & SDL_WINDOW_INPUT_FOCUS) &&

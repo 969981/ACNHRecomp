@@ -77,6 +77,7 @@ enum ThemeIcon {
     kIconLeaf, kIconScreen, kIconNote, kIconController, kIconHouse, kIconInfo,  // the settings pages
     kIconFolder, kIconKey, kIconBox, kIconPlus, kIconCheck, kIconCross, kIconPlay, kIconGear, kIconGlobe,
     kIconWarning, kIconText, kIconUp, kIconDown, kIconTrash,
+    kIconSpeaker, kIconSpeakerOff,  // Audio: a group's volume, muted
 };
 
 // An icon at centre c with radius r: Lucide's glyph with the embedded icon font (theme_set_embedded_icons), else a

@@ -230,7 +230,9 @@ void apply_live(const std::string& key, const std::string& value) {
 #if !defined(__ANDROID__)  // SDL reads the hint again
     else if (key == "input.background") SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, value == "1" ? "1" : "0");
 #endif
-    else if (key == "audio.volume") plat::set_master_volume(std::clamp(std::atoi(value.c_str()), 0, 100) / 100.0f);
+    else if (key == "audio.volume" || key == "audio.mute")
+        plat::set_master_volume(config_get_bool("audio.mute", false)
+                                    ? 0 : std::clamp(config_get_int("audio.volume", 100), 0, 100) / 100.0f);
     else if (key == "ui.language") ui_set_language(value);
     else if (key == "game.time_travel_enabled" || key == "game.clock_speed") game_clock_apply_config();
     if (needs_restart(key)) g_restart_note = true;
@@ -475,6 +477,25 @@ void slider(const std::string& key, int lo, int hi, int fallback, const char* fm
         apply_live(key, std::to_string(v));
     }
     if (ImGui::IsItemDeactivatedAfterEdit()) save_settings();
+}
+
+// A volume with a speaker before it: a click on the speaker, or A on the slider, mutes it (mute_key) and keeps the
+// slider's value. The speaker is not a stop of the page's navigation: left / right stay the slider's.
+void volume_slider(const std::string& mute_key, const std::string& key, float width) {
+    const float h = ImGui::GetFrameHeight(), gap = ImGui::GetStyle().ItemInnerSpacing.x;
+    const bool muted = config_get_bool(mute_key, false);
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const bool clicked = ImGui::InvisibleButton("##mute", ImVec2(h, h));
+    const float hover = theme_hover();
+    theme_icon(ImGui::GetWindowDrawList(), muted ? kIconSpeakerOff : kIconSpeaker, ImVec2(p.x + h * 0.5f, p.y + h * 0.5f),
+               h * 0.32f, theme_mix(muted ? kThemeBell : kThemeInk, kThemeLagoonDeep, hover));
+    ImGui::SameLine(0, gap);
+    if (muted) ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * 0.5f);
+    slider(key, 0, 100, 100, "%d%%", width - h - gap);
+    if (muted) ImGui::PopStyleVar();
+    if (clicked || (ImGui::IsItemFocused() && (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false) ||
+                                               ImGui::IsKeyPressed(ImGuiKey_Enter, false))))
+        store(mute_key, muted ? "0" : "1");
 }
 
 bool button(const char* text, float width = 0) {
@@ -1376,7 +1397,11 @@ void page_video() {
 }
 
 void page_audio() {
-    row("audio.volume", nullptr, [&](float w) { slider("audio.volume", 0, 100, 100, "%d%%", w); });
+    row("audio.volume", nullptr, [&](float w) { volume_slider("audio.mute", "audio.volume", w); });
+    row("audio.music", nullptr, [&](float w) { volume_slider("audio.mute_music", "audio.music_volume", w); });
+    row("audio.effects", nullptr, [&](float w) { volume_slider("audio.mute_effects", "audio.effects_volume", w); });
+    row("audio.dialog", "audio.dialog.desc",
+        [&](float w) { volume_slider("audio.mute_dialog", "audio.dialog_volume", w); });
     row("audio.reverb", "audio.reverb.desc", [&](float w) { toggle("audio.reverb", true, w); });
 #if !defined(__ANDROID__)
     row("audio.surround", "audio.surround.desc", [&](float w) { toggle("audio.surround", false, w); });
