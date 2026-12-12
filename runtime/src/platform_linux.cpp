@@ -52,6 +52,7 @@
 #include "ui/amiibo_importer.h"
 #include "ui/ui.h"
 #include "bug_report.h"
+#include "mouse_hide.h"
 #include "pad_keys.h"
 #include "platform.h"
 #include "sdl_audio_frame.h"
@@ -298,6 +299,7 @@ struct InputOptions {
     bool xbox_layout = false;  // confirm on the bottom face button (Xbox/PlayStation habit)
     int deadzone = 7849;       // of 32767
     bool rumble = true;
+    bool hide_mouse = true;  // the pointer hidden while a controller is played (mouse_hide.h)
     SDL_Scancode keys[22] = {};  // the order of kKeyNames
     SDL_Scancode keys2[22] = {};  // the second key of each (input.key2.<name>; none by default)
 };
@@ -316,6 +318,7 @@ const InputOptions& input_options() {
         o.xbox_layout = nx::config_get("input.layout", "console") == "xbox";
         o.deadzone = std::clamp(nx::config_get_int("input.deadzone", 24), 5, 50) * 32767 / 100;
         o.rumble = nx::config_get_bool("input.rumble", true);
+        o.hide_mouse = nx::config_get_bool("input.hide_mouse", true);
         for (int k = 0; k < 22; k++) {
             std::string name = nx::config_get(std::string("input.key.") + kKeyNames[k][0], kKeyNames[k][1]);
             SDL_Scancode sc = SDL_GetScancodeFromName(name.c_str());
@@ -436,6 +439,8 @@ static void sample_input() {
     const InputOptions& opt = input_options();
     PadState players[kMaxPlayers];
     sample_gamepads(opt, players);
+    uint64_t pads_held = 0;
+    for (const PadState& q : players) pads_held |= pad_held(q);
     PadState& p = players[0];  // player 1: its controller, the keyboard and the settings screen
     // Keyboard: the bindings from config.ini (defaults laid out for ACNH: WASD left stick, IJKL camera, arrows
     // D-pad, Space A, Shift B, X X, F Y, Q/E L/R, Z/C ZL/ZR, Enter +, Esc -).
@@ -519,6 +524,7 @@ static void sample_input() {
         SDL_MouseButtonFlags mb = SDL_GetMouseState(&mx, &my);
         SDL_GetWindowSize(g_window, &ww, &wh);
         bool focus = SDL_GetWindowFlags(g_window) & SDL_WINDOW_INPUT_FOCUS;
+        hide_mouse_for_pad(opt.hide_mouse && focus, pads_held, mx, my, mb);
         nx::plat::set_mouse_touch(!ui && !nx::ui::ui_wants_mouse() && focus && (mb & SDL_BUTTON_LMASK) && ww > 0 && wh > 0, mx / float(ww), my / float(wh), !ui);
     }
     std::lock_guard lk(g_pad_lock);

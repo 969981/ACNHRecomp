@@ -1430,6 +1430,7 @@ void page_controls() {
     row("controls.rumble", nullptr, [&](float w) { toggle("input.rumble", true, w); });
 #if !defined(__ANDROID__)
     row("controls.background", "controls.background.desc", [&](float w) { toggle("input.background", false, w); });
+    row("controls.hide_mouse", "controls.hide_mouse.desc", [&](float w) { toggle("input.hide_mouse", true, w); });
 #endif
     row("controls.deadzone", nullptr, [&](float w) { slider("input.deadzone", 5, 50, 24, "%d%%", w); });
 #if defined(__ANDROID__)
