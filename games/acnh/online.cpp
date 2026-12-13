@@ -21,6 +21,8 @@
 
 namespace nx {
 
+void discord_presence_hemisphere(int hemisphere);  // discord_presence.cpp: -1 not known yet, 0 north, 1 south
+
 namespace {
 
 constexpr uint64_t kActorMgr = 0x4b93e08;    // ActorMgr*
@@ -29,6 +31,7 @@ constexpr uint32_t kFlowLauncher = 0x37;     // the system flow launcher's actor
 constexpr uint64_t kFixedSafeString128 = 0x47fc708;  // sead::FixedSafeString<128>'s vtable
 constexpr uint64_t kKeyboardMgr = 0x5639190;  // SoftwareKeyboardMgr*
 constexpr uint64_t kNet = 0x527d558;          // NetSingleton*
+constexpr uint64_t kEnv = 0x4ca7238;          // Env*
 constexpr uint64_t kGrowUpHold = 0x59ed670;  // GrowUpHold*: the selector's first check (growup_selector)
 constexpr uint64_t kGateOpen = 0x4ac1240;     // a pointer to the gate's flags: +8 bit 0 set once OpenVillageGate ran
 // The Dodo Code of the session hosted or searched: 'XXXXX' until the gate opens (main+1c4c290), then the server's code
@@ -178,6 +181,10 @@ void frame(CPU& c) {
             h.gate, h.members, h.max, h.code.c_str());
     last = h;
     online_publish_host(h);
+    // The save is read in Boot: until then Env holds the game's defaults (north)
+    const std::string stage = stage_name();
+    const auto* env = global<acnh::Env>(kEnv);
+    discord_presence_hemisphere(env && stage != "InvalidStage" && stage != "Boot" ? int(env->hemisphere) : -1);
     join_from_island(c, h);
     auto_open(c, h);
 }
