@@ -1713,6 +1713,12 @@ extern "C" void android_main(android_app* app) {
     // The folder picked on the home screen (games/<game>/java Home.java writes <files>/data_root.txt) comes first.
     g_native_lib_dir = native_library_dir(app);
     g_cache_dir = app->activity->internalDataPath ? app->activity->internalDataPath : "";
+    // hle_fs serves virtual files (the online flows, mods' patches) through temporary files in $TMPDIR (temp_file):
+    // our own folder, made here so it exists, over what the system set.
+    const char* old_tmpdir = getenv("TMPDIR");
+    const std::string tmpdir_was = old_tmpdir ? old_tmpdir : "unset";
+    const std::string tmpdir = g_cache_dir + "/tmp";
+    if (!g_cache_dir.empty() && (mkdir(tmpdir.c_str(), 0700) == 0 || errno == EEXIST)) setenv("TMPDIR", tmpdir.c_str(), 1);
     std::string chosen;
     if (app->activity->internalDataPath) {
         std::ifstream f(std::string(app->activity->internalDataPath) + "/data_root.txt");
@@ -1803,6 +1809,8 @@ extern "C" void android_main(android_app* app) {
 
     nx::log("%s (Switch recomp) on Android, data at %s (own folder %s: %s)", nx::game::kInfo.title, g_root.c_str(),
             own.c_str(), has_data(own) ? "has the data" : "no analysis/main.bin");
+    nx::log("app: temporary files in %s (TMPDIR was %s)", getenv("TMPDIR") ? getenv("TMPDIR") : "unset",
+            tmpdir_was.c_str());
     if (!passed_over.empty())
         nx::log("app: the folder the home screen loaded, not %s (data_root.txt or its access disagreed)", passed_over.c_str());
     if (std::string why = load_game(g_root, g_cache_dir); !why.empty()) {

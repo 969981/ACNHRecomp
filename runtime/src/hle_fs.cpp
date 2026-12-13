@@ -8,6 +8,7 @@
 #include <cctype>
 #include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <map>
 #include <unordered_map>
@@ -540,14 +541,33 @@ void note_lost_file(const fs::path& p) {  // with g_fs held
         "same extracted files (a RomFS prepared in place: extract it again), what is right is kept", rel.c_str());
 }
 
+// A temporary file, deleted when closed. Android: in $TMPDIR (platform_android.cpp sets the app's own folder); bionic's
+// tmpfile() there can ignore it and try only /tmp and /data/local/tmp, which an app can't write (ENOENT on a phone).
+FILE* temp_file() {
+#if defined(__ANDROID__)
+    const char* dir = std::getenv("TMPDIR");
+    if (!dir) return nullptr;
+    std::string path = std::string(dir) + "/virtual.XXXXXX";
+    int fd = mkstemp(path.data());
+    if (fd < 0) return nullptr;
+    unlink(path.c_str());
+    FILE* f = fdopen(fd, "w+b");
+    if (!f) close(fd);
+    return f;
+#else
+    return std::tmpfile();
+#endif
+}
+
 void OpenFile(CPU& c) {  // (FileHandle* out, path, int mode: 1 read, 2 write, 4 append)
     std::lock_guard lk(g_fs);
     std::string guest = cstr(c.x[1]);
     fs::path p = resolve(guest);
     int mode = int(c.x[2]);
     if (const std::string* v = find_virtual(p)) {  // served from memory, through a temporary file
-        FILE* f = std::tmpfile();
+        FILE* f = temp_file();
         if (!f) {
+            log("fs: OpenFile(%s): no temporary file to serve it from (errno %d)", guest.c_str(), errno);
             c.x[0] = kPathNotFound;
             return;
         }
