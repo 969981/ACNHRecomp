@@ -21,6 +21,7 @@ void resource_sizes_install(const LoadedModule& main);  // resource_sizes.cpp
 void play_report_wait_install(uint64_t main);  // play_report_wait.cpp
 void font_swap_install(uint64_t main);         // font_swap.cpp
 void audio_mute_install(uint64_t main);        // audio_mute.cpp
+void smaa_install(uint64_t main);              // smaa.cpp
 
 const game::Info game::kInfo = {"acnh", "Animal Crossing: New Horizons", 0x01006F8002326000ull,
                                 "io.github.acnhrecomp", "private/acnh",
@@ -123,6 +124,8 @@ void game::after_init() {
     // The sound system's address is 3.0.3's (audio_mute.cpp)
     if (b && std::string_view(b->version) == "3.0.3") audio_mute_install(main_base());
     else log("acnh: main is not 3.0.3's: the music, effects and dialog volumes are the game's own");
+    // agl's SMAA is turned on at 3.0.3's addresses (smaa.cpp)
+    if (b && std::string_view(b->version) == "3.0.3") smaa_install(main_base());
     resource_sizes_install(*module_at(main_base()));
     // Script mods know 3.0.3's main only (modkit/games/acnh: its classes' vtables, fields and functions)
     if (b && std::string_view(b->version) == "3.0.3")
