@@ -1140,6 +1140,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
     // Is this draw's target a scaled screen target (viewport, scissor, render scale, UI squeeze; nvn_ultrawide.cpp)
     (*g_uw) = UwTarget{};
     GpuImage* wi = nullptr;
+    bool uw_colour = false;
     for (uint32_t i = 0; i < t.color_count; i++) {
         if (t.colors[i]) {
             if (Texture* tex = get<Texture>(t.colors[i]); tex && tex->base_w && !tex->uw) {
@@ -1148,13 +1149,18 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                 uw_resize(*tex);
                 if (tex->image) retire_image(std::move(tex->image)), tex->image.reset();
             }
-            if (auto* img = image_of(t.colors[i]); img && img->uw && (img->sx != 1.0f || img->sy != 1.0f)) {
-                wi = img;
-                break;
+            if (auto* img = image_of(t.colors[i]); img && img->uw) {
+                uw_colour = true;
+                if (img->sx != 1.0f || img->sy != 1.0f) {
+                    wi = img;
+                    break;
+                }
             }
         }
     }
-    if (!wi && t.depth) {
+    // A screen target at scale 1 still sets the scale: upscaling at resolution x1 draws the picture (x1) over the
+    // scene's smaller depth, whose scale would put the picture in a corner.
+    if (!wi && !uw_colour && t.depth) {
         if (auto* img = image_of(t.depth); img && img->uw && (img->sx != 1.0f || img->sy != 1.0f)) {
             wi = img;
         }
