@@ -366,6 +366,11 @@ struct State {
     // The scene's depth: the last depth target of the scene's size written in the frame being replayed.
     GpuImage* depth = nullptr;
     uint64_t depth_frame = 0;
+    // That depth before the faded objects' (temporal_depth_draw): a copy of `kept_from`, this frame's while
+    // kept_frame is it. colour_*: the frame and depth target of the last draw that wrote colour with it.
+    GpuImage kept;
+    VkImage kept_from = VK_NULL_HANDLE, colour_depth = VK_NULL_HANDLE;
+    uint64_t kept_frame = 0, colour_frame = 0;
 } g;
 
 // Our images about to be made again (a new size, a backend switched in the settings): the GPU done with them. The
@@ -971,6 +976,76 @@ void temporal_note_depth(GpuImage* depth) {
     g.depth = depth, g.depth_frame = g_replay_presents;
 }
 
+// nvn_draw.cpp, each draw with a depth target (replay thread, in order): true when the depth as it is now is the one
+// temporal AA should take. The game fades an object (a house's walls and ceiling between the camera and the player)
+// with a draw that writes its depth only, after the scene's colour, then its colour blended where the depth is EQUAL
+// (traced in a house: draws 11468623 and 11468640..51). The depth buffer then holds that surface where the picture
+// shows what is behind it, and DLSS and FSR take their disocclusion and motion from it: DLSS 4.5's preset M breaks
+// into blocks there when the camera turns.
+bool temporal_depth_draw(const GpuImage* depth, bool write, bool colour) {
+    if (!depth || depth->width != g_scene_w.load(std::memory_order_relaxed) ||
+        depth->height != g_scene_h.load(std::memory_order_relaxed))
+        return false;
+    if (colour) {
+        g.colour_frame = g_replay_presents, g.colour_depth = depth->image;
+        return false;
+    }
+    return write && g.colour_frame == g_replay_presents && g.colour_depth == depth->image &&
+           g.kept_frame != g_replay_presents;
+}
+
+// No pass open: `depth` copied, temporal AA's depth for this frame (temporal_before_tonemap).
+void temporal_keep_depth(VkCommandBuffer cb, GpuImage& depth) {
+    VkDevice d = vk_device();
+    if (g.kept.image && (g.kept.width != depth.width || g.kept.height != depth.height || g.kept.format != depth.format)) {
+        gpu_wait_game();
+        destroy_image(g.kept);
+    }
+    if (!g.kept.image) {
+        VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        ci.imageType = VK_IMAGE_TYPE_2D, ci.format = depth.format, ci.extent = {depth.width, depth.height, 1};
+        ci.mipLevels = 1, ci.arrayLayers = 1, ci.samples = VK_SAMPLE_COUNT_1_BIT, ci.tiling = VK_IMAGE_TILING_OPTIMAL;
+        ci.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        VkMemoryRequirements req{};
+        VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        bool ok = p_vkCreateImage(d, &ci, nullptr, &g.kept.image) == VK_SUCCESS;
+        if (ok) {
+            p_vkGetImageMemoryRequirements(d, g.kept.image, &req);
+            ai.allocationSize = req.size;
+            ai.memoryTypeIndex = memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            ok = p_vkAllocateMemory(d, &ai, nullptr, &g.kept.memory) == VK_SUCCESS;
+        }
+        if (ok) {
+            p_vkBindImageMemory(d, g.kept.image, g.kept.memory, 0);
+            vi.image = g.kept.image, vi.viewType = VK_IMAGE_VIEW_TYPE_2D, vi.format = depth.format;
+            vi.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+            ok = p_vkCreateImageView(d, &vi, nullptr, &g.kept.view) == VK_SUCCESS;
+        }
+        if (!ok) {
+            static bool logged = false;
+            if (!logged) logged = true, log("nvn/temporal: no image to keep the scene's depth in: faded walls stay in it");
+            destroy_image(g.kept);
+            g.kept_frame = g_replay_presents;  // not again this frame
+            return;
+        }
+        g.kept.format = depth.format, g.kept.aspect = depth.aspect, g.kept.width = depth.width, g.kept.height = depth.height;
+        g.kept.rendered = true;
+        log("nvn/temporal: the scene's depth kept before a faded object's (%ux%u)", depth.width, depth.height);
+    }
+    const VkImageLayout was = depth.layout;
+    transition(cb, depth, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    transition(cb, g.kept, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    VkImageCopy r{};
+    r.srcSubresource = r.dstSubresource = {depth.aspect, 0, 0, 1};
+    r.extent = {depth.width, depth.height, 1};
+    p_vkCmdCopyImage(cb, depth.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, g.kept.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                     1, &r);
+    transition(cb, depth, was == VK_IMAGE_LAYOUT_UNDEFINED ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : was);
+    transition(cb, g.kept, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    g.kept_from = depth.image, g.kept_frame = g_replay_presents;
+}
+
 // nvn_draw.cpp, right before a skinned model's draw is issued (its pipeline and layout bound): its history slots.
 // The vertex range of an index list: scanned once per list (its guest address, count and type), then taken from here
 // while its first and last indices are unchanged (scanning every skinned draw's indices each frame cost the replay
@@ -1187,9 +1262,10 @@ void temporal_before_tonemap(VkCommandBuffer cb, GpuImage& scene, const GpuImage
         !make_context(cb, scene.width, scene.height, dw, dh, scene.format))
         return;
     VkDevice d = vk_device();
+    if (g.kept_frame == g_replay_presents && g.kept.image && g.kept_from == depth->image) depth = &g.kept;
 
-    // The depth-aspect view the motion vectors read.
-    if (g.depth_image != depth->image) {
+    // The depth-aspect view the motion vectors read (the kept copy has its own).
+    if (depth != &g.kept && g.depth_image != depth->image) {
         if (g.depth_view) p_vkDestroyImageView(d, g.depth_view, nullptr);
         VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         vi.image = depth->image, vi.viewType = VK_IMAGE_VIEW_TYPE_2D, vi.format = depth->format;
@@ -1198,6 +1274,7 @@ void temporal_before_tonemap(VkCommandBuffer cb, GpuImage& scene, const GpuImage
         if (p_vkCreateImageView(d, &vi, nullptr, &g.depth_view) != VK_SUCCESS) return;
         g.depth_image = depth->image;
     }
+    const VkImageView depth_view = depth == &g.kept ? g.kept.view : g.depth_view;
 
     // A camera jump (a scene change, a cut): no history.
     bool reset = !g.last.ok;
@@ -1220,7 +1297,7 @@ void temporal_before_tonemap(VkCommandBuffer cb, GpuImage& scene, const GpuImage
     // 1. Motion vectors.
     {
         VkDescriptorSet set = descriptor_set(g.set_layout);
-        VkDescriptorImageInfo di{g.sampler, g.depth_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkDescriptorImageInfo di{g.sampler, depth_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         VkDescriptorImageInfo mo{VK_NULL_HANDLE, g.mv.view, VK_IMAGE_LAYOUT_GENERAL};
         const bool objects = om.pixels != VK_NULL_HANDLE;
         if (!objects && !om.placeholder) {  // binding 2 must hold a buffer: a small one when there is no object motion
@@ -1306,7 +1383,7 @@ void temporal_before_tonemap(VkCommandBuffer cb, GpuImage& scene, const GpuImage
 
     // 2. FSR or DLSS.
     TemporalInputs in;
-    in.cb = cb, in.color = &scene, in.depth = depth, in.depth_view = g.depth_view, in.mv = &g.mv, in.out = &g.out;
+    in.cb = cb, in.color = &scene, in.depth = depth, in.depth_view = depth_view, in.mv = &g.mv, in.out = &g.out;
     in.reactive = &g.reactive;
     in.jx = fr->jx, in.jy = fr->jy, in.reset = reset;
     in.frame_ms = g.last.ok ? float(double(fr->ns - g.last.ns) / 1e6) : 33.3f;
@@ -1906,6 +1983,8 @@ void temporal_motion_none(VkCommandBuffer, VkPipelineLayout) {}
 void temporal_reactive_draw(VkCommandBuffer, VkPipelineLayout, bool) {}
 void temporal_allow(std::shared_ptr<const TemporalFrame>) {}
 void temporal_note_depth(GpuImage*) {}
+bool temporal_depth_draw(const GpuImage*, bool, bool) { return false; }
+void temporal_keep_depth(VkCommandBuffer, GpuImage&) {}
 bool temporal_is_tonemap(const std::string&) { return false; }
 void temporal_device_ready() {}
 void temporal_update() {}

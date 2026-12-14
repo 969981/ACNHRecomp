@@ -127,6 +127,8 @@ void temporal_projection(uint64_t object, float base_x, float base_y, float (&ou
 std::shared_ptr<const TemporalFrame> temporal_submit();        // game thread, nvnQueueSubmit
 void temporal_allow(std::shared_ptr<const TemporalFrame> frame);  // replay thread, before gpu_submit
 void temporal_note_depth(GpuImage* depth);                     // a draw writing depth
+bool temporal_depth_draw(const GpuImage* depth, bool write, bool colour);  // true: temporal_keep_depth now
+void temporal_keep_depth(VkCommandBuffer cb, GpuImage& depth);  // no pass open
 bool temporal_is_tonemap(const std::string& fs_hash);
 // No pass open; `scene` is the tonemap's input, `screen` its target (the picture's size when upscaling).
 void temporal_before_tonemap(VkCommandBuffer cb, GpuImage& scene, const GpuImage* screen);
