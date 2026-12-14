@@ -16,7 +16,7 @@
 
 // game.api: the version of what mods can use, modkit's and the game's libraries (modkit/games). It goes up when one of
 // them changes in a way a mod could notice
-#define MODKIT_API 1
+#define MODKIT_API 2
 
 #ifdef __cplusplus
 extern "C" {

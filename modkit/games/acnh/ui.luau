@@ -807,10 +807,26 @@ local function onControlEvent(page, kind, f)
     table.insert(page.callbacks[kind], f)
 end
 
-local KEY_TRIGGER = 0
+-- KeyHandler's events: when it is pressed, let go, and each frame it is held. A key held is again after 12 frames, then
+-- each 4, as the game's lists turn their pages with the right stick (ScrollBtnListCtrl's 0x3762ab4 and 0x3762bb4, with
+-- the storage's +0x3e0 and +0x3e4)
+local KEY_TRIGGER, KEY_RELEASE, KEY_HELD = 0, 1, 4
+local HELD_AFTER, HELD_EACH = 12, 4
 
 local onKey = delegateClass("v(pup)", function(key, kind, event)
-    local sequence = kind == KEY_TRIGGER and key.page.sequence
+    if key.kind == KEY_HELD then
+        if kind == KEY_RELEASE then
+            key.wait, key.again = 0, false
+        end
+        if kind ~= KEY_HELD or key.wait > 1 then
+            key.wait -= if kind == KEY_HELD then 1 else 0
+            return
+        end
+        key.wait, key.again = if key.again then HELD_EACH else HELD_AFTER, true
+    elseif kind ~= key.kind then
+        return
+    end
+    local sequence = key.page.sequence
     if sequence then
         fire({ key.f }, acnh.cast(sequence), types.KeyEvent(event).handler.player)
     end
@@ -855,9 +871,9 @@ local function moveToFront(list, node)
     end
 end
 
-local function addKey(page, button, hint, f, takes)
+local function addKey(page, button, hint, f, takes, kind)
     for _, key in page.keys do
-        if key.button == button and key.takes == takes and not game.isLoaded(key.f) then
+        if key.button == button and key.takes == takes and key.kind == kind and not game.isLoaded(key.f) then
             key.hint, key.f, key.handler.enabled = hint, f, true
             followPlayer(page)
             return
@@ -869,7 +885,9 @@ local function addKey(page, button, hint, f, takes)
     for i = 0, #handler.eventDelegates - 1 do
         bind(handler.eventDelegates[i], onKey, handler)
     end
-    local key = { page = page, handler = handler, button = button, hint = hint, f = f, takes = takes }
+    local key = {
+        page = page, handler = handler, button = button, hint = hint, f = f, takes = takes, kind = kind, wait = 0,
+    }
     targets[handler._address] = key
     table.insert(page.keys, key)
     page.view:addKeyHandler(0, button, handler)
@@ -882,12 +900,18 @@ end
 -- f(sequence, player) when a button the page does not use itself ("zr") is pressed. `hint` is what the bar at the bottom
 -- says it does, or a function of the sequence for it, nil for nothing
 function Page.key(page, button, hint, f)
-    addKey(page, button, hint, f, false)
+    addKey(page, button, hint, f, false, KEY_TRIGGER)
+end
+
+-- As key, and again while it is held, as the game's input repeats it. `button` can be one the pad's names have not: the
+-- right stick up is 26 ("cExtA"), down 27, which the game's lists turn their pages with
+function Page.repeatKey(page, button, hint, f)
+    addKey(page, button, hint, f, false, KEY_HELD)
 end
 
 -- In place of what the page does with the button, when the page opens and there is a hint
 function Page.takeKey(page, button, hint, f)
-    addKey(page, button, hint, f, true)
+    addKey(page, button, hint, f, true, KEY_TRIGGER)
 end
 
 -- f(control)

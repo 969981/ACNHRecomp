@@ -20,6 +20,9 @@ local KEYS = { "up", "down", "left", "right", "a", "b", "x", "y", "l", "r", "zl"
 local TAB_EVENTS = { "TabCtrl_SelectPrev", "TabCtrl_SelectNext" }
 local HIT = "LMobileBankBtn" -- a button of the game's, for the cursor: what it looks like can be hidden
 local HIT_HEIGHT, HIT_ENDS, HIT_IDLE = 120, 284, 0.95 -- how high it is, how wide its ends are, its scale without the cursor
+-- Whether the cursor's hand points sideways at it, as its layout has it (SelectCursorSideways), not up as at the game's
+-- slots (LPocketBtn): where its bind (0x2fbfab0) keeps what it read of it (0x30ff554)
+local CURSOR_SIDEWAYS = 0x401
 
 local HEAP, OWN = 8 * 1024 * 1024, 1024 * 1024 -- what of it is for what we write
 local ZEROS = 0x10000 -- as many units at a time
@@ -55,7 +58,9 @@ local types = acnh.define({
     XLinkPageContext = { fields = { hold = "0x18 XLinkHold*" }, methods = { prepare = "0x3c72b50 void(SafeString* layout)" } },
     -- Where the controls make their events while the page is built (0x3b68fb0), which the builder then binds (0x3c72e88)
     XLinkHold = { methods = { add = "0x3da4cf4 ptr(SafeString* name)" } },
-    TextureSrt = { size = 0x14, fields = { x = "0x0 f32" } },
+    -- A material's transform of its texture, as 0x3c19c18 reads it: moved, turned, then scaled
+    TextureSrt = { size = 0x14, fields = { x = "0x0 f32", y = "0x4 f32", rotate = "0x8 f32", scaleX = "0xc f32",
+        scaleY = "0x10 f32" } },
     TextBox = { methods = { allocate = "0x28a300 void(ptr device, u16 units, u16 drawn)" } },
     -- What a sequence's pages are in (Sequence.create makes one): heaps for them, each with a manager of the layouts' files
     PageHolder = {
@@ -111,7 +116,39 @@ local types = acnh.define({
             value = "0x1c s32", name = "0x20 char8[20]",
         },
     },
+    -- The name of what the cursor is on, in a balloon, as the pocket menu shows it: a sequence of its page's, made with the
+    -- balloon's control (0x3088890), which shows it over the anchor each frame (0x3012438)
+    NameWindowSeq = {
+        base = "Sequence",
+        functions = {
+            make = "0x2acffa8 NameWindowSeq*(SequenceMgr* manager, SafeString* name, Sequence* parent, NameWindowConfig* config)",
+        },
+        methods = { show = "0x3011440 void(NameWindowShown* shown)" },
+    },
+    -- As the pocket menu's (0x3088890): the control is a NameWindowCtrl, page the page of the sequence it is in
+    NameWindowConfig = {
+        size = 0x28,
+        fields = {
+            vtable = "0x0 ptr", id = "0x8 u32", flagC = "0xc u8", player = "0xe u8", index = "0x10 s32",
+            control = "0x18 Control*", page = "0x20 AmiiboStationBGPage*",
+        },
+    },
+    -- What show takes, as the pocket menu makes it (0x3087b40): anchor, the root pane (PaneAccessor) of what the cursor is
+    -- on; name, the empty one (0x6ef010 of 0x4bb6038); text, an empty WFixedSafeString<16> of its own (at 0x8c)
+    NameWindowShown = {
+        size = 0xb0,
+        fields = {
+            anchor = "0x0 ptr", item = "0x8 SaveItemName", name = "0x10 u16", index14 = "0x14 s32", delegate = "0x40 ptr",
+            index60 = "0x60 s32", textVtable = "0x78 ptr", text = "0x80 ptr", capacity = "0x88 s32",
+        },
+    },
+    ItemNames = { functions = { empty = "0x6ef010 void(ptr name, ptr from)" } },
+    InOutStateMore = { base = "InOutState", virtuals = { vf50 = "0x50 void()" } },
+    SequenceLists = { base = "SequenceMgr", methods = { list = "0x376aa80 void(Sequence* sequence)" } },
+    SequenceChildren = { base = "Sequence", methods = { activate = "0x3769260 void(Sequence* child)" } },
 })
+local NAME_CONFIG, NAME_DELEGATE, NAME_TEXT = 0x49a95f8, 0x49a95b8, 0x48ae4f8 -- vtables, as the pocket menu's
+local NAME_IDS, NO_NAME = 0x59f83f0, 0x4bb6038 -- the config's id is at +0xc of what its +0x418 points to
 
 local run = game.run
 
@@ -207,8 +244,10 @@ function Node.text(node, text, props)
     return made
 end
 
--- A layout of the game's that others have as a part ("LCmnDialogBtn"): node.control is its control. onFrame(control, node):
--- what the mod changes in its panes (control:find("P_Icon_00")), each frame
+-- A layout of the game's that others have as a part ("LCmnDialogBtn"): node.control is its control, or its pane for a
+-- layout with no control (a page's, "PocketMenu"), which is then the last part or button. onFrame(control, node):
+-- what the mod changes in its panes (control:find("P_Icon_00")), each frame. onTop: drawn over the rest of its group,
+-- for one that has to come before them (a part with a control, before one without)
 function Node.part(node, layout, props)
     local made = add(node, "part", props)
     made.props.layout = layout
@@ -433,12 +472,24 @@ end
 local TAB_HEADER, TAB_BUTTON, TAB_MOST = "LCatalogCategoryOther", "LRecipeCategory", 9
 local TAB_PITCH, TAB_ROOM, TAB_HEIGHT = 98, 40, 138 -- the base: as wide as its buttons and this (922 for 9, MenuBook's 334 for 3)
 local TAB_EVEN_SHIFT, TEXTURE_MAP = -0.5, 0x10 -- CategoryNum's for an even count (0 for odd); nn::ui2d's TexMap size
+-- A TexMap's wrap across, its bits 0-1, as the layouts' (StorageHeader's is 1): P_Unit_00's, of no wrap and filters
+-- 1, reads 0x90 there, its wraps 0 in bits 0-3
+local WRAP_REPEAT = 1
 local TAB_KEY, TAB_KEY_OUT = 318, 4 -- the L and R in N_L_00..02, which put them that far past the base
 local TAB_SCALE, TAB_ALPHA = { 0.5, 0.75 }, { 160, 255 } -- N_Icon_00's, not shown and shown
 local TAB_INK = { { 65, 50, 35 }, { 229, 80, 0 } } -- P_Icon_00's
 local TAB_NAME_INK, TAB_NAME_FONT, TAB_NAME_UP, TAB_NAME_MARGIN, TAB_NAME_HEIGHT = { 241, 235, 201 }, 0.6, 71, 30, 70
 
 -- As the game's animations do: the values as they are in the material
+-- A material's colors are linear, ours are as in a picture (sRGB)
+local function fill(to, color, shade)
+    for i = 1, 3 do
+        local part = color[i] / 255
+        local linear = if part <= 0.04045 then part / 12.92 else ((part + 0.055) / 1.055) ^ 2.4
+        to[i - 1] = math.floor(linear * shade * 255 + 0.5)
+    end
+end
+
 local function setInk(pane, ink)
     for m = 0, pane:materialCount() - 1 do
         local material = pane:material(m)
@@ -456,6 +507,12 @@ local function iconTabs(node, tabs, names, get, props)
     local made = node:group(with(props, { width = wide, height = (TAB_NAME_UP + TAB_NAME_HEIGHT / 2) * 2 }))
     local function at(i)
         return (i - (#tabs + 1) / 2) * TAB_PITCH
+    end
+    local shownInk = TAB_INK[2] -- the shown one's, as the game's are, raw: linear
+    if props.ink then
+        local linear = {}
+        fill(linear, props.ink, 1)
+        shownInk = { linear[0], linear[1], linear[2] }
     end
     local header = made:part(TAB_HEADER, { width = wide, height = TAB_HEIGHT })
     header.props.onFrame = function(control)
@@ -494,8 +551,14 @@ local function iconTabs(node, tabs, names, get, props)
             if texture then
                 picture:show(texture)
             end
-            setInk(picture, TAB_INK[k])
+            setInk(picture, if k == 2 then shownInk else TAB_INK[k])
             local window = control:find("W_Base_00")
+            for m = 0, window:materialCount() - 1 do -- W_Base_00LT's: the shown icon's orange, 0xe55000
+                local white = window:material(m).white
+                if white[0] == TAB_INK[2][1] and white[1] == TAB_INK[2][2] and white[2] == TAB_INK[2][3] then
+                    white[0], white[1], white[2] = shownInk[1], shownInk[2], shownInk[3]
+                end
+            end
             window.alpha = if k == 2 then 255 else 0
             window.size, window.moved = vector.create(name.width + TAB_NAME_MARGIN * 2, TAB_NAME_HEIGHT), true
             control:find("W_Base_01").visible, control:find("P_Icon_01").visible = false, false
@@ -575,6 +638,20 @@ local function linesOf(made)
     return math.max(math.ceil(made.ring.count / made.ring.columns), 1)
 end
 
+-- How far down a scroll goes: a list only to whole lines, as the game's lists' first line seen is one (0x430, to the
+-- lines past those seen, 0x434), so none is cut at the top when it stops
+local function mostOf(node)
+    local most = math.max(node.content.height - node.height, 0)
+    local list = node.ring
+    return if list then math.ceil(most / list.pitch - 0.001) * list.pitch else most
+end
+
+-- To where a scroll can be, a list's to its nearest line
+local function within(node, above)
+    local list = node.ring
+    return math.clamp(if list then math.round(above / list.pitch) * list.pitch else above, 0, mostOf(node))
+end
+
 -- What the cells of a list are for, with that line the first of theirs
 local function fillList(made, first)
     local list, height = made.ring, made.content.height
@@ -619,7 +696,13 @@ function Node.list(node, props)
         end
         cell = made.content:button({
             x = padding - own.width / 2 + width / 2 + at % columns * (width + gap), width = width, height = rowHeight, size = own.size,
-            color = own.color, text = of(text), value = of(value), onPress = of(own.onPress), onFocus = of(own.onFocus),
+            color = own.color, text = of(text), value = of(value), onFocus = of(own.onFocus), sideways = own.sideways,
+            hit = of(own.hit),
+            onPress = own.onPress and function()
+                if not made.pageIndex then -- while a page turns its cells are for others
+                    own.onPress(cell.index)
+                end
+            end,
         })
         cell.cell, cell.index, cell.of = cell, 1, made
         for _, child in cell.children do
@@ -633,6 +716,12 @@ function Node.list(node, props)
         end
     end
     return made
+end
+
+-- How far down a scroll or a list is, 0 to 1, as a scroll bar shows it
+function Node.scrolled(node)
+    local most = node.start and mostOf(node) or 0
+    return if most > 0 then math.clamp((plain(node.content.props.y, 0) - node.start) / most, 0, 1) else 0
 end
 
 -- A space in a container
@@ -762,7 +851,7 @@ function measure(node, given)
         local above = if node.start then plain(node.content.props.y, 0) - node.start else 0
         measure(node.content, node.width)
         node.start = (node.height - node.content.height) / 2
-        node.content.props.y = node.start + math.clamp(above, 0, math.max(node.content.height - node.height, 0))
+        node.content.props.y = node.start + within(node, above)
         if node.ring then
             fillList(node, math.min(node.ring.first, math.max(linesOf(node) - node.ring.lines, 0)))
         end
@@ -1108,15 +1197,6 @@ local function say(node, text)
     types.TextTarget.set(target, "MenuDevice", `modkit:{node.textAt}`)
 end
 
--- A material's colors are linear, ours are as in a picture (sRGB)
-local function fill(to, color, shade)
-    for i = 1, 3 do
-        local part = color[i] / 255
-        local linear = if part <= 0.04045 then part / 12.92 else ((part + 0.055) / 1.055) ^ 2.4
-        to[i - 1] = math.floor(linear * shade * 255 + 0.5)
-    end
-end
-
 local function paint(pane, color)
     for m = 0, pane:materialCount() - 1 do
         fill(pane:material(m).white, color, 1)
@@ -1158,13 +1238,15 @@ local function resize(node)
         local scale = node.props.size * FONT
         node.visual:resize(scale)
         widen(node.visual, width / scale, height / scale)
-    elseif node.kind == "button" then
-        local scale = height / HIT_HEIGHT
-        local across = math.min(scale, width / HIT_ENDS)
+    elseif node.kind == "button" then -- as big as it is, or as its hit is, where the cursor goes
+        local hit = node.hit
+        local wide, high = if hit then hit.width else width, if hit then hit.height else height
+        local scale = high / HIT_HEIGHT
+        local across = math.min(scale, wide / HIT_ENDS)
         node.visual.scale = vector.create(across, scale)
-        node.visual.moved = true
+        node.visual:moveTo(if hit then hit.x else 0, if hit then hit.y else 0)
         for _, name in { "W_BaseL_00", "W_BaseLoop_00", "B_Btn_02" } do
-            widen(node.control:find(name), width / across, HIT_HEIGHT)
+            widen(node.control:find(name), wide / across, HIT_HEIGHT)
         end
     elseif node.visual and node.kind ~= "part" then
         widen(node.visual, width, height)
@@ -1187,6 +1269,14 @@ local setters = {
         node.height = value
         resize(node)
     end,
+    hit = function(node, value)
+        local was = node.hit
+        if not (was and value and was.x == value.x and was.y == value.y and was.width == value.width
+            and was.height == value.height) then
+            node.hit = value
+            resize(node)
+        end
+    end,
     radius = resize,
     size = resize,
     scale = function(node, value)
@@ -1202,6 +1292,19 @@ local setters = {
     visible = function(node, value)
         node.pane.visible = value
         node.owner.relinks = true
+    end,
+    -- What of its texture an image shows, the texture 0 to 1: as uv = (where it is, 0 to 1) - 0.5 scaled, then moved,
+    -- the scale and move as P_Header_00's. Past its sides the texture is again, as the game's headers
+    uv = function(node, value)
+        local material = node.visual:material(0)
+        if bit32.extract(material.counts, 2, 2) == 0 then
+            return
+        end
+        local transform = types.TextureSrt(material.block + bit32.band(material.mapRoom, 3) * TEXTURE_MAP)
+        transform.x, transform.y = value.x + value.width / 2 - 0.5, value.y + value.height / 2 - 0.5
+        transform.rotate, transform.scaleX, transform.scaleY = 0, value.width, value.height
+        local map = material.texture._address
+        mem.write("u32", map, bit32.replace(mem.read("u32", map), WRAP_REPEAT, 0, 2))
     end,
     color = function(node, value)
         if node.kind == "button" then
@@ -1237,6 +1340,45 @@ local function apply(node, key, value)
     if setter and value ~= nil then
         setter(node, value)
     end
+end
+
+-- Of a part whose layout's control is a NameWindowCtrl ("LPocketBalloon"): the name of item (a SaveItemName) over anchor,
+-- a button, as the pocket menu shows it (0x3087b40); an empty item hides it, as an empty slot does there
+function Node.showName(node, anchor, item)
+    local of = node.owner
+    if not of.isReady or node.isRemoved or not anchor.control then
+        return
+    end
+    if not node.names then
+        -- What the game takes for it, with no check: 0x5f0 (0x2acffa8), then 0x100 in Sequence's (0x3768244)
+        if of.heap:getMaxAllocatableSize(8) < 0x5f0 or of.heap:getFreeSize() < 0x5f0 + 0x100 then
+            return
+        end
+        local config = types.NameWindowConfig.new()
+        config.vtable = game.base + NAME_CONFIG
+        config.id = mem.read("u32", mem.read("u64", mem.read("u64", game.base + NAME_IDS) + 0x418) + 0xc)
+        config.flagC, config.player, config.index = 1, 0xff, -1
+        config.control, config.page = node.control._address, of.sequence.page._address
+        node.names = types.NameWindowSeq.make(of.manager, "NameWindowCtrlSeq", of.sequence, config)
+        -- Active as the pocket menu's is, as it appears (0x308a850): then the page updates and draws it. What the manager
+        -- updates and draws is listed as it is activated, for what it or its children want (0x376aa80): the pocket menu's
+        -- is made before, ours after
+        types.SequenceChildren(of.sequence._address):activate(node.names)
+        types.SequenceLists(of.sequences._address):list(of.sequence)
+        local state = node.control.inOutState
+        if state then
+            local more = types.InOutStateMore(state._address)
+            more:vf50()
+            more:setIn(false)
+        end
+    end
+    local shown = types.NameWindowShown.temp()
+    shown.anchor, shown.item = anchor.control.rootPane._address, item
+    types.ItemNames.empty(shown._address + 0x10, game.base + NO_NAME)
+    shown.index14, shown.index60 = -1, -1
+    shown.delegate, shown.textVtable = game.base + NAME_DELEGATE, game.base + NAME_TEXT
+    shown.text, shown.capacity = shown._address + 0x8c, 0x10
+    node.names:show(shown)
 end
 
 -- Changes it: node:set({ x = 10, color = { 255, 0, 0 } })
@@ -1340,9 +1482,24 @@ end
 
 local DEFAULT_COLOR = { text = INK, image = WHITE, rect = WHITE, panel = WHITE, button = COLOR }
 
+-- Last of its parent's children, which are drawn in their order: a child's node is at 0x8 (previous, next), the list's at
+-- 0x20, whose previous is the last (0x27e6c0 goes through them)
+local function drawLast(pane)
+    local link, list = pane._address + 0x8, pane.parent._address + 0x20
+    local previous, nextOne = mem.read("u64", link), mem.read("u64", link + 8)
+    mem.write("u64", previous + 8, nextOne)
+    mem.write("u64", nextOne, previous)
+    local last = mem.read("u64", list)
+    mem.write("u64", link, last)
+    mem.write("u64", link + 8, list)
+    mem.write("u64", last + 8, link)
+    mem.write("u64", list, link)
+end
+
 local function start(node)
     local of = node.owner
     node.page = of.page
+    node.names = nil -- its name balloon's sequence was the page's before, gone with it
     local root = of.page:root()
     node.pane = root:find(wrapperName(node))
     node.visual = DEFAULT_COLOR[node.kind] and root:find(paneName(node))
@@ -1354,6 +1511,10 @@ local function start(node)
                 node.control = text
             end
         end
+    elseif node.kind == "part" and not root:findByPath("/" .. paneName(node)) then
+        -- of a layout with no control (cnt1), as a page's own: the game makes none, so its pane is what it has
+        node.control = root:find(paneName(node))
+        node.visual = node.control
     elseif node.kind == "button" or node.kind == "part" then
         node.control = of.page:pane("/" .. paneName(node))
         node.visual = node.control.rootPane and node.control.rootPane.pane
@@ -1369,10 +1530,16 @@ local function start(node)
             makeFocusable(of.page, node.control)
             node.control:setFocusable(of.player, true)
         end
+        if node.props.sideways == false then
+            mem.write("bool", node.control._address + CURSOR_SIDEWAYS, false)
+        end
         node.isEnabled = true
     end
     if node.kind ~= "part" then
         resize(node)
+    end
+    if node.props.onTop then
+        drawLast(node.pane)
     end
     node.props.color = node.props.color or (node.kind == "button" and of.options.color) or DEFAULT_COLOR[node.kind]
     for key, value in node.props do
@@ -1560,6 +1727,7 @@ end
 -- goes when the page does, and what shares it is cut from it (0x3ba4040). Ours are the latest in the game's group, so a
 -- page's manager finds them first there and shares them, counted (0x3ba21a0). Their textures and shaders are made here,
 -- while no page shares them: else the first page that needs one makes it, and the next ones use that page's
+local plainLayouts = {} -- by name: those with no control (cnt1), as a page's own
 local files = { held = {} } -- and holder, parent: the heap it is in, heap and heapName: its first heap's, in the parent
 local heapScope = types.EuiHeapScope.new()
 
@@ -1592,9 +1760,12 @@ local function holdLayout(archive, name, wanted)
     local file = types.LayoutFile(at)
     local device = types.Graphics.instance().device
     at += file.headerSize
+    plainLayouts[name] = true
     for _ = 1, file.blockCount do
         local block = types.LayoutBlock(at)
-        if block.kind == "txl1" then
+        if block.kind == "cnt1" then
+            plainLayouts[name] = false
+        elseif block.kind == "txl1" then
             local textures = types.LayoutTextures(at)
             local offsets = textures.offsets -- from where they are
             for t = 0, textures.count - 1 do
@@ -1761,6 +1932,15 @@ local function makePage(of, build)
         end
     end
     holdFiles(sequences, layouts)
+    -- The game makes the controls of a page's parts in order until one has none (0x3c677b0): after it no part or
+    -- button would have one
+    local plain
+    for _, node in of.nodes do
+        if plain and (node.kind == "button" or node.kind == "part") then
+            error(`{plain} has no control, so it is the last part: nothing after it can be a part or a button`, 0)
+        end
+        plain = if node.kind == "part" and plainLayouts[node.props.layout] then node.props.layout else plain
+    end
 
     local heap = makeHeap(sequences)
     if not heap then
@@ -1776,6 +1956,7 @@ local function makePage(of, build)
         local its = types.SequenceMgr(alloc(of, types.SequenceMgr.size))
         mem.copy(its._address, sequences._address, types.SequenceMgr.size)
         its.heap, its.count = heap, 0
+        of.manager = its -- what makes sequences of its own in its heap: the game's is the page's once it is listed
         its.sequences.next, its.sequences.previous = its.sequences, its.sequences
         its.mutex.locks, its.mutex.owner, its.mutex.state = 0, 0, 0
         local made = makings:with(of, types.ScreenMaker.make, its, "ModScreenSeq", nil)
@@ -1796,17 +1977,22 @@ local function firstLine(node)
 end
 
 local function moveContent(node, above)
-    node.content:set({ y = node.start + math.clamp(above, 0, math.max(node.content.height - node.height, 0)) })
+    node.content:set({ y = node.start + within(node, above) })
+end
+
+-- The cell of what is at an index of a list, when the cells are for its line
+local function cellOf(node, index)
+    local list = node.ring
+    return list.cells[(index - 1) // list.columns % list.lines * list.columns + (index - 1) % list.columns + 1]
 end
 
 -- The cell of what is at an index of a list, which shows it
 local function showIndex(node, index)
     local list = node.ring
     index = math.clamp(index, 1, math.max(list.count, 1))
-    local line = (index - 1) // list.columns
-    moveContent(node, line * list.pitch - (node.height - list.rowHeight) / 2)
+    moveContent(node, (index - 1) // list.columns * list.pitch - (node.height - list.rowHeight) / 2)
     fillList(node, firstLine(node))
-    return list.cells[line % list.lines * list.columns + (index - 1) % list.columns + 1]
+    return cellOf(node, index)
 end
 
 local function show(of, build)
@@ -2148,10 +2334,41 @@ local function change(of)
     end
 end
 
+-- How far a list moves to the page turned to in a frame, in lines, of how far it is: as the game's lists turn theirs
+-- with the right stick (0x2fbccec), by what the menus have for it (0x3763480 moves them)
+local function pageStep(far, turned)
+    local menus = types.MenuSequences.instance()
+    local settings = menus and menus._address
+    local kind = if settings then mem.read("u32", settings + 0x410) else nil
+    if kind == 1 then -- a share of it, within a least and a most, and more on the frame it is turned
+        local step = far * mem.read("f32", settings + 0x418)
+        step = if step < mem.read("f32", settings + 0x41c) then mem.read("f32", settings + 0x41c)
+            else math.min(step, mem.read("f32", settings + 0x420))
+        return step + if turned then mem.read("f32", settings + 0x424) else 0
+    elseif kind == 0 then -- in as many frames
+        return far / math.max(mem.read("u32", settings + 0x414), 1)
+    end
+    return far * SCROLL
+end
+
 -- Moves to what has the cursor
 local function scroll(node, passed)
     local of, focused = node.owner, node.owner.focused
     local content, at, offset = node.content, focused, 0
+    if node.pageTo then -- to the page turnPages turned to, with no cursor until it is near
+        local y, pitch = plain(content.props.y, 0), node.ring.pitch
+        local far = math.abs(node.pageTo - y) / pitch
+        local step = math.min(pageStep(far, node.pageTurned), far)
+        node.pageTurned = nil
+        y = if far < 0.0001 then node.pageTo else y + math.sign(node.pageTo - y) * step * pitch
+        content.props.y = y
+        apply(content, "y", y)
+        if node.pageIndex then
+            hideCursor()
+        end
+        node.pageTo = if y == node.pageTo then nil else node.pageTo
+        return
+    end
     local _, up = of:stick("right")
     if not node.ring and top() == of and math.abs(up) > STICK_STILL then
         node.free = focused or true -- until the cursor goes to another
@@ -2168,14 +2385,20 @@ local function scroll(node, passed)
         return
     end
     local y, half = plain(content.props.y, 0), node.height / 2
-    local top, bottom = offset + focused.height / 2 + MARGIN, offset - focused.height / 2 - MARGIN
+    local margin = if node.ring then 0 else MARGIN -- a list's line is at its edge, as the game's
+    local top, bottom = offset + focused.height / 2 + margin, offset - focused.height / 2 - margin
     local wanted
     if content.height / 2 - bottom <= node.height then
         wanted = node.start -- the first texts with the first buttons
     else
         wanted = math.clamp(y, math.min(-half - bottom, half - top), math.max(-half - bottom, half - top))
     end
-    wanted = math.clamp(wanted, node.start, node.start + math.max(content.height - node.height, 0))
+    if node.ring and wanted ~= y then -- on to the line that has all of it
+        local lines = (wanted - node.start) / node.ring.pitch
+        lines = if wanted > y then math.ceil(lines - 0.001) else math.floor(lines + 0.001)
+        wanted = node.start + lines * node.ring.pitch
+    end
+    wanted = math.clamp(wanted, node.start, node.start + mostOf(node))
     if wanted ~= y then
         y = if math.abs(wanted - y) < 1 then wanted else y + (wanted - y) * SCROLL
         content.props.y = y
@@ -2212,6 +2435,39 @@ local function pulse(of, name, isHeld)
     local input = of.page.view.inputRoot
     local past = frames - input.repeatDelay
     return frames == 0 or past >= 0 and past % math.max(input.repeatInterval, 1) == 0
+end
+
+-- The right stick turns a list's page, as the game's lists do (ScrollBtnListCtrl, given the right stick's keys, 26
+-- and 27, by the storage's page): by the lines that are seen, as far as there are more, the cursor on what is then
+-- where it was (0x3763480), back once less than a line is left (0x3763e14). shortcut: no sound, where the game's
+-- (AppScrollBtnListCtrl, 0x2fbd640) plays AppScrollBtnList_PageScroll of its own sounds, UI_AppScrollBtnList; add it
+-- when screens load those
+local function turnPages(of, sign)
+    local focused, node = of.focused, nil
+    for _, other in of.nodes do
+        node = if other.ring and other.pageIndex then other else node
+    end
+    node = node or focused and focused.of and focused.of.ring and focused.of
+    if not node or top() ~= of or of.waits then
+        return
+    end
+    local list = node.ring
+    local index = node.pageIndex or focused.index
+    local page = math.max(node.height // list.pitch, 1)
+    local from = (node.pageTo or plain(node.content.props.y, 0)) - node.start
+    local to = within(node, from + sign * page * list.pitch)
+    local lines = math.round((to - from) / list.pitch)
+    if lines ~= 0 then -- the cursor as far as what is seen moves, none at an end
+        node.pageTo, node.pageTurned = node.start + to, true
+        node.pageIndex = math.clamp(index + lines * list.columns, 1, list.count)
+    end
+end
+
+local function turnPage(of, node)
+    local near = node.pageTo and math.abs(node.pageTo - plain(node.content.props.y, 0)) < node.ring.pitch
+    if node.pageIndex and (near or not node.pageTo) then
+        of.focusWanted, of.relinks, node.pageIndex = cellOf(node, node.pageIndex), true, nil
+    end
 end
 
 local function press(of)
@@ -2309,6 +2565,7 @@ local function update(of, passed)
             scroll(node, passed)
             if node.ring then
                 updateList(node)
+                turnPage(of, node)
             end
         end
     end
@@ -2433,6 +2690,11 @@ ui.pages.AmiiboStationBGPage.onBuilt(function(page)
                 run(what[2])
             end)
         end
+    end
+    for key, sign in { [26] = -1, [27] = 1 } do -- the right stick up and down, again while held, as the game's lists
+        page:repeatKey(key, nil, function()
+            turnPages(of, sign)
+        end)
     end
 end)
 

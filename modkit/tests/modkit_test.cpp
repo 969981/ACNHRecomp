@@ -85,7 +85,7 @@ int main() {
         assert(not pcall(function() string.x = 1 end), "globals are writable")
         assert(not pcall(function() mem.read = nil end), "the API is writable")
 
-        assert(game.api == 1)
+        assert(game.api == 2)
         assert(require("@test/outer") == 2, "a library can require one with a _")
         assert(not pcall(require, "@test/_inner"), "a mod can require a library with a _")
         local b = game.base

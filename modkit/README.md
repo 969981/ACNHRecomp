@@ -18,7 +18,7 @@ the game's own pages and lists, `graphics` the game's graphics settings:
 | `game.hook(address, signature, f)` | `f(original, ...)` instead of a game function, while the mod loads. When it fails the original runs |
 | `game.callback(signature, f)` | An address the game can call (a delegate, a vtable entry), while the mod loads |
 | `game.base`, `game.version` | Where main is, the game's version |
-| `game.api` | The version of what mods can use, this and the game's libraries (1). It goes up when one of them changes in a way a mod could notice |
+| `game.api` | The version of what mods can use, this and the game's libraries (2). It goes up when one of them changes in a way a mod could notice |
 | `mem.read(type, address)`, `mem.write(type, address, value)` | `u8` `s8` `u16` `s16` `u32` `s32` `u64` `s64` `f32` `f64` `bool` |
 | `mem.copy(to, from, size)` | |
 | `mem.string(address, max)`, `mem.utf16(address, units)`, `mem.setutf16(address, units, text)` | Text |
@@ -228,6 +228,7 @@ tables `rowCount()`. `player:hold(slot, animated?)` takes a tool out of the pock
 | `page:onFocus(f(control))`, `page:onDecide(f(control))` | Its buttons |
 | `button:link(direction, target, line, last)` | A move from it focuses a button, or a line of a list |
 | `page:key(button, hint, f(sequence, player))` | A button the page does not use (`"zr"`); `hint` is for the bar at the bottom, a text or a function of the sequence for it |
+| `page:repeatKey(button, hint, f(sequence, player))` | As `key`, and again while it is held, as the game repeats it; `button` can be the right stick up, 26, or down, 27 |
 | `page:takeKey(button, hint, f)` | In place of what the page does with it, when it opens and there is a hint |
 | `page:sound(event)`, `ui.keyEvent("b")` | Plays what the page's sounds have for one of its events (`"KEY_B"`, `"UB_Decide"`), as a control of the game's does; false when it has no such event |
 | `page:list(path)` | A scroll list the layout has and the game does not use |
@@ -328,19 +329,21 @@ mine:open()
 | A node has | |
 | --- | --- |
 | `group`, `rect`, `panel({ radius })` | nothing, a rectangle and one with round corners |
-| `image({ texture })` | `ui.texture`'s name |
+| `image({ texture })` | `ui.texture`'s name. `uv = { x, y, width, height }`: what of the texture it shows (0 to 1 is all of it), again past its sides, as the game's headers |
 | `text(text, { size, align, wrap, room })` | a text, or a function for it. `room`: how many letters it can have (96 for one that changes) |
-| `button({ text, value, onPress, onFocus, onBlur, enabled })` | with `text` as the game's; without, what is put in it. `up`, `down`, `left`, `right`: the button the D-pad goes to, or false, instead of the nearest |
+| `button({ text, value, onPress, onFocus, onBlur, enabled })` | with `text` as the game's; without, what is put in it. `up`, `down`, `left`, `right`: the button the D-pad goes to, or false, instead of the nearest. `sideways = false`: the cursor's hand points up at it, as at the game's slots. `hit = { x, y, width, height }`: where the cursor goes on it, from its middle, as a slot's button in its art |
 | | `onLeft`, `onRight`: what the D-pad and the stick do there instead, again while held |
 | `toggle(text, get, set)`, `choice(text, values, get, set, { name })`, `number(text, get, set, { min, max, step, name })` | buttons for a value: as the bank app's, the name at the left and a button at the right, each half the row (or the button `valueWidth` wide) |
 | `slider(text, get, set, { min, max, step, name, icon })` | a number left and right change, as the music player's volume; `icon`: a texture before the name |
 | `input(text, get, set, { letters })` | a text, typed on the game's keyboard, as `toggle`. With `{ max, unit }`, a number typed on its number pad (as the bank app's), up to `max`: `get()` and `set(number)` |
-| `tabs(names, get, set)` | which page shows, that L and R change too: what `set` changes in the screen shows, otherwise it is built again. With `{ name, icon }` (`ui.texture`'s, at most 9), as the DIY app's |
+| `tabs(names, get, set)` | which page shows, that L and R change too: what `set` changes in the screen shows, otherwise it is built again. With `{ name, icon }` (`ui.texture`'s, at most 9), as the DIY app's; `{ ink }`: the color of the shown one's icon and name, not the game's orange |
 | `progress(get, { width, height, color, back, vertical })` | a bar, of 0 to 1; `vertical`: filled from the bottom up |
-| `list({ count, columns, rowHeight, gap, around, cell, text, value, onPress })` | a scroll of as many as it wants: only those that are seen are there (and `around` lines past them, 2), see below |
+| `list({ count, columns, rowHeight, gap, around, cell, text, value, onPress })` | a scroll of as many as it wants: only those that are seen are there (and `around` lines past them, 2), see below. The right stick turns its page, as the storage's; `sideways` and `hit(index)` are its cells' |
 | `column`, `row`, `grid({ columns })`, `space(size)` | where what is in them is: `gap`, `padding`, `align` (`"start"`, `"center"`, `"end"`, across), `grow` in a row |
 | `scroll({ width, height })` | a column that is cut, and moves to what has the cursor and with the right stick |
-| `part(layout, { onFrame })` | a layout of the game's that its others have as a part; its `control` is the game's. `onFrame(control, node)`: what the mod changes in its panes (`control:find("P_Icon_00")`), each frame |
+| `scrolled()` | of a `scroll` or `list`: how far down it is, 0 to 1, as a scroll bar shows it |
+| `part(layout, { onFrame, onTop })` | a layout of the game's that its others have as a part; its `control` is the game's, or its pane for a layout with no control (a page's, `"PocketMenu"`), which is then the last part or button. `onFrame(control, node)`: what the mod changes in its panes (`control:find("P_Icon_00")`), each frame; `onTop`: drawn over the rest, for one that has to come before them |
+| `showName(button, item)` | of a part whose control is a name balloon (`"LPocketBalloon"`): the name of `item` (a `SaveItemName`) over `button`, as the pockets show it; an empty one hides it |
 | `set(props)`, `tween(props, seconds, ease, done)` | changes it. `ease`: `"linear"`, `"in"`, `"out"`, `"inOut"`, `"back"` |
 | `remove()`, `clear()` | not in the screen any more; nothing in it |
 
