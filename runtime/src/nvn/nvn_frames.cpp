@@ -146,7 +146,7 @@ struct Spill {
     uint64_t size = 0, used = 0;
     uint64_t serial = 0;  // the submit that used it last
 };
-std::mutex g_upload_lock;
+plat::FastMutex g_upload_lock;
 std::vector<Spill> g_spills;
 uint64_t g_spilled = 0;  // bytes of the submit being recorded
 constexpr uint64_t kSpillBlock = 32ull << 20;

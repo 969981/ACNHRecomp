@@ -61,7 +61,7 @@ std::vector<Cmd> take_cmds() {
 }
 
 struct CommandBuffer : Object {
-    std::mutex lock;
+    plat::FastMutex lock;
     std::shared_ptr<CmdList> recording = std::make_shared<CmdList>();
     // The memory the game hands over (AddCommandMemory / AddControlMemory) and what recording "uses" of it. Engines
     // look at the used amounts right after EndRecording (a list that used nothing is dropped, never submitted) and
@@ -72,7 +72,7 @@ struct CommandBuffer : Object {
     uint64_t command_base = 0, control_base = 0;  // usage before this recording
     uint64_t command_memory = 0;                  // the memory added last: its GPU address (see AddCommandMemory)
     uint64_t command_pool = 0;                    // its NVNmemoryPool*
-    size_t last_cmds = 0;  // the last recording's commands: the next one reserves as many
+    size_t last_cmds = 0, last_blob_bytes = 0, last_blobs = 0;  // the last recording's: the next one reserves as many
 };
 
 // get<CommandBuffer> for the recording calls. get<T>'s own cache empties at every exclusive objects_lock, which the
@@ -128,7 +128,7 @@ uint64_t command_memory_address(uint64_t pool, uint64_t offset) {
     return pool + offset;
 }
 std::map<uint64_t, std::pair<uint64_t, uint64_t>> g_regions;  // start -> (end, handle)
-std::mutex g_handles_lock;
+plat::FastMutex g_handles_lock;
 // Hashed (only found, inserted and erased by handle): a tree of ~20,000 live lists cost each submit's lookups a walk of
 // cache misses (command_list: ~4.7% of the replay thread on a Snapdragon 865).
 std::unordered_map<uint64_t, HandleEntry> g_handles = [] {
@@ -208,6 +208,8 @@ void CommandBufferBeginRecording(CPU& c) {
         cb->recording = std::make_shared<CmdList>();
         cb->recording->cmds = take_cmds();
         cb->recording->cmds.reserve(cb->last_cmds);
+        cb->recording->blobs.bytes.reserve(cb->last_blob_bytes);
+        cb->recording->blobs.spans.reserve(cb->last_blobs);
     }
 }
 
@@ -263,6 +265,7 @@ void CommandBufferEndRecording(CPU& c) {  // NVNcommandHandle
         std::lock_guard lk(cb->lock);
         size_t n = cb->recording->cmds.size() + 1;  // + the end of the list, so even an empty one used something
         cb->last_cmds = n - 1;
+        cb->last_blob_bytes = cb->recording->blobs.bytes.size(), cb->last_blobs = cb->recording->blobs.size();
         start = cb->command_memory + cb->command_base;
         pool = cb->command_pool;
         cb->command_base = used(cb->command_size, cb->command_base, n, kCommandBytes);
@@ -485,11 +488,7 @@ void record(uint64_t guest, Cmd cmd, const void* blob, size_t size) {
         return;
     }
     std::lock_guard lk(cb->lock);
-    if (blob) {
-        cmd.blob = uint32_t(cb->recording->blobs.size());
-        auto* p = static_cast<const uint8_t*>(blob);
-        cb->recording->blobs.emplace_back(p, p + size);
-    }
+    if (blob) cmd.blob = cb->recording->blobs.add(blob, size);
     CmdList& l = *cb->recording;
     // count_dispatches' scan (nvn_frames.cpp) kept up here, one compare per command on the recording thread: the
     // game records its lists again every frame, so the replay thread scanned every command of the frame (~6% of it).

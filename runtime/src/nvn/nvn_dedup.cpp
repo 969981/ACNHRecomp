@@ -11,6 +11,7 @@
 #include <map>
 #include <memory>
 #include <memory_resource>
+#include <type_traits>
 
 #include "nvn_draw_state.h"
 
@@ -79,9 +80,11 @@ Upload dedup_upload(const uint8_t* p, uint64_t size, uint64_t padded, uint64_t a
 }
 
 void dedup_reset() {
-    // The map is made again after the arena's release: MSVC's std::map allocates its head node from that arena.
+    // The map is made again after the arena's release: MSVC's std::map allocates its head node from that arena. Its
+    // destructor is skipped: it would walk every node (thousands a submit, ~1.5% of the replay thread) to give back
+    // memory the release frees at once, and the entries own nothing.
+    static_assert(std::is_trivially_destructible_v<Entry>);
     Copies& c = *g_cp;
-    std::destroy_at(&c.map);
     c.arena.release();
     std::construct_at(&c.map, &c.arena);
     (*g_generation)++, (*g_upload_epoch)++;

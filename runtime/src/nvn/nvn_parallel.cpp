@@ -220,7 +220,7 @@ bool ordered(const Cmd& c) {
 }
 
 void run_job(Job& j, int w) {
-    const uint64_t t0 = plat::monotonic_ns(), c0 = thread_cpu_ns();
+    const uint64_t t0 = plat::monotonic_ns(), c0 = plat::thread_cpu_ns();
     (*t_parallel_worker) = true, (*t_bail) = false;
     (*t_worker_slot) = g_slot, (*t_worker_index) = w;
     (*t_planned_render) = {&j.render_on, 0};
@@ -247,7 +247,7 @@ void run_job(Job& j, int w) {
     g_pstats.job_ns.fetch_add(ns, std::memory_order_relaxed);
     if (w != g_workers) {
         g_pstats.worker_job_ns.fetch_add(ns, std::memory_order_relaxed);
-        g_pstats.worker_cpu_ns.fetch_add(thread_cpu_ns() - c0, std::memory_order_relaxed);
+        g_pstats.worker_cpu_ns.fetch_add(plat::thread_cpu_ns() - c0, std::memory_order_relaxed);
     }
     (*t_parallel_worker) = false, (*t_bail) = false;
     (*t_planned_render) = {};

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -34,6 +35,22 @@ namespace nx::plat {
 
 void set_window_icon(SDL_Window* window);  // app_icon.cpp (computers)
 
+// A plain exclusive lock for locks taken thousands of times a frame. On Windows std::mutex goes through msvcp140's
+// _Mtx_lock, a call into the DLL with two GetCurrentThreadId and owner bookkeeping around the SRW lock it holds: ~2%
+// of the game thread in the recording calls and of the replay thread in its upload allocations. This is the SRW lock.
+#if defined(_WIN32)
+class FastMutex {
+public:
+    void lock();
+    void unlock();
+
+private:
+    void* srw_ = nullptr;  // an SRWLOCK, SRWLOCK_INIT (platform_win.cpp)
+};
+#else
+using FastMutex = std::mutex;
+#endif
+
 #ifdef NX_GAME_DYNAMIC
 // ---- the game's code from the game folder (game_folder.cpp on desktop, platform_android.cpp on Android) ----
 const nx::ModuleInfo* game_module(const char* name);
@@ -56,6 +73,13 @@ void start_thread(ThreadFn fn, void* arg, size_t stack_size);
 [[noreturn]] void exit_thread();
 [[noreturn]] void exit_process(int code);
 void sleep_ns(int64_t ns);
+// sleep_ns for a caller that keeps its own schedule and can be late: on Windows no spin for the last 0.5 ms (the
+// high-resolution timer wakes 0.2-0.5 ms late, more 1 time in 10; sleep_ns spins through that). Elsewhere sleep_ns.
+#if defined(_WIN32)
+void sleep_coarse_ns(int64_t ns);
+#else
+inline void sleep_coarse_ns(int64_t ns) { sleep_ns(ns); }
+#endif
 void yield();
 void set_thread_name(const char* name);
 int64_t current_thread_id();  // the host OS thread id
@@ -65,6 +89,7 @@ int64_t current_thread_id();  // the host OS thread id
 // False where not implemented.
 bool profile(const int64_t* tids, const uint64_t* const* guest_lr, size_t count, int seconds, const std::string& path);  // the host thread's name (debuggers, profilers, top)
 uint64_t monotonic_ns();
+uint64_t thread_cpu_ns();  // the calling thread's CPU time; 0 where there is none to read
 
 // ---- files ----
 FILE* fopen_utf8(const std::string& path, const char* mode);
@@ -222,8 +247,9 @@ void frame_presented();  // after each present to the display
 uint64_t game_frames();  // the game's frames presented so far (not the repeats or generated ones): the FPS counter
 // Linux: asks power-profiles-daemon for its performance profile for as long as this process lives (frame_stats.cpp).
 void request_performance_profile();
-// Write watches (write_watch.cpp; page protection, POSIX): add fails when unsupported or full; take re-arms and
-// says whether the range was written since the last take; the crash handler calls fault first (true: handled).
+// Write watches (write_watch.cpp; page protection on POSIX, GetWriteWatch on Windows): add fails when unsupported or
+// full; take re-arms and says whether the range was written since the last take; the POSIX crash handlers call fault
+// first (true: handled).
 bool write_watch_add(uint64_t addr, uint64_t size);
 void write_watch_remove(uint64_t addr);
 // lo/hi (optional): the written bytes as [lo, hi) from addr, page-rounded; [0, UINT64_MAX) when unknown, empty when none.

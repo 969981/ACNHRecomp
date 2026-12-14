@@ -13,6 +13,7 @@
 #include <string>
 
 #include <windows.h>
+#include <intrin.h>
 #include <dxgi.h>
 #include <timeapi.h>
 
@@ -37,8 +38,10 @@ namespace nx::plat {
 
 // ---- memory ---------------------------------------------------------------------------------------------------
 
+// MEM_WRITE_WATCH: write_watch.cpp asks the kernel which pages of a texture the CPU wrote instead of hashing it (the
+// 8 MB glyph cache, every 4th frame: ~3% of the replay thread).
 bool reserve(uint64_t addr, uint64_t size) {
-    return VirtualAlloc(reinterpret_cast<void*>(addr), size, MEM_RESERVE, PAGE_NOACCESS) != nullptr;
+    return VirtualAlloc(reinterpret_cast<void*>(addr), size, MEM_RESERVE | MEM_WRITE_WATCH, PAGE_NOACCESS) != nullptr;
 }
 
 bool commit(uint64_t addr, uint64_t size) {
@@ -47,6 +50,10 @@ bool commit(uint64_t addr, uint64_t size) {
 }
 
 void decommit(uint64_t addr, uint64_t size) { VirtualFree(reinterpret_cast<void*>(addr), size, MEM_DECOMMIT); }
+
+static_assert(sizeof(SRWLOCK) == sizeof(void*), "FastMutex keeps an SRWLOCK as one pointer");
+void FastMutex::lock() { AcquireSRWLockExclusive(reinterpret_cast<PSRWLOCK>(&srw_)); }
+void FastMutex::unlock() { ReleaseSRWLockExclusive(reinterpret_cast<PSRWLOCK>(&srw_)); }
 
 // ---- threads and time -----------------------------------------------------------------------------------------
 
@@ -74,22 +81,29 @@ void exit_process(int code) {
     ExitProcess(UINT(code));
 }
 
+// Waits on the thread's high-resolution timer for about ns, else Sleep.
+static void timer_wait(int64_t ns) {
+    thread_local HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                                       TIMER_ALL_ACCESS);
+    LARGE_INTEGER due;
+    due.QuadPart = -(ns / 100);  // relative
+    if (timer && SetWaitableTimerEx(timer, &due, 0, nullptr, nullptr, nullptr, 0))
+        WaitForSingleObject(timer, INFINITE);
+    else
+        Sleep(DWORD(ns / 1000000));
+}
+
 // Sleep() and std::this_thread::sleep_for round up to the timer tick (1-15.6 ms), which made the vsync and present
 // pacing uneven (G4). A high-resolution waitable timer per thread sleeps to within ~0.5 ms; the last stretch spins.
 void sleep_ns(int64_t ns) {
     if (ns <= 0) return;
-    thread_local HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-                                                       TIMER_ALL_ACCESS);
     const uint64_t end = monotonic_ns() + uint64_t(ns);
-    if (ns > 600000) {
-        LARGE_INTEGER due;
-        due.QuadPart = -((ns - 500000) / 100);  // relative, in 100 ns units
-        if (timer && SetWaitableTimerEx(timer, &due, 0, nullptr, nullptr, nullptr, 0))
-            WaitForSingleObject(timer, INFINITE);
-        else
-            Sleep(DWORD((ns - 500000) / 1000000));
-    }
+    if (ns > 600000) timer_wait(ns - 500000);
     while (monotonic_ns() < end) YieldProcessor();
+}
+
+void sleep_coarse_ns(int64_t ns) {
+    if (ns > 0) timer_wait(ns);
 }
 
 void yield() { SwitchToThread(); }
@@ -167,6 +181,24 @@ uint64_t monotonic_ns() {
     LARGE_INTEGER t;
     QueryPerformanceCounter(&t);
     return uint64_t(t.QuadPart / f.QuadPart) * 1000000000ull + uint64_t(t.QuadPart % f.QuadPart) * 1000000000ull / uint64_t(f.QuadPart);
+}
+
+// The thread's cycle count (counted with the invariant TSC at each switch) at the TSC's rate, measured against the
+// performance counter over 2 ms on the first call.
+uint64_t thread_cpu_ns() {
+#if defined(_M_X64) || defined(__x86_64__)
+    static const double ns_per_cycle = [] {
+        const uint64_t t0 = monotonic_ns(), c0 = __rdtsc();
+        uint64_t t1;
+        while ((t1 = monotonic_ns()) - t0 < 2'000'000) YieldProcessor();
+        return double(t1 - t0) / double(__rdtsc() - c0);
+    }();
+    ULONG64 cycles = 0;
+    QueryThreadCycleTime(GetCurrentThread(), &cycles);
+    return uint64_t(double(cycles) * ns_per_cycle);
+#else
+    return 0;
+#endif
 }
 
 // ---- files and output -----------------------------------------------------------------------------------------

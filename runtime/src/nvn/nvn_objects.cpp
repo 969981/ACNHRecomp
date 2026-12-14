@@ -388,11 +388,15 @@ constexpr uint64_t kKeptTexture = 0xF000000000000000ull;  // host keys of finali
 // pointed at, and is destroyed once no slot names it.
 // Moves the texture at `guest` to a host key when a pool slot still names it, and points those slots there (under
 // objects_lock). Returns the key, or 0 when no slot names it.
-uint64_t keep_for_slots(uint64_t guest) {
-    // Off unless NX_KEEP_TEXTURES=1: kept textures fed stale data to the course's sky (white, blocky) and did not fix
-    // what they were for (docs/nvn/DEBUG.md #38); missing pool textures sample the dummy without a pass break (#34).
+// Off unless NX_KEEP_TEXTURES=1: kept textures can feed stale data to later draws; missing pool textures sample the
+// dummy without a pass break. Off, no slot lists are kept either (g_registered).
+bool keep_textures() {
     static const bool on = std::getenv("NX_KEEP_TEXTURES") != nullptr;
-    if (!on) return 0;
+    return on;
+}
+
+uint64_t keep_for_slots(uint64_t guest) {
+    if (!keep_textures()) return 0;
     auto reg = g_registered.find(guest);
     uint64_t kept = 0;
     if (reg == g_registered.end()) return 0;
@@ -493,7 +497,9 @@ uint64_t make_snapshot(uint64_t guest) {  // under objects_lock
     uint64_t key = kSnapshot | ++g_next_snapshot;
     objects()[key] = std::move(copy);
     auto& keys = g_snapshots_of[guest];
-    if (keys.size() >= 16)  // re-registered every frame: forget the copies already dropped
+    // Re-registered every frame: forget the copies already dropped, when the list is about to grow (a scan on every
+    // call, with a texture in 16 or more slots, was most of TexturePoolRegister's time).
+    if (keys.size() >= 16 && keys.size() == keys.capacity())
         keys.erase(std::remove_if(keys.begin(), keys.end(), [](uint64_t k) { return !objects().count(k); }), keys.end());
     keys.push_back(key);
     return key;
@@ -678,9 +684,11 @@ void TexturePoolRegister(CPU& c) {
             if (s != d->snapshots.end()) drop_snapshot(s->second);
             if (uint64_t snap = make_snapshot(c.x[2])) d->snapshots[uint32_t(c.x[1])] = snap;
         }
-        auto& slots = g_registered[c.x[2]];  // re-registered every frame: keep each slot once
-        std::pair<uint64_t, uint32_t> slot{c.x[0], uint32_t(c.x[1])};
-        if (std::find(slots.begin(), slots.end(), slot) == slots.end()) slots.push_back(slot);
+        if (keep_textures()) {
+            auto& slots = g_registered[c.x[2]];  // re-registered every frame: keep each slot once
+            std::pair<uint64_t, uint32_t> slot{c.x[0], uint32_t(c.x[1])};
+            if (std::find(slots.begin(), slots.end(), slot) == slots.end()) slots.push_back(slot);
+        }
         if (old && old != c.x[2]) release_kept(old);
         // A view setting only a base level, first layer or format counts too (it was dropped: level 0 sampled).
         if (v.base_level || v.levels || v.min_layer || v.layers || v.swizzle || v.format)

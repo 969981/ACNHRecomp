@@ -36,8 +36,7 @@ extern char** environ;
 
 namespace nx::plat {
 
-namespace {
-
+#if !defined(_WIN32)  // Windows: platform_win.cpp
 uint64_t thread_cpu_ns() {
 #if defined(CLOCK_THREAD_CPUTIME_ID)
     timespec ts{};
@@ -47,6 +46,9 @@ uint64_t thread_cpu_ns() {
     return 0;
 #endif
 }
+#endif
+
+namespace {
 
 #if defined(__ANDROID__)
 // Cluster of each CPU, 0 = slowest, from cpufreq's highest clock.

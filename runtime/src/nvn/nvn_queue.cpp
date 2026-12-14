@@ -620,7 +620,7 @@ void QueuePresentTexture(CPU& c) {
     // the big cores were kept at their top clock (2.84 GHz on the S20 FE) for nothing: heat, and the battery's
     // temperature then made Samsung hold the GPU at 400 MHz (the airport at ~20 fps).
     static uint64_t cpu_from = 0;
-    if (const uint64_t cpu = thread_cpu_ns(); cpu) {
+    if (const uint64_t cpu = plat::thread_cpu_ns(); cpu) {
         if (cpu_from && cpu >= cpu_from) plat::thermal_main_work(int64_t(cpu - cpu_from));
         cpu_from = cpu;
     }

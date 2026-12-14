@@ -398,23 +398,26 @@ inline uint32_t cache_slot(uint64_t rel) {
     return uint32_t((uint32_t(rel >> 2) * 0x9E3779B1u) >> (32 - kCallCacheBits));
 }
 
-[[gnu::noinline]] void call_slow(CPU& c, uint64_t t) {
-    // First: every libc HLE call (memcpy, memset...) lands here, the thunks being outside the call cache. The
-    // overrides are module addresses, never thunks.
-    uint64_t thunk = t - kThunkBase;
-    if (thunk < kThunkSize && thunk / 16 < g_thunks.size()) {
-        const Thunk& th = g_thunks[thunk / 16];
-        if (th.leaf && !g_trace) {
-            th.fn(c);
-            return;
-        }
-        if (g_trace) log("hle %s", th.name.c_str());
-        const char* prev = t_missing_name;
-        t_missing_name = th.name.c_str();
+// An HLE function through its thunk (outside the call cache): every NVN call of the game, libc's memcpy and memset,
+// nn::os... (about 2.7 million a second on the island at 120, from the PLT stubs).
+inline void call_thunk(CPU& c, const Thunk& th) {
+    if (th.leaf && !g_trace) {
         th.fn(c);
-        t_missing_name = prev;
         return;
     }
+    if (g_trace) log("hle %s", th.name.c_str());
+    const char* prev = t_missing_name;
+    t_missing_name = th.name.c_str();
+    th.fn(c);
+    t_missing_name = prev;
+}
+
+[[gnu::noinline]] void call_slow(CPU& c, uint64_t t) {
+    if (uint64_t thunk = t - kThunkBase; thunk < kThunkSize && thunk / 16 < g_thunks.size()) {  // call() takes them first
+        call_thunk(c, g_thunks[thunk / 16]);
+        return;
+    }
+    // The overrides are module addresses, never thunks.
     if (auto it = hle_call_overrides().find(t); it != hle_call_overrides().end()) {
         it->second(c);
         return;
@@ -453,6 +456,9 @@ NX_GAME_API void call(CPU& c, uint64_t t) {
             reinterpret_cast<Fn>(anchor() + intptr_t(int32_t(uint32_t(e))))(c);
             return;
         }
+    } else if (uint64_t thunk = t - kThunkBase; thunk < kThunkSize && thunk / 16 < g_thunks.size()) {
+        call_thunk(c, g_thunks[thunk / 16]);
+        return;
     }
     call_slow(c, t);
 }

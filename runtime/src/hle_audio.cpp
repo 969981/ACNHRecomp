@@ -622,7 +622,7 @@ void audio_render_thread(CPU& c) {
     for (;;) {
         next += 5'000'000;
         int64_t wait = int64_t(next - plat::monotonic_ns());
-        if (wait > 0) plat::sleep_ns(wait);
+        if (wait > 0) plat::sleep_coarse_ns(wait);  // late is fine: the schedule is absolute, the output buffered
         std::vector<uint64_t> list;
         {
             std::lock_guard lk(g_renderers_lock);

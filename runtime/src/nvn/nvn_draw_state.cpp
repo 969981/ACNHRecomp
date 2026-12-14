@@ -1,6 +1,7 @@
 // The replay's state commands (split from nvn_draw.cpp): binds, viewports, uniform updates, counters; draws and
 // dispatches go back to nvn_draw.cpp.
 #include <algorithm>
+#include <cstddef>
 #include <cstdlib>
 #include <cstring>
 
@@ -10,6 +11,50 @@
 namespace nx::nvn {
 
 using namespace replay;
+
+namespace {
+
+// Whether a state command binds what is bound already. The game binds each draw's vertex layout, textures and
+// fixed-function state again whether or not they change; such a bind leaves the draws' resolution as it was (on the
+// island at 120 fps about 250 of the 550 draws a frame that missed the fast path missed it for such binds only).
+bool binds_bound(const State& s, const Cmd& c, const CmdList& list) {
+    auto same = [&](const void* now, size_t size) {
+        return c.blob < list.blobs.size() && list.blobs[c.blob].size() >= size &&
+               std::memcmp(list.blobs[c.blob].data(), now, size) == 0;
+    };
+    switch (c.op) {
+        case Cmd::BindProgram: return s.program == c.a[0];
+        case Cmd::BindTexture:
+            return c.i[0] >= 0 && c.i[0] < kStages && c.i[1] >= 0 && c.i[1] < 32 && s.textures[c.i[0]][c.i[1]] == c.a[0];
+        case Cmd::BindVertexAttribs:
+            return s.attribs.size() == c.n && (c.n == 0 || same(s.attribs.data(), c.n * sizeof(VertexAttrib)));
+        case Cmd::BindVertexStreams:
+            return s.streams.size() == c.n && (c.n == 0 || same(s.streams.data(), c.n * sizeof(VertexStream)));
+        case Cmd::BindBlendState: {
+            uint32_t target = 8;
+            if (c.blob < list.blobs.size() && list.blobs[c.blob].size() >= sizeof(BlendTarget))
+                std::memcpy(&target, list.blobs[c.blob].data() + offsetof(BlendTarget, target), sizeof target);
+            return target < 8 && same(&s.blend[target], sizeof(BlendTarget));
+        }
+        case Cmd::BindColorState: return same(&s.color, sizeof s.color);
+        case Cmd::BindChannelMaskState: return same(&s.mask, sizeof s.mask);
+        case Cmd::BindDepthStencilState: return same(&s.depth, sizeof s.depth);
+        case Cmd::BindPolygonState: return same(&s.polygon, sizeof s.polygon);
+        case Cmd::SetBlendColor: return std::memcmp(s.blend_color, c.f, sizeof s.blend_color) == 0;
+        case Cmd::SetDepthRange: {
+            const float now[2] = {s.depth_near, s.depth_far};
+            return std::memcmp(now, c.f, sizeof now) == 0;
+        }
+        case Cmd::SetPolygonOffsetClamp: {
+            const float now[3] = {s.bias_factor, s.bias_units, s.bias_clamp};
+            return std::memcmp(now, c.f, sizeof now) == 0;
+        }
+        case Cmd::SetDepthClamp: return s.depth_clamp == (c.n != 0);
+        default: return false;
+    }
+}
+
+}  // namespace
 
 void draw_command(VkCommandBuffer cb, const Cmd& c, const CmdList& list, const Targets& targets) {
     State& s = (*g_state);
@@ -26,6 +71,21 @@ void draw_command(VkCommandBuffer cb, const Cmd& c, const CmdList& list, const T
         case Cmd::BindDeferred:
             if (c.mask <= 1) (*g_state_gen)++;  // textures, images (2, 3: uniform and storage buffers)
             break;
+        case Cmd::BindProgram:
+        case Cmd::BindTexture:
+        case Cmd::BindVertexAttribs:
+        case Cmd::BindVertexStreams:
+        case Cmd::BindBlendState:
+        case Cmd::BindColorState:
+        case Cmd::BindChannelMaskState:
+        case Cmd::BindDepthStencilState:
+        case Cmd::BindPolygonState:
+        case Cmd::SetBlendColor:
+        case Cmd::SetDepthRange:
+        case Cmd::SetPolygonOffsetClamp:
+        case Cmd::SetDepthClamp:
+            if (binds_bound(s, c, list)) break;
+            [[fallthrough]];
         default: (*g_state_gen)++, draw_merge_flush(); break;
     }
     auto blob = [&](size_t size) -> const uint8_t* {

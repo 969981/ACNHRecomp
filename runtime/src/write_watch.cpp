@@ -16,7 +16,11 @@
 
 #include "platform.h"
 
-#if !defined(_WIN32)
+#if defined(_WIN32)
+#include <vector>
+
+#include <windows.h>
+#else
 #include <sys/mman.h>
 #include <unistd.h>
 #endif
@@ -112,12 +116,78 @@ bool write_watch_fault(void* at) {
     return hit;
 }
 #else
-bool write_watch_add(uint64_t, uint64_t) { return false; }
-void write_watch_remove(uint64_t) {}
-bool write_watch_take(uint64_t, uint64_t* lo, uint64_t* hi) {
-    if (lo) *lo = 0, *hi = UINT64_MAX;
+// Windows: the guest's ranges are reserved with MEM_WRITE_WATCH (platform_win.cpp), so the kernel keeps which pages
+// were written, by the kernel's own writes too: nothing is protected and no fault is taken. A range outside them fails
+// write_watch_add (the caller hashes it, as before).
+namespace {
+
+struct Watch {
+    std::atomic<uint64_t> addr{0};  // the caller's address (0: a free slot)
+    uint64_t begin = 0, end = 0;     // the pages it covers
+    uint64_t size = 0;               // the caller's size
+    bool fresh = false;              // not taken yet: written
+};
+constexpr int kWatches = 16;
+Watch g_watches[kWatches];
+
+bool enabled() {
+    static const bool on = [] {
+        const char* e = std::getenv("NX_WRITE_WATCH");
+        return !(e && e[0] == '0');
+    }();
+    return on;
+}
+
+}  // namespace
+
+bool write_watch_add(uint64_t addr, uint64_t size) {
+    if (!enabled() || !addr || !size) return false;
+    const uint64_t b = addr & ~0xFFFull, e = (addr + size + 0xFFF) & ~0xFFFull;
+    if (ResetWriteWatch(reinterpret_cast<void*>(b), SIZE_T(e - b)) != 0) return false;
+    for (Watch& w : g_watches) {
+        uint64_t expected = 0;
+        if (!w.addr.compare_exchange_strong(expected, addr)) continue;
+        w.begin = b, w.end = e, w.size = size, w.fresh = true;
+        return true;
+    }
+    return false;
+}
+
+void write_watch_remove(uint64_t addr) {
+    for (Watch& w : g_watches)
+        if (w.addr == addr) w.begin = w.end = 0, w.addr = 0;
+}
+
+bool write_watch_take(uint64_t addr, uint64_t* lo, uint64_t* hi) {
+    if (lo) *lo = 0, *hi = UINT64_MAX;  // unknown: all of it
+    for (Watch& w : g_watches)
+        if (w.addr == addr) {
+            thread_local std::vector<void*> pages;
+            pages.resize(size_t((w.end - w.begin) >> 12));
+            ULONG_PTR n = pages.size();
+            DWORD granularity = 0;
+            if (GetWriteWatch(WRITE_WATCH_FLAG_RESET, reinterpret_cast<void*>(w.begin), SIZE_T(w.end - w.begin),
+                              pages.data(), &n, &granularity) != 0)
+                return true;
+            const bool was = w.fresh;
+            w.fresh = false;
+            if (n) {  // the written pages, clipped to the caller's range and made relative to it
+                uint64_t a = UINT64_MAX, b = 0;
+                for (ULONG_PTR k = 0; k < n; k++) {
+                    const uint64_t page = uint64_t(pages[k]);
+                    a = std::min(a, page), b = std::max(b, page + granularity);
+                }
+                a = a > addr ? a - addr : 0;
+                b = std::min<uint64_t>(b - addr, w.size);
+                if (lo) *lo = a, *hi = std::max(a, b);
+                return true;
+            }
+            if (lo && !was) *lo = *hi = 0;  // nothing written
+            return was;
+        }
     return true;
 }
+
 bool write_watch_fault(void*) { return false; }
 #endif
 

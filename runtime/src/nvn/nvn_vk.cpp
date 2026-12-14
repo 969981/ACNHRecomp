@@ -1039,7 +1039,7 @@ void gpu_submit(const std::vector<std::shared_ptr<CmdList>>& lists, std::shared_
     size_t split_after = gpu_profile_on() || zero_draws_on() ? SIZE_MAX : frame_plan_split(lists);
     if (parallel_plan_on()) parallel_plan_frame(lists);  // docs/PARALLEL_REPLAY.md, P0: logged only
     uint64_t t0 = plat::monotonic_ns();
-    const uint64_t cpu0 = thread_cpu_ns();
+    const uint64_t cpu0 = plat::thread_cpu_ns();
     const FrameTimes f0 = frame_times();
     Targets st;
     if (parallel_replay_on()) {  // docs/PARALLEL_REPLAY.md
@@ -1057,7 +1057,7 @@ void gpu_submit(const std::vector<std::shared_ptr<CmdList>>& lists, std::shared_
     g_timing.submits++;
     g_timing.replay_ns += plat::monotonic_ns() - t0 - (f1.encode_ns - f0.encode_ns) - (f1.fence_ns - f0.fence_ns);
     // the replay thread's own CPU time over the same span: the rest of the replay time it was off the CPU
-    g_timing.replay_cpu_ns += thread_cpu_ns() - cpu0;
+    g_timing.replay_cpu_ns += plat::thread_cpu_ns() - cpu0;
     g_timing.upload_bytes += async ? frame_upload_used() : g_upload_used;
     gpu_profile_mark(g_cb, "end");
     if (async)  // the profile, zero-draw queries and snapshots read this submit's results right below: waited for

@@ -300,10 +300,33 @@ static uint64_t trace_addr() {
     return a;
 }
 
+// The game's job barriers (nn::os LightEvent, three threads per actor stage) wait here many times an update and are
+// mostly signalled within a few microseconds; a wake-up through the kernel lock and a condition variable costs about
+// 7.5 us and a syscall on both sides. So a waiter first watches the word for up to 5 us: when it changes, the svc ends
+// as Horizon's does for a word that no longer matches, and the caller tries again. Measured on the island at 120
+// (two runs each): an update 6.2 -> 5.9 ms, with less CPU time; 2 us and 20 us did less.
+static bool spin_while_holds(uint64_t addr, uint32_t type, int32_t value) {
+    auto holds = [&] {
+        const int32_t v = int32_t(load32(addr));
+        return type == 2 ? v == value : v < value;
+    };
+    const uint64_t end = plat::monotonic_ns() + 5'000;
+    for (int k = 1; holds(); k++) {
+#if defined(__x86_64__) || defined(_M_X64)
+        __builtin_ia32_pause();
+#elif defined(__aarch64__)
+        asm volatile("yield" ::: "memory");
+#endif
+        if (k % 16 == 0 && plat::monotonic_ns() > end) return holds();
+    }
+    return false;
+}
+
 static uint32_t svc_wait_for_address(uint64_t addr, uint32_t type, int32_t value, int64_t timeout) {
     if (addr == trace_addr())
         log("arb: thread %x waits on %llx type %u value %d (memory %d) timeout %lld", t_self ? t_self->handle : 0,
             (unsigned long long)addr, type, value, int32_t(load32(addr)), (long long)timeout);
+    if (timeout != 0 && type <= 2 && !spin_while_holds(addr, type, value)) return 0xFA01;
     std::unique_lock lk(g_k);
     KThread* self = t_self;
     int32_t cur = int32_t(load32(addr));
