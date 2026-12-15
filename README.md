@@ -382,6 +382,10 @@ XCI) and keys are never asked for.** This has not been tried with RecompLauncher
 - **Privacy:** `users.txt` can hold the first 10 characters of your account name on this computer. The game's log can
   hold that name, folder names and your Rustendo user name. A report that you send from RecompLauncher can include the
   log by itself, and more of it than its window shows. Look at `recompdata/game/nx_play.log` before you send one.
+- **Play** opens Project Dodo's launcher on RecompLauncher's game folder (without making it the launcher's own), for
+  rebuilds, mods and saves; the launcher starts the game from there. With the launcher's **Quick play** setting on
+  (Settings, off by default, in any launcher), the game starts at once instead, unless the game folder needs preparing
+  again, a rebuild is asked after an update, or a new version is out.
 - **Updates:** when RecompLauncher starts Project Dodo's own launcher, that one leaves updates to it.
 
 ### From the repository, with the launcher
