@@ -3387,8 +3387,8 @@ bool mod_row(const nx::mod_manager::ModInfo& mod, int order, int enabled_count, 
 
     ImGui::SetCursorScreenPos(ImVec2(at.x + 2 * br + S(10), at.y));
     bool enabled = mod.enabled;
-    // Bundled mods (ptbr / speedfix60) are driven by language / 60 FPS settings — not toggled here.
-    ImGui::BeginDisabled(mod.managed);
+    // Bundled mods (ptbr / speedfix60) are driven by language / 60 FPS settings — not toggled here, nor a translation.
+    ImGui::BeginDisabled(mod.managed || mod.translation);
     const bool toggled = check_mark("##on", &enabled, fh);
     if (toggled && enabled && mod.has_luau) g_mods_consent_id = mod.id;
     else if (toggled) {
@@ -3478,6 +3478,7 @@ void mod_details(const nx::mod_manager::ModInfo& mod, bool with_chips) {
     if (!facts.empty()) wrapped(facts.c_str(), kInk);
     if (!mod.failed.empty()) wrapped(trf("launcher.mods.failed", mod.failed).c_str(), kRed);
     if (mod.managed) wrapped(managed_mod_text(mod.id), kInkSoft);
+    if (mod.translation) wrapped(tr("launcher.mods.translation"), kInkSoft);
     if (mod.has_luau) wrapped(tr("launcher.mods.script_warn"), kInkSoft);
     if (mod.has_exefs) wrapped(tr("launcher.mods.exefs_warn"), kInkSoft);
     if (!mod.managed && mod.name.empty()) {  // bundled mods keep their name, as those that say it
@@ -4021,9 +4022,11 @@ void page_settings() {
                  {"es", "Español (España)"}, {"es-419", "Español (Latinoamérica)"}, {"fr", "Français"},
                  {"fr-CA", "Français (Canada)"}, {"de", "Deutsch"}, {"it", "Italiano"}, {"nl", "Nederlands"},
                  {"ru", "Русский"}, {"ja", "日本語"}, {"ko", "한국어"}, {"zh-CN", "简体中文"}, {"zh-TW", "繁體中文"},
-                 {"pt-BR", tr("game.language.ptbr")}});
+                 {"pt-BR", tr("game.language.ptbr")}, {"vi", "Tiếng Việt"}});
     if (g_game_ini.get("game.language") == "pt-BR" && !is_dir(g_build.data + "/mods/ptbr/romfs"))
         note_line(tr("launcher.settings.ptbr_missing"), rgb(190, 120, 20));
+    if (g_game_ini.get("game.language") == "vi" && !is_dir(g_build.data + "/mods/vi/romfs"))
+        note_line(tr("launcher.settings.vi_missing"), rgb(190, 120, 20));
     setting_row("video.display", nullptr, "video.fullscreen", "0",
                 {{"0", tr("video.display.windowed")}, {"1", tr("video.display.fullscreen")}});
     setting_row("video.window_size", nullptr, "video.window", "auto",
@@ -4037,6 +4040,8 @@ void page_settings() {
     setting_row("video.framerate", "video.framerate.desc", "video.frame_rate",
                 is_dir(g_build.data + "/mods/speedfix60/romfs") ? "60" : "30",
                 {{"30", tr("video.framerate.30")}, {"60", tr("video.framerate.60")}});
+    setting_row("game.river_jump", "game.river_jump.desc", "game.river_jump", "0",
+                {{"0", tr("common.off")}, {"1", tr("common.on")}});
     // Read by play(), not by the game: the builder runs before it (shader_popup).
     bool precompile = g_game_ini.get("video.precompile_shaders", "1") != "0";
     if (on_off_row(tr("launcher.settings.precompile"), tr("launcher.settings.precompile.desc"), &precompile)) {

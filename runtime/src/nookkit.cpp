@@ -40,6 +40,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -1115,6 +1116,141 @@ std::string BcsvPatches::apply(const std::string& file, const std::string& d, in
     return out;
 }
 
+namespace {
+
+// A BYML document read in place, in its own byte order: dictionaries are walked from the root, each container once.
+struct BymlEdit {
+    std::string& d;
+    bool be = false;
+    uint32_t key = 0;  // the key's index in the hash key table
+    double value = 0;
+    int set = 0, other = 0;  // values set; values of the key that are not numbers
+    std::set<uint32_t> seen;
+
+    bool fits(size_t at, size_t n) const { return at <= d.size() && n <= d.size() - at; }
+    uint32_t get(size_t at, int n) const {
+        uint32_t v = 0;
+        for (int k = 0; k < n; k++) {
+            const uint32_t b = uint8_t(d[at + size_t(k)]);
+            v |= be ? b << (8 * (n - 1 - k)) : b << (8 * k);
+        }
+        return v;
+    }
+    void put(size_t at, uint64_t v, int n) {
+        for (int k = 0; k < n; k++) d[at + size_t(k)] = char(v >> (8 * (be ? n - 1 - k : k)));
+    }
+
+    // The value of one dictionary entry or array item (`slot`: where its u32 is) of `type`.
+    void number(size_t slot, uint8_t type) {
+        const double r = std::nearbyint(value);
+        switch (type) {
+            case 0xD2: {  // Float
+                const float f = float(value);
+                uint32_t bits;
+                std::memcpy(&bits, &f, 4);
+                put(slot, bits, 4);
+                break;
+            }
+            case 0xD1: put(slot, uint32_t(int32_t(std::clamp(r, -2147483648.0, 2147483647.0))), 4); break;  // Int
+            case 0xD3: put(slot, uint32_t(std::clamp(r, 0.0, 4294967295.0)), 4); break;                   // UInt
+            case 0xD4: case 0xD5: case 0xD6: {  // Int64, UInt64, Double: the u32 is the offset of 8 bytes
+                const uint32_t at = get(slot, 4);
+                if (!fits(at, 8)) return void(other++);
+                uint64_t bits;
+                if (type == 0xD6) std::memcpy(&bits, &value, 8);
+                else if (type == 0xD4) bits = uint64_t(int64_t(std::clamp(r, -9.2e18, 9.2e18)));
+                else bits = uint64_t(std::clamp(r, 0.0, 1.8e19));
+                put(at, bits, 8);
+                break;
+            }
+            default: other++; return;
+        }
+        set++;
+    }
+
+    bool node(uint32_t at, int depth) {
+        if (depth > 64 || !fits(at, 4)) return false;
+        if (!seen.insert(at).second) return true;  // shared, or a loop: once is enough
+        const uint8_t type = uint8_t(d[at]);
+        const uint32_t count = get(at + 1, 3);
+        if (type == 0xC1) {  // Dictionary: {u24 key, u8 type, u32 value} each
+            if (!fits(at + 4, size_t(count) * 8)) return false;
+            for (uint32_t k = 0; k < count; k++) {
+                const size_t e = at + 4 + size_t(k) * 8;
+                const uint8_t t = uint8_t(d[e + 3]);
+                if (get(e, 3) == key) number(e + 4, t);
+                else if ((t == 0xC0 || t == 0xC1) && !node(get(e + 4, 4), depth + 1)) return false;
+            }
+        } else if (type == 0xC0) {  // Array: the types, padded to 4, then the values
+            const size_t values = (at + 4 + size_t(count) + 3) & ~size_t(3);
+            if (!fits(at + 4, count) || !fits(values, size_t(count) * 4)) return false;
+            for (uint32_t k = 0; k < count; k++) {
+                const uint8_t t = uint8_t(d[at + 4 + k]);
+                if ((t == 0xC0 || t == 0xC1) && !node(get(values + size_t(k) * 4, 4), depth + 1)) return false;
+            }
+        }
+        return true;
+    }
+};
+
+}  // namespace
+
+int set_byml_number(std::string& d, const std::string& key, double value, std::string* why) {
+    auto say = [&](const char* text) {
+        if (why) *why = text;
+    };
+    if (d.size() < 16 || !(d.compare(0, 2, "YB") == 0 || d.compare(0, 2, "BY") == 0))
+        return say("not a BYML document"), -1;
+    BymlEdit e{d};
+    e.be = d[0] == 'B';
+    e.value = value;
+    const uint32_t version = e.get(2, 2), keys = e.get(4, 4), root = e.get(12, 4);
+    if (version < 1 || version > 10) return say("a BYML version it does not know"), -1;
+    if (!keys || !root) return say("the key is not there"), 0;  // no keys: an empty document
+    if (!e.fits(keys, 4) || uint8_t(d[keys]) != 0xC2) return say("no hash key table"), -1;
+    const uint32_t n = e.get(keys + 1, 3);
+    if (!e.fits(keys + 4, (size_t(n) + 1) * 4)) return say("a cut hash key table"), -1;
+    bool found = false;
+    for (uint32_t k = 0; k < n && !found; k++) {
+        const size_t s = keys + size_t(e.get(keys + 4 + size_t(k) * 4, 4));
+        if (!e.fits(s, key.size() + 1)) return say("a cut hash key table"), -1;
+        if (d.compare(s, key.size(), key) == 0 && d[s + key.size()] == '\0') e.key = k, found = true;
+    }
+    if (!found) return say("the key is not there"), 0;
+    if (!e.node(root, 0)) return say("a damaged BYML document"), -1;
+    if (!e.set) say(e.other ? "the key's values are not numbers" : "the key is in no dictionary");
+    return e.set;
+}
+
+std::string set_pack_number(const std::string& sarc, const std::string& file, const std::string& key, double value,
+                            int* changed, std::string* why) {
+    *changed = 0;
+    std::string unused;
+    std::string& said = why ? *why : unused;
+    std::vector<SarcFile> files;
+    size_t data_off = 0;
+    if (!sarc_files(sarc, files, data_off)) return said = "not an archive it can read", std::string();
+    auto at = std::find_if(files.begin(), files.end(), [&](const SarcFile& f) { return f.name == file; });
+    if (at == files.end()) {
+        const std::string tail = "/" + file.substr(file.rfind('/') + 1);
+        for (auto f = files.begin(); f != files.end(); ++f) {
+            if (f->name.size() <= tail.size() || f->name.compare(f->name.size() - tail.size(), tail.size(), tail) != 0)
+                continue;
+            if (at != files.end()) return said = "more than one file is named " + tail.substr(1), std::string();
+            at = f;
+        }
+    }
+    if (at == files.end()) return said = "no " + file + " in it", std::string();
+    std::string byml = sarc.substr(at->start, at->end - at->start), what;
+    const int n = set_byml_number(byml, key, value, &what);
+    if (n <= 0) return said = at->name + ": " + what, std::string();
+    std::string out = sarc;
+    out.replace(at->start, byml.size(), byml);
+    *changed = n;
+    said = at->name;
+    return out;
+}
+
 bool PackPatches::add(const std::string& source, const std::string& json, std::string* error) {
     std::vector<std::tuple<std::string, std::string, PackFile>> decoded;
     if (!decode_all(json, decoded, error, [&](const Json& p, auto& out, std::string& e) { return decode_pack(source, p, out, e); }))
@@ -1251,7 +1387,8 @@ void install_bcsv(std::map<std::string, int64_t>& growth) {
     }
 }
 
-void install_pack(std::map<std::string, int64_t>& growth) {
+// `served`: the packs it patched, by path, for the settings that change them again (install_river_jump).
+void install_pack(std::map<std::string, int64_t>& growth, std::map<std::string, std::string>& served) {
     nookkit::PackPatches patches;
     int read = load_patches("Pack", patches);
     if (patches.archives.empty()) return;
@@ -1270,8 +1407,37 @@ void install_pack(std::map<std::string, int64_t>& growth) {
         grew(growth, path, data.size(), patched.size());
         log("nookkit: %s: %d files replaced (in memory, %zu -> %zu bytes)", path.c_str(), count, data.size(),
             patched.size());
+        served[path] = patched;
         add_virtual_file(path, std::move(patched));
     }
+}
+
+// game.river_jump (config.cpp: NX_RIVER_JUMP=1): the river-jump mod's one value, mJumpValleyMaxDist_Water = 100.0 in
+// the player's parameters (Actor/PlayerActor.byml in Pack/StaticParam.pack), set on the pack the game would read: its
+// own, an enabled mod's (the 60 FPS SpeedFix replaces the whole pack: tools/setup_60fps.sh) or a NookKit patch's. In
+// place, in memory: nothing is written, and the pack keeps its size. A game whose parameters do not have that value
+// is left as it is (logged). The parameter is fixed data, read once: it cannot wait for the vaulting pole.
+void install_river_jump(const std::map<std::string, std::string>& served) {
+    const char* on = std::getenv("NX_RIVER_JUMP");
+    if (!on || on[0] != '1') return;
+    const std::string path = "Pack/StaticParam.pack";
+    const auto it = served.find(path);
+    const std::string pack = it != served.end() ? it->second : read_game_file(path);
+    if (pack.empty()) {
+        log("river jump: the game has no %s: not applied", path.c_str());
+        return;
+    }
+    int changed = 0;
+    std::string why;
+    std::string out = nookkit::set_pack_number(pack, "Actor/PlayerActor.byml", "mJumpValleyMaxDist_Water", 100.0,
+                                               &changed, &why);
+    if (out.empty()) {
+        log("river jump: %s: %s: not applied", path.c_str(), why.c_str());
+        return;
+    }
+    log("river jump: %s: %s mJumpValleyMaxDist_Water = 100 (%d value%s, in memory)", path.c_str(), why.c_str(), changed,
+        changed == 1 ? "" : "s");
+    add_virtual_file(path, std::move(out));
 }
 
 void install_messages(std::map<std::string, int64_t>& growth) {
@@ -1330,7 +1496,9 @@ void install() {
     install_online_flows(growth);
     install_messages(growth);
     install_bcsv(growth);
-    install_pack(growth);
+    std::map<std::string, std::string> served;
+    install_pack(growth, served);
+    install_river_jump(served);  // in place: it adds nothing to growth
     if (growth.empty() || nookkit::resource_sizes_hooked) return;
     std::string raised = nookkit::raise_rstb(read_game_file(kRstb), growth);
     if (raised.empty()) {

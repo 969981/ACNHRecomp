@@ -301,6 +301,7 @@ struct InputOptions {
     int deadzone = 7849;       // of 32767
     bool rumble = true;
     bool hide_mouse = true;  // the pointer hidden while a controller is played (mouse_hide.h)
+    bool party = true;  // Party Play: other controllers join as players 2 to 4 (input.party_play)
     SDL_Scancode keys[22] = {};  // the order of kKeyNames
     SDL_Scancode keys2[22] = {};  // the second key of each (input.key2.<name>; none by default)
 };
@@ -320,6 +321,7 @@ const InputOptions& input_options() {
         o.deadzone = std::clamp(nx::config_get_int("input.deadzone", 24), 5, 50) * 32767 / 100;
         o.rumble = nx::config_get_bool("input.rumble", true);
         o.hide_mouse = nx::config_get_bool("input.hide_mouse", true);
+        o.party = nx::config_get_bool("input.party_play", true);
         for (int k = 0; k < 22; k++) {
             std::string name = nx::config_get(std::string("input.key.") + kKeyNames[k][0], kKeyNames[k][1]);
             SDL_Scancode sc = SDL_GetScancodeFromName(name.c_str());
@@ -392,6 +394,9 @@ static void sample_gamepads(const InputOptions& opt, PadState (&players)[kMaxPla
         SDL_CloseGamepad(pad);
         return true;
     });
+    const int seats = opt.party ? kMaxPlayers : 1;  // Party Play turned off: players 2 to 4 wait again
+    for (int k = seats; k < kMaxPlayers; k++)
+        if (g_pads[k]) waiting.push_back(std::exchange(g_pads[k], nullptr));
     static uint64_t next_scan = 0;  // new controllers: looked for 4 times a second, not on every loop
     if (monotonic_ns() >= next_scan) {
         next_scan = monotonic_ns() + 250'000'000;
@@ -413,8 +418,8 @@ static void sample_gamepads(const InputOptions& opt, PadState (&players)[kMaxPla
         PadState press;
         read_gamepad(*it, opt, press);
         int k = 0;
-        while (k < kMaxPlayers && g_pads[k]) k++;
-        if (!press.buttons || k == kMaxPlayers) {
+        while (k < seats && g_pads[k]) k++;
+        if (!press.buttons || k == seats) {
             ++it;
             continue;
         }

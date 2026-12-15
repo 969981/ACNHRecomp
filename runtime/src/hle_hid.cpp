@@ -1,5 +1,6 @@
 // nn::hid at the API level: the Npad states come from the platform (player 1: its controller + keyboard + mouse; players
-// 2-4: one more controller each where the host has them, macOS and Linux for now). Vibration goes to player 1's controller.
+// 2-4: one more controller each where the host has them: Windows, macOS and Linux). Vibration goes to player 1's
+// controller.
 #include <chrono>
 #include <cctype>
 #include <atomic>

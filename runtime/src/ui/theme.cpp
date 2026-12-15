@@ -227,11 +227,12 @@ ThemeFonts theme_build_fonts(float scale, const std::string& user_font) {
     std::string latin = find_font(false, user_font), cover = find_cover_font(latin);
     std::string extra = find_cjk_font(lang, user_font, &cjk_index);
     bool embed = extra.empty();  // no system face stb can draw; the Noto subset compiled into the app
-    static ImVector<ImWchar> ranges;  // Latin + Latin-1/Extended + Cyrillic + general punctuation + arrows/dashes
+    static ImVector<ImWchar> ranges;  // Latin + Latin-1/Extended + Cyrillic + Vietnamese + general punctuation + arrows/dashes
     ranges.clear();
     ImFontGlyphRangesBuilder rb;
     rb.AddRanges(io.Fonts->GetGlyphRangesDefault());
     rb.AddRanges(io.Fonts->GetGlyphRangesCyrillic());
+    rb.AddRanges(io.Fonts->GetGlyphRangesVietnamese());
     static const ImWchar more[] = {0x0100, 0x024F, 0x2000, 0x206F, 0x2190, 0x21FF, 0x2212, 0x2212, 0x25A0, 0x25FF, 0};
     rb.AddRanges(more);
     rb.BuildRanges(&ranges);
@@ -334,9 +335,12 @@ ThemeFonts theme_build_fonts(float scale, const std::string& user_font) {
         return io.Fonts->AddFontFromMemoryTTF(const_cast<void*>(g_embedded_icons.data), g_embedded_icons.size,
                                               std::round(56.0f * scale), &cfg, pua);
     };
+    // Fredoka has none of Vietnamese's own letters (ă, đ, ĩ, ơ, ũ, ư and all of U+1EA0..1EF9): merged from Nunito,
+    // most words would mix two faces, so a Vietnamese menu has its titles in Nunito.
+    const Embedded& title_face = lang == "vi" && g_embedded_body.data ? g_embedded_body : g_embedded_title;
     ThemeFonts fonts;
     fonts.body = add(std::round(20.0f * scale), g_embedded_body);
-    fonts.title = add(std::round(30.0f * scale), g_embedded_title);
+    fonts.title = add(std::round(30.0f * scale), title_face);
     fonts.icons = add_icons();
     // A font file the atlas cannot use makes the whole build fail and leaves it empty (0x0): on Android the backend then
     // made a zero-sized texture and the driver crashed. Then: the built-in font alone.
@@ -349,7 +353,7 @@ ThemeFonts theme_build_fonts(float scale, const std::string& user_font) {
         extra.clear();
         embed = true;
         fonts.body = add(std::round(20.0f * scale), g_embedded_body);
-        fonts.title = add(std::round(30.0f * scale), g_embedded_title);
+        fonts.title = add(std::round(30.0f * scale), title_face);
         fonts.icons = add_icons();
     } else if (embed) {
         THEME_LOG("ui: no system CJK font stb can draw: the embedded Noto subset (%d bytes)", kUiCjkTtfSize);

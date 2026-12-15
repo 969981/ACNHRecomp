@@ -102,12 +102,12 @@ starring the repository help just as much. Thank you! 💚
 - **NVN to Vulkan.** The game's graphics API is implemented over Vulkan; its Maxwell GPU shaders are translated
   offline to SPIR-V with the Ryujinx (Ryubing) shader translator.
 - **In-game settings screen** (F1, or Minus + Plus on a controller) styled after the game, with its menu in
-  12 languages detected from the system.
+  13 languages detected from the system.
 - **Resolution and display options:** 1080p (TV mode) or 720p (handheld mode), AMD FSR 1 upscaling with adjustable
   sharpness, wider aspect ratios (16:10, 21:9, 32:9 and phone ratios), windowed or fullscreen.
 - **Controllers:** any controller SDL3 recognises (Xbox, PlayStation, Switch Pro Controller / Joy-Con, generic
   pads), a Switch or Xbox/PlayStation confirm-button layout, and in-game button icons redrawn for Xbox,
-  PlayStation or Switch. Fully remappable keyboard controls. **Party Play** on macOS and Linux: up to four
+  PlayStation or Switch. Fully remappable keyboard controls. **Party Play** on Windows, macOS and Linux: up to four
   controllers, one per player, joining as on the console (the first to press a button is player 1).
 - **Mouse and keyboard:** the mouse works as the console's touch screen (window buttons, list items and dialogue
   choices take a click; a click while a message waits advances it), and the PC keyboard types names and messages
@@ -120,8 +120,8 @@ starring the repository help just as much. Thank you! 💚
 - **Luau mods:** scripts that hook the game and draw windows ([modkit](modkit/README.md)), imported in the launcher.
 - **NookKit JSON patch mods:** Message, Bcsv and Pack patches are applied to the game's files in memory when it
   starts; the files on disk are never changed.
-- **All 14 game languages**, plus Brazilian Portuguese through a fan translation you install yourself, loaded as a
-  RomFS mod (LayeredFS).
+- **All 14 game languages**, plus Brazilian Portuguese and Vietnamese through fan translations you install yourself,
+  loaded as RomFS mods (LayeredFS).
 - **DLC** (add-on content) from your game folder's `aoc/`.
 - **Island clock** follows your computer's date, time and time zone, as on the console.
 - **Performance work for modest hardware:** presets for integrated GPUs, an option to bypass the CPU-heavy audio
@@ -392,7 +392,7 @@ XCI) and keys are never asked for.** This has not been tried with RecompLauncher
 
 The launcher is a small program, built from this repository alone, that does the whole setup with you: it asks
 for your game folder, checks this computer, recompiles the game and then starts it. It uses the same look as the in-game
-settings screen, follows the system language (12 languages, changeable at any time from the top right) and works
+settings screen, follows the system language (13 languages, changeable at any time from the top right) and works
 from small laptop screens to 4K.
 
 ```sh
@@ -519,14 +519,14 @@ Debugging switches are listed in [docs/STATUS.md](docs/STATUS.md).
 Open the settings screen at any time with **F1** on the keyboard or **Minus + Plus** together on a controller. It
 is styled after the game, scales from laptop screens to 4K (with a vertical layout on narrow windows), and its menu
 language follows the system: English, Brazilian Portuguese, Spanish, French, German, Italian, Dutch, Russian,
-Japanese, Korean, Simplified Chinese and Traditional Chinese.
+Japanese, Korean, Simplified Chinese, Traditional Chinese and Vietnamese.
 
 | Page | Options |
 |---|---|
-| Game | Game language (automatic from the system, the game's 14 languages, Brazilian Portuguese fan translation); menu language |
+| Game | Game language (automatic from the system, the game's 14 languages, Brazilian Portuguese and Vietnamese fan translations); menu language; jump over rivers |
 | Video | Quality preset (quality, balanced, low), windowed / fullscreen, window size, game mode (1080p TV mode or 720p handheld mode), internal resolution (360p to 2160p/4K, or the window's), upscaling (bilinear or FSR 1, with sharpness), anti-aliasing (FXAA, supersampling), anisotropic filtering, shadows (on, low at half resolution, or off for slower computers and phones; applied live), aspect ratio (16:9, automatic from the window, 16:10, 4:3, 21:9, 32:9, phone ratios; applied live), frame rate, frame generation (built-in, or lsfg-vk if installed), GPU (automatic, dedicated, integrated), prepare shaders at startup |
 | Audio | Master volume, environmental reverb, mute when the window is in the background |
-| Controls | Connected controller, confirm/cancel layout, button icons, vibration, stick dead zone, keyboard remapping |
+| Controls | Connected controller, confirm/cancel layout, button icons, vibration, Party Play, stick dead zone, keyboard remapping |
 | Saves | Open the save folder, back up now, import, export, saves found on this computer, restore backups |
 | About | Version, credits, license |
 
@@ -618,6 +618,13 @@ does not react to it. Two copies of one controller (the real one and DS4Windows'
 first of them plays. A button the virtual copy does not have set can still come from the real controller: hide the real
 one from games to use only the copy's settings.
 
+**Party Play** (local co-op on one island, as the game's own Party Play): on Windows, macOS and Linux, each other
+controller joins as the next player, 2 to 4, when one of its buttons is pressed, and keeps that player while it stays
+connected; the keyboard and mouse are player 1's. On Windows, player 1's controller is chosen as above until it has
+been pressed; from then on it stays player 1's, a copy of it (a remapper's virtual controller) never joins as another
+player, and a controller that gives no input joins no one. *Party Play* on the Controls page (`input.party_play = 0`)
+turns it off: only player 1 plays, and on Windows any controller can be player 1's again, as before.
+
 - **Confirm / cancel layout:** Nintendo (A on the right) or Xbox/PlayStation (confirm on the bottom).
 - **Button icons:** the game's own on-screen button prompts are redrawn for Xbox, PlayStation or Switch, or match
   the connected controller automatically. The icons are generated during setup from the game's own icon font
@@ -662,6 +669,18 @@ only delete copies there yourself when you are sure that you don't need them. To
 copy the `device_save` folder inside it somewhere else: the launcher can import that.
 Quit the game before switching profiles.
 
+**Several players on one island.** As on a Switch, each player is a user of the game folder with a resident of their
+own on the island (their house, pockets and progress). In the game's settings (F1) > *Saves* > *Players*, **Add
+player** makes a new one (up to 8) and **Play next** picks who plays from the next start: quit the game and start it
+again. A player who has no resident yet moves in as a new one at that start; the island's representative stays the
+player who made it. To play at the same time, start the game's Party Play with one controller per player (see
+[Controls](#controls)). The players are kept in `users.txt` in the game folder, and the next start's player in
+`user/next_user.txt` (`NX_USER=<n>` in the environment wins for one start). They are the same on every island of
+the game folder: a save profile switch changes the island, not the players, so on another island a player with no
+resident there moves in as a new one. An export or a backup holds the island alone: when you move an island with
+several residents to another game folder, copy `users.txt` with it, or add the players there again in the same order
+(they get the same identities in that order).
+
 From the **Saves** page you can import a save from:
 
 | Source | Notes |
@@ -700,6 +719,17 @@ Then choose "Português (Brasil)" as the game language (or leave it on Automatic
 translation replaces the European Spanish texts, so the console language becomes Spanish and the mod's files are
 layered on top.
 
+**Vietnamese (Tiếng Việt)** can use a community fan translation that **you install yourself**. It is not part of
+this repository, of the release packages or of the Android app, and Project Dodo never downloads it: get its `.zip`
+from wherever its authors publish it. Then, in the launcher, open **Mods** → **Import zip** and pick it. A zip that
+holds a `vi/romfs/` folder is installed as the translation (`mods/vi/`, over an older one), whatever the zip is
+called; one with `romfs/` at its root is imported under its own name: rename that mod to `vi`. Without the launcher
+(on Android, for example), copy its `romfs/` folder to `mods/vi/romfs/` in the game folder. Then choose
+"Tiếng Việt" as the game language (or leave it on Automatic on a Vietnamese system). The translation replaces the
+European Dutch texts, so the console language becomes Dutch and its files are layered on top. It is used only with
+that choice, never through `game.mods`, so Dutch players keep the Dutch texts whether it is installed or not. The
+menus of the launcher and of the settings screen are in Vietnamese too.
+
 **RomFS mods** in general work the same way (LayeredFS): a folder or zip with a `romfs/` tree is copied to
 `mods/<name>/romfs/` under the game data folder. When the game opens a file, the first enabled mod that has a file at
 the same path wins; otherwise the original is used. Mods can only replace files that already exist in the game.
@@ -722,6 +752,14 @@ one.
 **Luau mods** ([modkit](modkit/README.md)) are a folder or zip with a `main.luau`: its `.luau` files and `romfs/` are
 imported. A script can do anything the game can (its saves, files, the internet) and nothing isolates it from the
 computer, so it stays off until you turn it on, which asks first.
+
+**Jump over rivers** (*Game* page of the settings, or the launcher's *Settings*; `game.river_jump = 1` in
+`config.ini`; off by default) does what the river-jump mod does, without its files: it sets the one value that mod
+changes, `mJumpValleyMaxDist_Water` = 100.0 in `Actor/PlayerActor.byml` inside `Pack/StaticParam.pack`, in memory
+when the game starts. It goes on top of the pack in effect, the game's own or the 60 FPS SpeedFix's (which replaces
+that whole pack), so both work together, and nothing is written to disk. The jump works from the start: that value
+is fixed data, so it can't wait for the vaulting pole. When a version of the game has no such value, the log says so
+and nothing changes. It takes effect at the next start.
 
 **No ResourceSizeTable needed** (3.0.3): when the game loads a mod's file, its size is worked out from the file itself
 in memory (`games/acnh/resource_sizes.cpp`). A table that a mod brings is ignored, except in
@@ -976,6 +1014,8 @@ and [docs/STATUS.md](docs/STATUS.md) (problems found and fixed).
 - [YaBoi69er](https://github.com/YaBoi69er): HDR output (scRGB / HDR10) and temporal AA / upscaling — NVIDIA DLSS,
   AMD FSR 3.1–4, and FSR 3 frame generation.
 - [Rafacasari](https://github.com/Rafacasari): GitHub Actions release workflow.
+- [Guminhyusi](https://github.com/Guminhyusi): the Vietnamese menus of the launcher and the settings screen, and the
+  Vietnamese game language.
 - [RonyNjr](https://github.com/RonyNjr): Party Play — up to four controllers on macOS and Linux.
 - [cashcon57](https://github.com/cashcon57): recompiler — SADALP / UADALP 64-bit forms clear the destination's upper
   half.
@@ -1013,8 +1053,8 @@ and [docs/STATUS.md](docs/STATUS.md) (problems found and fixed).
   [LASRecomp](https://github.com/peiikai/LASRecomp) (clock, saves, shared fonts, keyboard),
   [SwitchRecomp](https://github.com/bgyss/SwitchRecomp) (HIPC/CMIF/TIPC specifications, validation) and
   [uDPR](https://github.com/shatter9652/uDPR) (resumable staged setup).
-- The authors of the Brazilian Portuguese fan translation, which this project supports loading but does not
-  distribute.
+- The authors of the Brazilian Portuguese and Vietnamese fan translations, which this project supports loading but
+  does not distribute.
 
 ## License
 

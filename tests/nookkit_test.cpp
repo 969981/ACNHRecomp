@@ -1,5 +1,6 @@
 // NookKit JSON patches (runtime/src/nookkit.cpp) on the game's own files:
 //   nookkit_test <romfs> [<bcsv> <byml>]   (the RomFS with the update applied, e.g. <data root>/extract/romfs)
+//   nookkit_test --selftest                (no game files: made-up packs, for ctest; the river jump setting)
 // Every msbt of the USen archives rebuilds to its own bytes; a message patch replaces a message and adds one; a bcsv
 // patch replaces and adds rows; a pack patch replaces a BYML; bad patches fail. <bcsv> and <byml>, NookKit's own
 // output for the same patches (its nookkit-formats crate), are compared byte for byte when given.
@@ -9,6 +10,7 @@
 #include <filesystem>
 #include <map>
 #include <string>
+#include <vector>
 
 #include "nookkit.h"
 
@@ -122,9 +124,153 @@ static int verify(const std::string& romfs, const std::string& nookkit, const st
     return failures != 0;
 }
 
+
+// ---- --selftest: made-up files only (no game data) -----------------------------------------------------------------
+
+// A SARC (little endian, as the Switch's) of `files` in this order, each aligned to `align`.
+static std::string make_sarc(const std::vector<std::pair<std::string, std::string>>& files, size_t align) {
+    auto put16 = [](std::string& b, uint16_t v) { b += char(v & 0xFF), b += char(v >> 8); };
+    auto put32 = [&](std::string& b, uint32_t v) { put16(b, uint16_t(v & 0xFFFF)), put16(b, uint16_t(v >> 16)); };
+    std::string names, nodes, data;
+    for (auto& [name, bytes] : files) {
+        uint32_t hash = 0;
+        for (char ch : name) hash = hash * 0x65 + uint32_t(int8_t(ch));
+        while (data.size() % align) data += '\0';
+        put32(nodes, hash);
+        put32(nodes, 0x01000000u | uint32_t(names.size() / 4));
+        put32(nodes, uint32_t(data.size()));
+        data += bytes;
+        put32(nodes, uint32_t(data.size()));
+        names += name;
+        names += '\0';
+        while (names.size() % 4) names += '\0';
+    }
+    std::string head = "SARC";
+    put16(head, 0x14), put16(head, 0xFEFF), put32(head, 0), put32(head, 0), put16(head, 0x100), put16(head, 0);
+    head += "SFAT";
+    put16(head, 0xC), put16(head, uint16_t(files.size())), put32(head, 0x65);
+    head += nodes;
+    head += "SFNT";
+    put16(head, 8), put16(head, 0);
+    head += names;
+    while (head.size() % align) head += '\0';
+    std::string out = head + data;
+    for (int k = 0; k < 4; k++) out[8 + k] = char(out.size() >> (8 * k)), out[12 + k] = char(head.size() >> (8 * k));
+    return out;
+}
+
+static nookkit::BymlNode num(float f) {
+    nookkit::BymlNode n;
+    n.kind = nookkit::BymlNode::Float, n.f = f;
+    return n;
+}
+
+// The player's parameters as a test makes them up: the jump's reach over water, two values around it, a nested
+// dictionary that has the key too, and an array.
+static nookkit::BymlNode player_params(float water, float walk, nookkit::BymlNode::Kind kind = nookkit::BymlNode::Float) {
+    using nookkit::BymlNode;
+    BymlNode root, sub, arr;
+    root.kind = BymlNode::Dict, sub.kind = BymlNode::Dict, arr.kind = BymlNode::Array;
+    BymlNode w = num(water);
+    if (kind == BymlNode::Int) w.kind = BymlNode::Int, w.num = int64_t(water);
+    if (kind == BymlNode::String) w.kind = BymlNode::String, w.str = "far";
+    root.dict["mJumpValleyMaxDist"] = num(2.0f);
+    root.dict["mJumpValleyMaxDist_Water"] = w;
+    root.dict["mWalkSpeed"] = num(walk);
+    sub.dict["mJumpValleyMaxDist_Water"] = w;
+    arr.arr = {num(1.0f), sub};
+    root.dict["Phases"] = arr;
+    return root;
+}
+
+static int selftest() {
+    using nookkit::BymlNode;
+    const char* const kFile = "Actor/PlayerActor.byml";
+    const char* const kKey = "mJumpValleyMaxDist_Water";
+    BymlNode other;  // another actor with the same key: never touched
+    other.kind = BymlNode::Dict;
+    other.dict[kKey] = num(3.0f);
+    const std::string other_byml = byml::write(other, false, 4);
+
+    // The game's pack, then the 60 FPS SpeedFix's (the same files, its rescaled values, another layout).
+    const std::string original = make_sarc({{"Actor/Other.byml", other_byml},
+                                            {kFile, byml::write(player_params(3.5f, 1.0f), false, 4)},
+                                            {"Param/x.byml", other_byml}},
+                                           0x80);
+    const std::string speedfix = make_sarc({{"Actor/Other.byml", other_byml},
+                                            {kFile, byml::write(player_params(3.5f, 0.5f), false, 4)},
+                                            {"Param/x.byml", other_byml}},
+                                           0x2000);
+    for (const std::string* pack : {&original, &speedfix}) {
+        const float walk = pack == &original ? 1.0f : 0.5f;
+        int changed = 0;
+        std::string why;
+        const std::string out = nookkit::set_pack_number(*pack, kFile, kKey, 100.0, &changed, &why);
+        CHECK(changed == 2 && why == kFile && out.size() == pack->size());
+        // Exactly the file the parameters would be written as with 100, the rest of the pack as it was.
+        CHECK(nookkit::sarc_file(out, kFile) == byml::write(player_params(100.0f, walk), false, 4));
+        CHECK(nookkit::sarc_file(out, "Actor/Other.byml") == other_byml);
+        CHECK(nookkit::sarc_file(out, "Param/x.byml") == other_byml);
+        size_t differ = 0;
+        for (size_t k = 0; k < out.size(); k++) differ += out[k] != (*pack)[k];
+        CHECK(differ > 0 && differ <= 8);
+        // Twice is the same as once.
+        int again = 0;
+        CHECK(nookkit::set_pack_number(out, kFile, kKey, 100.0, &again, &why) == out && again == 2);
+    }
+
+    // Big endian, an older version, an integer value, another folder.
+    {
+        int changed = 0;
+        std::string why;
+        std::string pack = make_sarc({{kFile, byml::write(player_params(3.5f, 1.0f), true, 2)}}, 4);
+        std::string out = nookkit::set_pack_number(pack, kFile, kKey, 100.0, &changed, &why);
+        CHECK(changed == 2 && nookkit::sarc_file(out, kFile) == byml::write(player_params(100.0f, 1.0f), true, 2));
+        pack = make_sarc({{kFile, byml::write(player_params(3.0f, 1.0f, BymlNode::Int), false, 4)}}, 4);
+        out = nookkit::set_pack_number(pack, kFile, kKey, 100.0, &changed, &why);
+        CHECK(changed == 2 &&
+              nookkit::sarc_file(out, kFile) == byml::write(player_params(100.0f, 1.0f, BymlNode::Int), false, 4));
+        pack = make_sarc({{"Param/Actor/PlayerActor.byml", byml::write(player_params(3.5f, 1.0f), false, 4)}}, 4);
+        out = nookkit::set_pack_number(pack, kFile, kKey, 100.0, &changed, &why);
+        CHECK(changed == 2 && why == "Param/Actor/PlayerActor.byml");
+    }
+
+    // What it leaves alone, and says why: no such file, two candidates, no such key, a value that is no number.
+    {
+        int changed = 7;
+        std::string why;
+        const std::string params = byml::write(player_params(3.5f, 1.0f), false, 4);
+        CHECK(nookkit::set_pack_number(make_sarc({{"Actor/Other.byml", other_byml}}, 4), kFile, kKey, 100.0, &changed,
+                                       &why).empty() &&
+              changed == 0 && why == "no Actor/PlayerActor.byml in it");
+        CHECK(nookkit::set_pack_number(make_sarc({{"A/PlayerActor.byml", params}, {"B/PlayerActor.byml", params}}, 4),
+                                       kFile, kKey, 100.0, &changed, &why).empty());
+        BymlNode none = player_params(3.5f, 1.0f);
+        none.dict.erase(kKey);
+        none.dict["Phases"].arr[1].dict.erase(kKey);
+        CHECK(nookkit::set_pack_number(make_sarc({{kFile, byml::write(none, false, 4)}}, 4), kFile, kKey, 100.0,
+                                       &changed, &why).empty() &&
+              why == std::string(kFile) + ": the key is not there");
+        CHECK(nookkit::set_pack_number(make_sarc({{kFile, byml::write(player_params(0, 1.0f, BymlNode::String), false, 4)}}, 4),
+                                       kFile, kKey, 100.0, &changed, &why).empty() &&
+              why == std::string(kFile) + ": the key's values are not numbers");
+        CHECK(nookkit::set_pack_number("not a pack", kFile, kKey, 100.0, &changed, &why).empty());
+        // Cut short anywhere: read as far as it goes, never past its end.
+        for (size_t n = 0; n < params.size(); n++) {
+            std::string cut = params.substr(0, n);
+            nookkit::set_byml_number(cut, kKey, 100.0);
+            CHECK(cut.size() == n);
+        }
+    }
+    std::printf(failures ? "%d failures\n" : "nookkit selftest: ok\n", failures);
+    return failures != 0;
+}
+
 int main(int argc, char** argv) {
+    if (argc >= 2 && std::string(argv[1]) == "--selftest") return selftest();
     if (argc < 2) {
         std::printf("usage: nookkit_test <romfs> [<bcsv> <byml>]\n"
+                    "       nookkit_test --selftest\n"
                     "       nookkit_test --verify <romfs> <NookKit folder> <binary mod romfs>\n");
         return 2;
     }

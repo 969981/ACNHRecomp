@@ -591,6 +591,11 @@ bool ptbr_installed() {
     return fs::is_directory(fs::u8path(plat::data_root() + "/mods/ptbr/romfs"), ec);
 }
 
+bool vi_installed() {
+    std::error_code ec;
+    return fs::is_directory(fs::u8path(plat::data_root() + "/mods/vi/romfs"), ec);
+}
+
 std::tm local_tm_from_unix(int64_t t) {
     time_t tt = time_t(t);
     std::tm tm{};
@@ -670,7 +675,8 @@ void page_game() {
                      {"es-419", "Español (Latinoamérica)"}, {"fr", "Français"},   {"fr-CA", "Français (Canada)"},
                      {"de", "Deutsch"},             {"it", "Italiano"},         {"nl", "Nederlands"},
                      {"ru", "Русский"},             {"ja", "日本語"},            {"ko", "한국어"},
-                     {"zh-CN", "简体中文"},          {"zh-TW", "繁體中文"},       {"pt-BR", tr("game.language.ptbr")}};
+                     {"zh-CN", "简体中文"},          {"zh-TW", "繁體中文"},       {"pt-BR", tr("game.language.ptbr")},
+                     {"vi", "Tiếng Việt"}};
     row("game.language", "game.language.desc", [&](float w) { combo("game.language", "auto", langs, w); });
     if (config_get("game.language") == "pt-BR") {
         ImGui::PushTextWrapPos(0);
@@ -679,10 +685,18 @@ void page_game() {
         ImGui::PopTextWrapPos();
         ImGui::Dummy(ImVec2(0, 6 * g_scale));
     }
+    if (config_get("game.language") == "vi") {
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextColored(ImVec4(0.35f, 0.55f, 0.35f, 1), "%s",
+                           tr(vi_installed() ? "game.language.vi_note" : "game.language.vi_missing"));
+        ImGui::PopTextWrapPos();
+        ImGui::Dummy(ImVec2(0, 6 * g_scale));
+    }
     Choices ui_langs = {{"auto", tr("common.auto")}};
     for (const UiLanguage& l : ui_languages()) ui_langs.push_back({l.code, l.native_name});
     row("ui.language", "ui.language.desc", [&](float w) { combo("ui.language", "auto", ui_langs, w); });
     row("video.show_fps", "video.show_fps.desc", [&](float w) { toggle("video.show_fps", config_show_fps(), w); });
+    row("game.river_jump", "game.river_jump.desc", [&](float w) { toggle("game.river_jump", false, w); });
 
     section("game.section.time");
     row("game.time_travel.sync", "game.time_travel.sync.desc", [&](float w) { toggle("game.time_travel_enabled", true, w); });
@@ -1476,6 +1490,7 @@ void page_controls() {
             [&](float w) { slider("input.hd_haptics_strength", 10, 200, 100, "%d%%", w); });
     row("controls.background", "controls.background.desc", [&](float w) { toggle("input.background", false, w); });
     row("controls.hide_mouse", "controls.hide_mouse.desc", [&](float w) { toggle("input.hide_mouse", true, w); });
+    row("controls.party_play", "controls.party_play.desc", [&](float w) { toggle("input.party_play", true, w); });
 #endif
     row("controls.deadzone", nullptr, [&](float w) { slider("input.deadzone", 5, 50, 24, "%d%%", w); });
 #if defined(__ANDROID__)
@@ -1618,6 +1633,7 @@ void players_section(float bw) {
     ImGui::Dummy(ImVec2(0, 6 * g_scale));
     ImGui::TextUnformatted(tr("saves.players"));
     ImGui::TextWrapped("%s", tr("saves.players.desc"));
+    ImGui::TextWrapped("%s", tr("saves.players.islands"));  // the launcher's save profiles swap islands, not players
     const auto all = users_all();
     for (const UserInfo& u : all) {
         const bool is_now = u.lo == now.lo && u.hi == now.hi, is_next = u.lo == next.lo && u.hi == next.hi;
