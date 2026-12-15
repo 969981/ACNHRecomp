@@ -88,6 +88,7 @@ std::string g_root;
 std::atomic<ANativeWindow*> g_window{nullptr};
 std::atomic<uint64_t> g_window_gen{0};  // bumped for every new window
 std::atomic<bool> g_visible{false};
+std::atomic<bool> g_resumed{true};  // between APP_CMD_RESUME and APP_CMD_PAUSE (the second screen's panel)
 std::atomic<uint64_t> g_shown_count{0};  // window_shown_count
 
 // This thread's JNIEnv: attached for the scope when it was not already, and detached again at its end. A thread that
@@ -1418,6 +1419,7 @@ void on_cmd(android_app* app, int32_t cmd) {
             input_lost();
             thermal_pause(true);  // and the phone gets the system's clock caps back
             nx::game_clock_save();  // a faster clock's gained time: Android may end the app from the background
+            g_resumed = false;  // the second screen's panel goes away with the game (android_main)
             nx::nvn::pipeline_cache_save();  // and the shaders this session compiled
             break;
         case APP_CMD_RESUME:
@@ -1426,6 +1428,7 @@ void on_cmd(android_app* app, int32_t cmd) {
             audio_pause(false);
             rumble_resumed(true);
             thermal_pause(false);
+            g_resumed = true;
             break;
     }
 }
@@ -1477,7 +1480,8 @@ void hide_system_bars(JNIEnv* env, jobject activity) {
 // into the settings screen's input queue (ui.cpp).
 jobject g_text_view = nullptr;  // UI thread only: a global reference, dropped with its activity
 jmethodID g_text_show = nullptr, g_text_hide = nullptr;
-enum : char { kUiBars = 1, kUiKeyboardShow = 2, kUiKeyboardHide = 3 };  // the bytes of the UI thread's pipe
+// The bytes of the UI thread's pipe
+enum : char { kUiBars = 1, kUiKeyboardShow = 2, kUiKeyboardHide = 3, kUiSecondScreenOn = 4, kUiSecondScreenOff = 5 };
 
 void JNICALL text_typed(JNIEnv* env, jclass, jbyteArray utf8) {
     const jsize n = utf8 ? env->GetArrayLength(utf8) : 0;
@@ -1560,13 +1564,16 @@ int on_ui_request(int fd, int, void*) {
     ssize_t n;
     bool bars = false;
     char keyboard = 0;  // the last keyboard request read: show or hide
+    char second = 0;    // the last second screen request read: on or off
     while ((n = read(fd, buf, sizeof buf)) > 0)
         for (ssize_t i = 0; i < n; i++) {
             if (buf[i] == kUiKeyboardShow || buf[i] == kUiKeyboardHide) keyboard = buf[i];
+            else if (buf[i] == kUiSecondScreenOn || buf[i] == kUiSecondScreenOff) second = buf[i];
             else bars = true;
         }
     if (!g_activity) return 1;
     if (keyboard) soft_keyboard(g_activity->env, g_activity->clazz, keyboard == kUiKeyboardShow);
+    if (second) nx::plat::second_screen_ui(g_activity->env, g_activity->clazz, second == kUiSecondScreenOn);
     // The keyboard can bring the navigation bar up with it: hidden again once it has gone.
     if (bars || keyboard == kUiKeyboardHide) hide_system_bars(g_activity->env, g_activity->clazz);
     return 1;
@@ -1883,6 +1890,20 @@ extern "C" void android_main(android_app* app) {
                 nx::log("display: %d Hz", hz);
                 nx::plat::g_refresh_hz.store(hz, std::memory_order_relaxed);
                 nx::plat::g_shown_count++;
+            }
+        }
+        // Twice a second: the second screen's panel (SecondScreen.java), shown while its setting is on and the game is in
+        // front, put away otherwise. With the setting off (the default) nothing is ever asked of Java.
+        {
+            static bool second = false;
+            static uint64_t next_second_poll = 0;
+            if (const uint64_t now = monotonic_ns(); now >= next_second_poll) {
+                next_second_poll = now + 500'000'000;
+                const bool want = started && g_resumed && nx::config_get_bool("input.second_screen", false);
+                if (want != second) {
+                    second = want;
+                    ui_thread_request(want ? kUiSecondScreenOn : kUiSecondScreenOff);
+                }
             }
         }
         // Every 2 s: whether a game controller is connected (the touch controls hide while one is).

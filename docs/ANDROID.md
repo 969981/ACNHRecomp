@@ -138,6 +138,12 @@ Open **Project Dodo** on the phone. The first start takes a minute or two: shade
   also hide them for good. *Confirm / cancel buttons* (Settings > Controls) puts the game's A on its bottom button
   (Xbox layout), and on the touch controls too. The controller vibrates (*Vibration* in Settings > Controls), where
   Android can drive its motors; the phone itself does not.
+- **Second screen** (Settings > Controls, off by default): on a dual-screen handheld such as the AYN Thor, or with
+  another display connected, big buttons on that display for Pockets (X), Map (+), NookPhone (ZL), Reactions (ZR) and
+  the settings screen. They press the game's own buttons; nothing of the game is read. The panel never takes the
+  controller's focus from the game, follows the display when it comes, goes or turns off, and goes away while the app
+  is in the background. A TV or cast screen counts as another display too. The log says where it went
+  (`android: second screen:` lines). Not yet tried on a dual-screen device: reports are welcome (#80).
 - **Text fields** of the settings (the Online page's address and friend code) bring up the phone's keyboard; what
   is typed also shows at the top of the screen, above it.
 - **Settings**: the gear at the top centre (or Minus + Plus on a controller); drag a finger over a page to scroll

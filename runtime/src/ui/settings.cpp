@@ -1488,6 +1488,9 @@ void page_controls() {
     row("controls.touch_run", "controls.touch_run.desc", [&](float w) { toggle("input.touch_run", true, w); });
     row("controls.touch_stick_hide", "controls.touch_stick_hide.desc",
         [&](float w) { toggle("input.touch_stick_hide", false, w); });
+    // Dual-screen handhelds: the game's shortcuts on the other screen (SecondScreen.java), off by default.
+    row("controls.second_screen", "controls.second_screen.desc",
+        [&](float w) { toggle("input.second_screen", false, w); });
     if (plat::touch_group(0)) {
         row("controls.touch_rstick", "controls.touch_rstick.desc", [&](float w) {
             const ImVec2 d = ImGui::GetIO().DisplaySize;
