@@ -116,7 +116,11 @@ void game::after_init() {
     if (b && std::string_view(b->version) == "3.0.3") play_report_wait_install(main_base());
     else log("acnh: main is not 3.0.3's: the play report wait keeps its half-second sleeps");
     resource_sizes_install(*module_at(main_base()));
-    mods_load(b ? b->version : "unknown", main_base(), kModkitLibs, sizeof kModkitLibs / sizeof *kModkitLibs);
+    // Script mods know 3.0.3's main only (modkit/games/acnh: its classes' vtables, fields and functions)
+    if (b && std::string_view(b->version) == "3.0.3")
+        mods_load(b->version, main_base(), kModkitLibs, sizeof kModkitLibs / sizeof *kModkitLibs);
+    else
+        log("acnh: main is not 3.0.3's: script mods are not loaded");
 }
 void game::renderer_start() {}
 void game::first_frame() {}
