@@ -170,7 +170,7 @@ const Entry kEn[] = {
     {"online.join.no_answer", "No answer: check the address, that your friend has opened their airport, and that UDP and TCP port 11452 are allowed."},
     {"online.join.found", "Island found: {}. Talk to Orville to go there."},
     {"online.enabled.busy", "You are in a local play session: this can be changed when it ends."},
-    {"online.home.desc", "Rustendo, Nextendo or local play over your network (compatible with ldn_mitm)."},
+    {"online.home.desc", "Rustendo or local play over your network (compatible with ldn_mitm)."},
     {"online.enabled", "Local play over the network (ldn_mitm)"},
     {"online.show_ping", "Show ping"},
     {"online.rustendo.backup_upload", "Store Island Backups on the server"},
@@ -829,6 +829,7 @@ const Entry kPtBr[] = {
     {"online.error.last", "Último erro online: {}"},
     {"online.error.peer", "Você estava conectado à sua conta, mas o jogo não conseguiu se conectar diretamente ao outro jogador. A causa pode ser a rede de qualquer um dos dois ou o servidor: o código não diz qual. O que cada um pode tentar: jogar sem VPN ou usar outra rede. No Windows, veja também se o firewall não bloqueia o jogo na pasta atual (Segurança do Windows > Firewall > Permitir um aplicativo). Se continuar, envie os logs dos dois jogadores."},
     {"online.error.other", "Este código não é explicado aqui. Veja o status dos servidores abaixo e envie o seu log se continuar."},
+    {"online.home.desc", "Rustendo ou jogo local pela sua rede (compatível com ldn_mitm)."},
 };
 
 const Entry kEs[] = {
@@ -1109,6 +1110,7 @@ const Entry kEs[] = {
     {"online.error.last", "Último error en línea: {}"},
     {"online.error.peer", "Habías iniciado sesión, pero el juego no pudo conectarse directamente con el otro jugador. La causa puede ser la red de cualquiera de los dos o el servidor: el código no dice cuál. Lo que cada uno puede probar: jugar sin VPN o usar otra red. En Windows, comprueba también que el firewall no bloquee el juego en su carpeta actual (Seguridad de Windows > Firewall > Permitir una aplicación). Si continúa, envía los registros de ambos jugadores."},
     {"online.error.other", "Este código no se explica aquí. Mira el estado de los servidores más abajo y envía tu registro si continúa."},
+    {"online.home.desc", "Rustendo o juego local por tu red (compatible con ldn_mitm)."},
 };
 
 const Entry kFr[] = {

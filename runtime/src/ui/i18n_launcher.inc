@@ -25,8 +25,8 @@ const Entry kLauncherEn[] = {
     {"launcher.fullscreen", "Show the launcher in fullscreen"},
     {"launcher.update.newer", "{} is available"},
     {"launcher.update.latest", "this is the latest version"},
-    {"launcher.rebuild.popup", "The launcher was updated. You should rebuild your files with the Rebuild game button: new launcher versions bring game fixes that only reach the game after a rebuild."},
-    {"launcher.rebuild.notice", "Launcher updated: rebuild your files to get its game fixes"},
+    {"launcher.rebuild.popup", "The launcher was updated. Prepare your game folder again with the button below: new launcher versions bring game fixes that only reach the game once it is prepared again."},
+    {"launcher.rebuild.notice", "Launcher updated: prepare your game folder again to get its game fixes"},
     {"launcher.rebuild.later", "Later"},
     {"launcher.version", "Version in use: {}"},
     {"launcher.welcome.title", "Welcome!"},
@@ -313,7 +313,7 @@ const Entry kLauncherEn[] = {
     {"launcher.err.game_romfs", "This romfs/ is not Animal Crossing: New Horizons' (no Shader/ folder)"},
     {"launcher.stage.game", "Linking the game folder"},
     {"launcher.home.change_game", "Change game folder"},
-    {"launcher.home.rebuild_game", "Rebuild game"},
+    {"launcher.home.rebuild_game", "Prepare again"},
     {"launcher.home.rebuild_game.desc", "Prepare this folder again with this launcher's version: what changed is rebuilt, the rest is kept"},
     {"launcher.welcome.setup.desc", "Choose a game folder prepared by Project Dodo (or ACNHRecomp-Importer) from your own game. It is recompiled on this computer, once."},
     {"launcher.files.text", "Choose the prepared game folder with Browse…, let Search find it in your usual folders, or drag it onto its card. It is only read, never changed."},
@@ -445,8 +445,8 @@ const Entry kLauncherPtBr[] = {
     {"launcher.fullscreen", "Exibir o launcher em tela cheia"},
     {"launcher.update.newer", "a {} está disponível"},
     {"launcher.update.latest", "esta é a versão mais recente"},
-    {"launcher.rebuild.popup", "O launcher foi atualizado. Recompile seus arquivos com o botão Recompilar: novas versões do launcher trazem correções do jogo que só chegam a ele depois de recompilar."},
-    {"launcher.rebuild.notice", "Launcher atualizado: recompile seus arquivos para receber as correções do jogo"},
+    {"launcher.rebuild.popup", "O launcher foi atualizado. Prepare de novo a pasta do jogo com o botão abaixo: novas versões do launcher trazem correções do jogo que só chegam a ele depois de prepará-lo de novo."},
+    {"launcher.rebuild.notice", "Launcher atualizado: prepare de novo a pasta do jogo para receber as correções do jogo"},
     {"launcher.rebuild.later", "Depois"},
     {"launcher.version", "Versão em uso: {}"},
     {"launcher.welcome.title", "Boas-vindas!"},
@@ -827,6 +827,7 @@ const Entry kLauncherPtBr[] = {
     {"prepare.dlc.no_model", "{} não tem os arquivos do Happy Home Paradise: escolha a pasta que tem a pasta Model logo dentro dela"},
     {"prepare.dlc.left_out", "{} não tem os arquivos do Happy Home Paradise logo dentro dela (falta a pasta Model), por isso não é usada como o conteúdo adicional (os arquivos dela não são apagados). Se a pasta do jogo não tiver outra cópia dele, escolha de novo o RomFS do conteúdo adicional"},
     {"prepare.dlc.summary", "Conteúdo adicional {}: {} arquivos, {}"},
+    {"launcher.home.rebuild_game", "Preparar de novo"},
 };
 
 const Entry kLauncherEs[] = {
@@ -869,8 +870,8 @@ const Entry kLauncherEs[] = {
     {"launcher.fullscreen", "Mostrar el launcher en pantalla completa"},
     {"launcher.update.newer", "la {} está disponible"},
     {"launcher.update.latest", "es la versión más reciente"},
-    {"launcher.rebuild.popup", "El launcher se actualizó. Deberías recompilar tus archivos con el botón Recompilar: las nuevas versiones del launcher traen correcciones del juego que solo llegan a él tras recompilar."},
-    {"launcher.rebuild.notice", "Launcher actualizado: recompila tus archivos para recibir las correcciones del juego"},
+    {"launcher.rebuild.popup", "El launcher se actualizó. Prepara de nuevo la carpeta del juego con el botón de abajo: las nuevas versiones del launcher traen correcciones del juego que solo llegan a él tras prepararlo de nuevo."},
+    {"launcher.rebuild.notice", "Launcher actualizado: prepara de nuevo la carpeta del juego para recibir las correcciones del juego"},
     {"launcher.rebuild.later", "Más tarde"},
     {"launcher.version", "Versión en uso: {}"},
     {"launcher.welcome.title", "¡Te damos la bienvenida!"},
@@ -1250,6 +1251,7 @@ const Entry kLauncherEs[] = {
     {"prepare.dlc.no_model", "{} no tiene los archivos de Happy Home Paradise: elige la carpeta que tiene la carpeta Model directamente dentro"},
     {"prepare.dlc.left_out", "{} no tiene los archivos de Happy Home Paradise directamente dentro (falta la carpeta Model), así que no se usa como contenido adicional (sus archivos no se borran). Si la carpeta del juego no tiene otra copia, vuelve a elegir el RomFS del contenido adicional"},
     {"prepare.dlc.summary", "Contenido adicional {}: {} archivos, {}"},
+    {"launcher.home.rebuild_game", "Preparar de nuevo"},
 };
 
 const Entry kLauncherFr[] = {
