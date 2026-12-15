@@ -44,8 +44,10 @@ int main() {
     uint8_t other[16];
     std::memcpy(other, kUuid, 16), other[15] ^= 1;
     check(!valid(blob(), 0x13b5, 0x70, other), "wrong UUID");
-    check(valid(blob(32, 1, nx::nvn::kPipelineCacheMaxBytes)), "exactly at the cap");
-    check(!valid(blob(32, 1, nx::nvn::kPipelineCacheMaxBytes + 1)), "over the cap");
+    // Only the header is read: a short buffer stands for one of the cap's size (no 512 MiB allocation).
+    const std::vector<uint8_t> h = blob(32, 1, 32);
+    check(pipeline_cache_blob_valid(h.data(), nx::nvn::kPipelineCacheMaxBytes, 0x13b5, 0x70, kUuid), "exactly at the cap");
+    check(!pipeline_cache_blob_valid(h.data(), nx::nvn::kPipelineCacheMaxBytes + 1, 0x13b5, 0x70, kUuid), "over the cap");
     if (!g_failed) std::printf("pipeline_cache_blob_test: all passed\n");
     return g_failed ? 1 : 0;
 }
