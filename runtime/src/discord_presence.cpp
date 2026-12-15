@@ -41,6 +41,7 @@
 
 #include "config.h"
 #include "discord_join.h"
+#include "online_flows.h"
 #include "hle_ldn.h"
 #include "rustendo.h"
 #include "ui/i18n.h"
@@ -304,6 +305,11 @@ void on_join(const std::string& event) {
     const OnlineHost h = online_host();
     switch (discord::check_join(secret, discord::join_network(), rustendo::signed_in(), join_busy(h, ldn_net_up()))) {
     case discord::JoinCheck::Ok:
+        if (!online_flows_served()) {  // discord.join private and auto-open off: no PH_Online this run
+            log("discord: a join, with Discord joins off");
+            ui::ui_notice(tr("discord.join.off"), 8);
+            return;
+        }
         log("discord: joining a friend's island");
         g_joined = *discord::parse_secret(secret);
         online_post_join(g_joined.code);

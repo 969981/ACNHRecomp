@@ -92,7 +92,9 @@ int main(int argc, char** argv) {
     io.ConfigNavMoveSetMousePos = false;
     ImGui_ImplSDL3_InitForSDLRenderer(window, renderer);
     ImGui_ImplSDLRenderer3_Init(renderer);
-    register_discord_url(nx::discord::kClientId);
+    // Not under RecompLauncher: the handler would start this launcher without its game folder, so a join would be lost
+    // (RecompLauncher players join from a running game).
+    if (!updated_elsewhere()) register_discord_url(nx::discord::kClientId);
     pages_init(window, discord_join);
     nx::ui::theme_set_embedded_fonts(kNunito_700, int(sizeof kNunito_700), kFredoka_600, int(sizeof kFredoka_600));
     nx::ui::theme_set_embedded_icons(kLucide_launcher, int(sizeof kLucide_launcher));

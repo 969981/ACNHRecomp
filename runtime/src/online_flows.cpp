@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
 
 #include <nx/runtime.h>
 
@@ -62,6 +63,17 @@ std::string add_online_flow_info(std::string_view info_table) {
 }
 
 void install_online_flows(std::map<std::string, int64_t>& growth) {
+    // Only for a player who asked for them (discord.join invite or public, online.auto_open): they change a system
+    // flows' table of the game, so the others' game keeps the original.
+    // (config.cpp: NX_DISCORD_JOINS, NX_AUTO_OPEN)
+    auto on = [](const char* name) {
+        const char* v = std::getenv(name);
+        return v && v[0] == '1';
+    };
+    if (!on("NX_DISCORD_JOINS") && !on("NX_AUTO_OPEN")) {
+        log("online: Discord joins and opening the gate automatically are off: our flows aren't served");
+        return;
+    }
     const std::string table = read_game_file(kInfo);
     std::string patched = add_online_flow_info(table);
     if (patched.empty()) {

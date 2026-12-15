@@ -17,7 +17,8 @@ std::vector<std::string> romfs_mod_roots();
 
 // Reads the patches of every enabled mod and serves the files they change, patched, as virtual files (with the
 // ResourceSizeTable raised to fit them where resource_sizes_hooked is not set), then the settings that change a parameter
-// (game.river_jump). Once, when the RomFS mounts; nothing when no mod has patches and no such setting is on.
+// (game.river_jump); our online flows when Discord joins or auto-open are on (online_flows.cpp). Once, when the RomFS
+// mounts; nothing when no mod has patches and none of those settings is on.
 void nookkit_install();
 
 // Records in `growth` (ResourceSizeTable name -> bytes to add) a served file that grew from `before` to `after` bytes

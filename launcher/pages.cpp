@@ -4060,11 +4060,11 @@ void page_settings() {
             li.save();
             if (check) update_check_start();
         }
-        bool quick = li.get("launcher.quick_play", "0") == "1";
-        if (on_off_row(tr("launcher.quick_play"), tr("launcher.quick_play.desc"), &quick)) {
-            li.set("launcher.quick_play", quick ? "1" : "0");
-            if (!li.save()) toast(tr("launcher.settings.save_failed"));
-        }
+    }
+    bool quick = li.get("launcher.quick_play", "0") == "1";  // in any launcher, RecompLauncher's too (README)
+    if (on_off_row(tr("launcher.quick_play"), tr("launcher.quick_play.desc"), &quick)) {
+        li.set("launcher.quick_play", quick ? "1" : "0");
+        if (!li.save()) toast(tr("launcher.settings.save_failed"));
     }
     bool store_on = store::enabled();  // the Mod Store (launcher.store; its list: launcher.store_index_url)
     if (on_off_row(tr("launcher.store.setting"), nullptr, &store_on)) {

@@ -3289,7 +3289,6 @@ const Entry kLauncherVi[] = {
     {"launcher.status.game_missing", "Chưa chọn thư mục nào. Bạn cũng có thể kéo thư mục vào thẻ này."},
     {"launcher.ok.game", "Animal Crossing: New Horizons {}"},
     {"launcher.game.addons", " · nội dung bổ sung: {}"},
-    {"launcher.warn.game_version", "Phiên bản mà dự án chưa nhận diện: trò chơi vẫn chạy nguyên bản, không có các bản vá (60 FPS, màn hình rộng, chuột)"},
     {"launcher.err.not_folder", "Đây không phải là một thư mục"},
     {"launcher.err.game_layout", "Thư mục này không có exefs/ và romfs/: hãy chọn thư mục chứa cả hai"},
     {"launcher.err.game_exefs", "Thiếu exefs/{} hoặc tệp đó không phải tệp thực thi của trò chơi"},

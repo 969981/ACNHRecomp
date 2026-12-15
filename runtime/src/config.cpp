@@ -121,6 +121,8 @@ std::string game_language(const std::string& v) {
     if (v == "vi") return "nl";
     return v;
 }
+// Discord joins (discord.join invite or public): our online flows are served at the next start (online_flows.cpp)
+std::string joins_on(const std::string& v) { return v == "invite" || v == "public" ? "1" : ""; }
 std::string handheld(const std::string& v) { return v == "handheld" ? "1" : "0"; }
 std::string fsr(const std::string& v) { return v == "fsr" ? "1" : "0"; }
 std::string fps_cap(const std::string& v) { return v == "30" ? "30" : ""; }
@@ -149,6 +151,8 @@ std::string fsr_sharpness(const std::string& v) {
 const Mapping kMappings[] = {
     {"game.language", "NX_LANGUAGE", game_language, true},
     {"game.river_jump", "NX_RIVER_JUMP", on_off, true},  // read when the RomFS mounts (nookkit.cpp, install_river_jump)
+    {"discord.join", "NX_DISCORD_JOINS", joins_on, true},  // read when the RomFS mounts (online_flows.cpp)
+    {"online.auto_open", "NX_AUTO_OPEN", on_off, true},    // the same
     {"video.fullscreen", "NX_FULLSCREEN", on_off, false},
     {"video.show_fps", "NX_SHOW_FPS", on_off, false},
     {"video.window", "NX_RESOLUTION", auto_empty, true},
