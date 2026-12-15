@@ -46,7 +46,7 @@ bool binds_bound(const State& s, const Cmd& c, const CmdList& list) {
             return std::memcmp(now, c.f, sizeof now) == 0;
         }
         case Cmd::SetPolygonOffsetClamp: {
-            const float now[3] = {s.bias_factor, s.bias_units, s.bias_clamp};
+            const float now[3] = {s.polygon_offset.factor, s.polygon_offset.units, s.polygon_offset.clamp};
             return std::memcmp(now, c.f, sizeof now) == 0;
         }
         case Cmd::SetDepthClamp: return s.depth_clamp == (c.n != 0);
