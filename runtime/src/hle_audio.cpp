@@ -298,6 +298,7 @@ std::shared_ptr<EventState> g_audio_frame = std::make_shared<EventState>();
 
 std::mutex g_renderers_lock;
 std::vector<uint64_t> g_renderers;  // AudioRendererImpl*
+std::vector<std::pair<uint64_t, uint64_t>> g_renderer_handles;  // the AudioRendererHandle's value, its impl
 
 bool renderer_running() {
     std::lock_guard lk(g_renderers_lock);
@@ -635,6 +636,10 @@ void audio_render_thread(CPU& c) {
             std::memcpy(saved, c.x, sizeof saved);
             c.x[0] = impl;
             std::lock_guard lk(g_render_system);
+            {  // closed since the list was copied (CloseAudioRenderer): its memory is the game's again
+                std::lock_guard rk(g_renderers_lock);
+                if (std::find(g_renderers.begin(), g_renderers.end(), impl) == g_renderers.end()) continue;
+            }
             call(c, execute_rendering());
             last_rc = c.x[0];
             std::memcpy(c.x, saved, sizeof saved);
@@ -717,6 +722,7 @@ void OpenAudioRenderer(CPU& c) {
     {
         std::lock_guard lk(g_renderers_lock);
         g_renderers.push_back(impl);
+        g_renderer_handles.emplace_back(ld<uint64_t>(handle), impl);
     }
     static bool started = false;
     if (!started) {
@@ -724,6 +730,31 @@ void OpenAudioRenderer(CPU& c) {
         start_render_thread(c);
     }
     c.x[0] = rc;
+}
+
+// CloseAudioRenderer(AudioRendererHandle): the renderer leaves the render thread's list before the game frees it, and
+// while no frame renders: it was rendered every 5 ms after it was closed and freed (#126: the game closed when the
+// island's SNES game was quit). The handle comes by value (or, as some ABIs pass a larger one, by address).
+void CloseAudioRenderer(CPU& c) {
+    static uint64_t real = find_symbol("_ZN2nn5audio18CloseAudioRendererENS0_19AudioRendererHandleE");
+    const uint64_t arg = c.x[0];
+    uint64_t impl = 0;
+    {
+        std::lock_guard lk(g_render_system);  // no frame is being rendered, and none starts until it's gone
+        std::lock_guard rk(g_renderers_lock);
+        for (auto it = g_renderer_handles.begin(); it != g_renderer_handles.end(); ++it) {
+            const bool by_address = arg >= kModuleBase && arg < kKernelBase + kKernelSize && (arg & 7) == 0 &&
+                                    ld<uint64_t>(arg) == it->first;
+            if (it->first == arg || by_address) {
+                impl = it->second;
+                g_renderer_handles.erase(it);
+                break;
+            }
+        }
+        if (impl) g_renderers.erase(std::remove(g_renderers.begin(), g_renderers.end(), impl), g_renderers.end());
+    }
+    log("audio: renderer closed, impl %llx%s", (unsigned long long)impl, impl ? "" : " (not one of ours)");
+    if (real) call(c, real);
 }
 
 // The audio device (output) side: one stereo output that never changes.
@@ -787,6 +818,7 @@ NX_HLE("_ZN2nn5audio11OpenAudioInEPNS0_7AudioInEPKcRKNS0_16AudioInParameterE", a
 NX_HLE("_ZN2nn5audio26InitializeAudioInParameterEPNS0_16AudioInParameterE", zero);
 NX_HLE("_ZN2nn5audio32CreateAudioRendererManagerByHipcEv", CreateAudioRendererManagerByHipc);
 NX_HLE("_ZN2nn5audio17OpenAudioRendererEPNS0_19AudioRendererHandleEPNS_2os11SystemEventERKNS0_22AudioRendererParameterEPvm", OpenAudioRenderer);
+NX_HLE("_ZN2nn5audio18CloseAudioRendererENS0_19AudioRendererHandleE", CloseAudioRenderer);
 NX_HLE("__audio_render_thread", audio_render_thread);
 NX_HLE("_ZN2nn5audio3dsp20CommandListProcessor7ProcessEv", CommandListProcessorProcess);
 NX_HLE("_ZN2nn5audio6server17AudioRenderSystem6UpdateEPvmS3_mPKvm", AudioRenderSystemUpdate);
