@@ -70,7 +70,9 @@ void zero_copy_pool(MemoryPool& p) {
         const char* e = std::getenv("NX_ZERO_COPY_FLAGS");
         return e ? unsigned(std::strtoul(e, nullptr, 16)) : 4u;
     }();
-    if (!wanted() || !p.memory || !p.size || !(p.flags & only) || (p.flags & 0x309) || !vk_device()) return;
+    // vk_device() first: wanted() asks the GPU's vendor, and the first pools come before Vulkan is set up (#138: a
+    // null call, a crash at boot on every Android device).
+    if (!vk_device() || !wanted() || !p.memory || !p.size || !(p.flags & only) || (p.flags & 0x309)) return;
     const long page = sysconf(_SC_PAGESIZE);
     if (p.memory % page || p.size % page) return;
     static int logged = 0;
