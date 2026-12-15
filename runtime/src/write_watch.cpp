@@ -102,18 +102,29 @@ bool write_watch_take(uint64_t addr, uint64_t* lo, uint64_t* hi) {
     return true;
 }
 
-bool write_watch_fault(void* at) {
-    uint64_t a = reinterpret_cast<uint64_t>(at);
+// Marks the page written in every watch that covers it; false when none does.
+static bool record_write(uint64_t a, uint64_t page) {
     bool hit = false;
-    uint64_t page = a & ~(page_size() - 1);
     for (Watch& w : g_watches)
         if (w.addr && a >= w.begin && a < w.end) {
             for (uint64_t cur = w.lo; page < cur && !w.lo.compare_exchange_weak(cur, page);) {}
             for (uint64_t cur = w.hi; page + page_size() > cur && !w.hi.compare_exchange_weak(cur, page + page_size());) {}
             w.written = true, hit = true;
         }
-    if (hit) mprotect(reinterpret_cast<void*>(a & ~(page_size() - 1)), page_size(), PROT_READ | PROT_WRITE);
     return hit;
+}
+
+bool write_watch_fault(void* at) {
+    uint64_t a = reinterpret_cast<uint64_t>(at);
+    uint64_t page = a & ~(page_size() - 1);
+    if (!record_write(a, page)) return false;
+    mprotect(reinterpret_cast<void*>(page), page_size(), PROT_READ | PROT_WRITE);
+    // A take on another thread between the record above and the mprotect has consumed the record and re-protected the
+    // range, and the mprotect then opened the page again: writable with nothing pending, so the next writes do not
+    // fault and the next take says unchanged. Recorded again now that the page is open, a take that overlapped the
+    // open still finds the write (one that comes after this re-arms the page as usual).
+    record_write(a, page);
+    return true;
 }
 #else
 // Windows: the guest's ranges are reserved with MEM_WRITE_WATCH (platform_win.cpp), so the kernel keeps which pages
