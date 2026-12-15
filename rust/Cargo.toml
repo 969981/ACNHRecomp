@@ -1,0 +1,27 @@
+# Project Dodo's Rust code (README "Rust"): one static library, dodo_rs, that the player links through a small C ABI
+# (include/dodo_rs.h). Built by CMake (rust/rust.cmake) for the C++ build's own target; `cargo test` runs its tests.
+[workspace]
+members = ["dodo_rs"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+license = "MIT"
+
+# The library goes into the player: optimized as the C++ is (Release), one codegen unit and LTO so that the C ABI's
+# entry points inline what they call. Panics unwind so that the entry points can catch them (ffi.rs) and hand the work
+# back to the C++ code instead of taking the game down.
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "unwind"
+debug = false
+incremental = false
+
+# The tests run the same code paths as the release library (overflow checks on: a wrapped integer is a test failure).
+[profile.test]
+opt-level = 2
+overflow-checks = true

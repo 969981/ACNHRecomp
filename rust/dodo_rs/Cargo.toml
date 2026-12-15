@@ -1,0 +1,17 @@
+[package]
+name = "dodo_rs"
+description = "Project Dodo's runtime pieces in Rust: texture untiling, ASTC and BC decoding, over a thread pool"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+# staticlib: what the player links (rust/rust.cmake); rlib: for the crate's own tests and tools.
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+# Data parallelism over a work-stealing pool (MIT OR Apache-2.0). Its own dependencies: rayon-core, crossbeam-deque,
+# crossbeam-epoch, crossbeam-utils, either (all MIT OR Apache-2.0).
+rayon = "1.10"

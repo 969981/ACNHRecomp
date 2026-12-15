@@ -32,3 +32,4 @@ refs/
 /gen/
 /build/
 .DS_Store
+/rust/target/
