@@ -14,6 +14,7 @@
 #include <unordered_set>
 
 #include "nvn_pipeline.h"
+#include "nvn_pipeline_cache_blob.h"
 #include "nvn_vk.h"
 #include "platform.h"
 #include "save_storage.h"
@@ -59,8 +60,16 @@ VkPipelineCache pipeline_cache() {
         plat::fseek64(f, 0, SEEK_END);
         int64_t n = plat::ftell64(f);
         plat::fseek64(f, 0, SEEK_SET);
-        if (n > 0) data.resize(size_t(n)), data.resize(std::fread(data.data(), 1, data.size(), f));
+        if (n > 0 && uint64_t(n) <= kPipelineCacheMaxBytes)
+            data.resize(size_t(n)), data.resize(std::fread(data.data(), 1, data.size(), f));
         std::fclose(f);
+    }
+    // Checked before the driver sees it: some Mali and Adreno drivers don't survive a cut or stale blob (#139).
+    const bool fits = data.empty() || pipeline_cache_blob_valid(data.data(), data.size(), p.vendorID, p.deviceID,
+                                                                p.pipelineCacheUUID);
+    if (!fits) {
+        log("nvn/vk: pipeline cache %s isn't this driver's or is damaged: starting empty", g_path.c_str());
+        data.clear();
     }
     VkPipelineCacheCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
     ci.initialDataSize = data.size();
