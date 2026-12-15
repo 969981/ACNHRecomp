@@ -3,6 +3,12 @@
 // also uses some of the settings screen's keys (common.*, game.language, video.*).
 
 const Entry kLauncherEn[] = {
+    {"launcher.quit", "Quit"},
+    {"launcher.language", "Launcher language"},
+    {"launcher.language.desc", "The language of the launcher's menus. The game's own is under Game language."},
+    {"launcher.settings.launcher", "Launcher"},
+    {"launcher.home.start_over.desc", "Choose the game's files and build it again from the start."},
+    {"launcher.online.account", "Rustendo account"},
     {"launcher.cpu_unsupported", "This computer's processor lacks {}, which the game needs: it runs on 64-bit processors with SSE4.2 (Intel Core 1st generation, AMD FX or newer)"},
     {"launcher.home.desktop", "Create Desktop Shortcut"},
     {"launcher.home.desktop.desc", "A shortcut with the icon on the desktop and in the start menu"},
@@ -406,6 +412,12 @@ const Entry kLauncherEn[] = {
 };
 
 const Entry kLauncherPtBr[] = {
+    {"launcher.quit", "Sair"},
+    {"launcher.language", "Idioma do launcher"},
+    {"launcher.language.desc", "O idioma dos menus do launcher. O do jogo fica em Idioma do jogo."},
+    {"launcher.settings.launcher", "Launcher"},
+    {"launcher.home.start_over.desc", "Escolha os arquivos do jogo e monte-o de novo desde o início."},
+    {"launcher.online.account", "Conta Rustendo"},
     {"launcher.credits", "Créditos"},
     {"launcher.credits.text", "Quem criou e contribuiu com o Project Dodo, e os projetos em que ele se apoia."},
     {"launcher.credits.contributors", "Colaboradores"},
@@ -827,10 +839,19 @@ const Entry kLauncherPtBr[] = {
     {"prepare.dlc.no_model", "{} não tem os arquivos do Happy Home Paradise: escolha a pasta que tem a pasta Model logo dentro dela"},
     {"prepare.dlc.left_out", "{} não tem os arquivos do Happy Home Paradise logo dentro dela (falta a pasta Model), por isso não é usada como o conteúdo adicional (os arquivos dela não são apagados). Se a pasta do jogo não tiver outra cópia dele, escolha de novo o RomFS do conteúdo adicional"},
     {"prepare.dlc.summary", "Conteúdo adicional {}: {} arquivos, {}"},
+    {"launcher.settings.precompile", "Montar o cache de shaders antes de jogar"},
+    {"launcher.settings.precompile.desc", "Compila todos os shaders para a sua placa de vídeo antes de o jogo começar: a primeira vez demora, depois o jogo roda sem travadas de compilação."},
     {"launcher.home.rebuild_game", "Preparar de novo"},
+    {"launcher.home.rebuild_game.desc", "Prepara esta pasta de novo com a versão deste launcher: o que mudou é refeito, o resto é mantido"},
 };
 
 const Entry kLauncherEs[] = {
+    {"launcher.quit", "Salir"},
+    {"launcher.language", "Idioma del launcher"},
+    {"launcher.language.desc", "El idioma de los menús del launcher. El del juego está en Idioma del juego."},
+    {"launcher.settings.launcher", "Launcher"},
+    {"launcher.home.start_over.desc", "Elige los archivos del juego y vuelve a compilarlo desde el principio."},
+    {"launcher.online.account", "Cuenta de Rustendo"},
     {"launcher.credits", "Créditos"},
     {"launcher.credits.text", "Quienes crearon y contribuyeron a Project Dodo, y los proyectos en los que se apoya."},
     {"launcher.credits.contributors", "Colaboradores"},
@@ -1251,10 +1272,19 @@ const Entry kLauncherEs[] = {
     {"prepare.dlc.no_model", "{} no tiene los archivos de Happy Home Paradise: elige la carpeta que tiene la carpeta Model directamente dentro"},
     {"prepare.dlc.left_out", "{} no tiene los archivos de Happy Home Paradise directamente dentro (falta la carpeta Model), así que no se usa como contenido adicional (sus archivos no se borran). Si la carpeta del juego no tiene otra copia, vuelve a elegir el RomFS del contenido adicional"},
     {"prepare.dlc.summary", "Contenido adicional {}: {} archivos, {}"},
+    {"launcher.settings.precompile", "Preparar la caché de shaders antes de jugar"},
+    {"launcher.settings.precompile.desc", "Compila todos los shaders para tu tarjeta gráfica antes de que empiece el juego: la primera vez tarda, y luego el juego va sin tirones de compilación."},
     {"launcher.home.rebuild_game", "Preparar de nuevo"},
+    {"launcher.home.rebuild_game.desc", "Prepara esta carpeta de nuevo con la versión de este launcher: lo que cambió se rehace, el resto se conserva"},
 };
 
 const Entry kLauncherFr[] = {
+    {"launcher.quit", "Quitter"},
+    {"launcher.language", "Langue du lanceur"},
+    {"launcher.language.desc", "La langue des menus du lanceur. Celle du jeu est dans Langue du jeu."},
+    {"launcher.settings.launcher", "Lanceur"},
+    {"launcher.home.start_over.desc", "Choisissez les fichiers du jeu et recompilez-le depuis le début."},
+    {"launcher.online.account", "Compte Rustendo"},
     {"launcher.cpu_unsupported", "Le processeur de cet ordinateur ne prend pas en charge {}, nécessaire au jeu : il fonctionne sur les processeurs 64 bits avec SSE4.2 (Intel Core de 1re génération, AMD FX ou plus récent)"},
     {"launcher.fullscreen", "Afficher le lanceur en plein écran"},
     {"launcher.welcome.title", "Bienvenue !"},
@@ -1447,6 +1477,12 @@ const Entry kLauncherFr[] = {
 };
 
 const Entry kLauncherDe[] = {
+    {"launcher.quit", "Beenden"},
+    {"launcher.language", "Sprache des Launchers"},
+    {"launcher.language.desc", "Die Sprache der Launcher-Menüs. Die des Spiels steht unter Spielsprache."},
+    {"launcher.settings.launcher", "Launcher"},
+    {"launcher.home.start_over.desc", "Wähle die Spieldateien und baue das Spiel von vorn neu."},
+    {"launcher.online.account", "Rustendo-Konto"},
     {"launcher.cpu_unsupported", "Der Prozessor dieses Computers unterstützt kein {}, das das Spiel benötigt: Es läuft auf 64-Bit-Prozessoren mit SSE4.2 (Intel Core 1. Generation, AMD FX oder neuer)"},
     {"launcher.fullscreen", "Launcher im Vollbild anzeigen"},
     {"launcher.welcome.title", "Willkommen!"},
@@ -1639,6 +1675,12 @@ const Entry kLauncherDe[] = {
 };
 
 const Entry kLauncherIt[] = {
+    {"launcher.quit", "Esci"},
+    {"launcher.language", "Lingua del launcher"},
+    {"launcher.language.desc", "La lingua dei menu del launcher. Quella del gioco è in Lingua del gioco."},
+    {"launcher.settings.launcher", "Launcher"},
+    {"launcher.home.start_over.desc", "Scegli i file del gioco e ricompilalo dall'inizio."},
+    {"launcher.online.account", "Account Rustendo"},
     {"launcher.cpu_unsupported", "Il processore di questo computer non supporta {}, necessario al gioco: funziona sui processori a 64 bit con SSE4.2 (Intel Core di 1ª generazione, AMD FX o successivi)"},
     {"launcher.fullscreen", "Mostra il launcher a schermo intero"},
     {"launcher.welcome.title", "Benvenuto!"},
@@ -1831,6 +1873,12 @@ const Entry kLauncherIt[] = {
 };
 
 const Entry kLauncherNl[] = {
+    {"launcher.quit", "Afsluiten"},
+    {"launcher.language", "Taal van de launcher"},
+    {"launcher.language.desc", "De taal van de menu's van de launcher. Die van het spel staat bij Speltaal."},
+    {"launcher.settings.launcher", "Launcher"},
+    {"launcher.home.start_over.desc", "Kies de bestanden van het spel en bouw het opnieuw vanaf het begin."},
+    {"launcher.online.account", "Rustendo-account"},
     {"launcher.cpu_unsupported", "De processor van deze computer heeft geen {}, dat het spel nodig heeft: het draait op 64-bitprocessors met SSE4.2 (Intel Core 1e generatie, AMD FX of nieuwer)"},
     {"launcher.fullscreen", "Launcher op volledig scherm weergeven"},
     {"launcher.welcome.title", "Welkom!"},
@@ -2011,6 +2059,12 @@ const Entry kLauncherNl[] = {
 };
 
 const Entry kLauncherRu[] = {
+    {"launcher.quit", "Выход"},
+    {"launcher.language", "Язык лаунчера"},
+    {"launcher.language.desc", "Язык меню лаунчера. Язык игры задаётся в пункте «Язык игры»."},
+    {"launcher.settings.launcher", "Лаунчер"},
+    {"launcher.home.start_over.desc", "Выберите файлы игры и соберите её заново с самого начала."},
+    {"launcher.online.account", "Аккаунт Rustendo"},
     {"launcher.cpu_unsupported", "Процессор этого компьютера не поддерживает {}, необходимый игре: она работает на 64-битных процессорах с SSE4.2 (Intel Core 1-го поколения, AMD FX или новее)"},
     {"launcher.fullscreen", "Показывать лаунчер на весь экран"},
     {"launcher.welcome.title", "Добро пожаловать!"},
@@ -2191,6 +2245,12 @@ const Entry kLauncherRu[] = {
 };
 
 const Entry kLauncherJa[] = {
+    {"launcher.quit", "終了"},
+    {"launcher.language", "ランチャーの言語"},
+    {"launcher.language.desc", "ランチャーのメニューの言語です。ゲームの言語は「ゲームの言語」で設定します。"},
+    {"launcher.settings.launcher", "ランチャー"},
+    {"launcher.home.start_over.desc", "ゲームのファイルを選んで、最初からビルドし直します。"},
+    {"launcher.online.account", "Rustendo アカウント"},
     {"launcher.cpu_unsupported", "このコンピューターのプロセッサーは、ゲームに必要な {} に対応していません。ゲームは SSE4.2 対応の 64 ビットプロセッサー (第 1 世代 Intel Core、AMD FX 以降) で動作します"},
     {"launcher.fullscreen", "ランチャーを全画面で表示"},
     {"launcher.welcome.title", "ようこそ！"},
@@ -2367,6 +2427,12 @@ const Entry kLauncherJa[] = {
 };
 
 const Entry kLauncherKo[] = {
+    {"launcher.quit", "종료"},
+    {"launcher.language", "런처 언어"},
+    {"launcher.language.desc", "런처 메뉴의 언어입니다. 게임 언어는 '게임 언어'에서 정합니다."},
+    {"launcher.settings.launcher", "런처"},
+    {"launcher.home.start_over.desc", "게임 파일을 골라 처음부터 다시 빌드합니다."},
+    {"launcher.online.account", "Rustendo 계정"},
     {"launcher.cpu_unsupported", "이 컴퓨터의 프로세서는 게임에 필요한 {}을(를) 지원하지 않습니다. 게임은 SSE4.2를 지원하는 64비트 프로세서(1세대 Intel Core, AMD FX 이상)에서 실행됩니다"},
     {"launcher.fullscreen", "런처를 전체 화면으로 표시"},
     {"launcher.welcome.title", "환영합니다!"},
@@ -2543,6 +2609,12 @@ const Entry kLauncherKo[] = {
 };
 
 const Entry kLauncherZhCn[] = {
+    {"launcher.quit", "退出"},
+    {"launcher.language", "启动器语言"},
+    {"launcher.language.desc", "启动器菜单的语言。游戏的语言在“游戏语言”中设置。"},
+    {"launcher.settings.launcher", "启动器"},
+    {"launcher.home.start_over.desc", "选择游戏文件，从头重新构建。"},
+    {"launcher.online.account", "Rustendo 账号"},
     {"launcher.cpu_unsupported", "此电脑的处理器不支持游戏需要的 {}：游戏可在支持 SSE4.2 的 64 位处理器（第 1 代 Intel Core、AMD FX 或更新）上运行"},
     {"launcher.fullscreen", "全屏显示启动器"},
     {"launcher.welcome.title", "欢迎！"},
@@ -2719,6 +2791,12 @@ const Entry kLauncherZhCn[] = {
 };
 
 const Entry kLauncherZhTw[] = {
+    {"launcher.quit", "結束"},
+    {"launcher.language", "啟動器語言"},
+    {"launcher.language.desc", "啟動器選單的語言。遊戲的語言在「遊戲語言」中設定。"},
+    {"launcher.settings.launcher", "啟動器"},
+    {"launcher.home.start_over.desc", "選擇遊戲檔案，從頭重新建置。"},
+    {"launcher.online.account", "Rustendo 帳號"},
     {"launcher.cpu_unsupported", "此電腦的處理器不支援遊戲需要的 {}：遊戲可在支援 SSE4.2 的 64 位元處理器（第 1 代 Intel Core、AMD FX 或更新）上執行"},
     {"launcher.fullscreen", "全螢幕顯示啟動器"},
     {"launcher.welcome.title", "歡迎！"},
