@@ -54,7 +54,12 @@ bool valid_id(const std::string& id) {
     return true;
 }
 
-bool is_managed(const std::string& id) { return id == "ptbr" || id == "vi" || id == "speedfix60"; }
+bool is_managed(const std::string& id) { return id == "ptbr" || id == "speedfix60"; }  // bundled
+
+// A fan translation of the game's texts that the player installs, not the package: config.cpp layers it only with its
+// game language (vi: Tiếng Việt, over the Dutch texts), whatever game.mods says. A pack whose folder has its name
+// (vi/romfs/) is imported as it, over the one before.
+bool is_translation(const std::string& id) { return id == "vi"; }
 
 fs::path mods_root(const std::string& data_root) { return u8_path(data_root) / "mods"; }
 
@@ -388,6 +393,14 @@ Found zip_find_script(const std::vector<zip::Entry>& entries, std::string* prefi
     return found;
 }
 
+// The name of the folder that holds a zip's romfs/ ("vi" for "x/vi/romfs/"), "" when romfs/ is at the zip's root.
+std::string pack_folder(const std::string& prefix) {
+    std::string p = prefix.substr(0, prefix.size() - std::min<size_t>(prefix.size(), 6));  // without "romfs/"
+    if (p.empty()) return {};
+    p.pop_back();  // its '/'
+    return p.substr(p.rfind('/') + 1);
+}
+
 // The files of the pack around `prefix` (the folder that holds romfs/), relative to it.
 std::vector<std::string> zip_pack_files(const std::vector<zip::Entry>& entries, const std::string& prefix) {
     size_t slash = prefix.size() >= 2 ? prefix.rfind('/', prefix.size() - 2) : std::string::npos;
@@ -468,7 +481,7 @@ bool write_loose_json(const fs::path& staging, const std::vector<std::pair<std::
 template <typename Fill>
 bool install_staged(const std::string& data_root, const std::string& want, std::string* out_id, std::string* error,
                     Fill fill) {
-    std::string id = unique_mod_id(data_root, want);
+    std::string id = is_translation(want) ? want : unique_mod_id(data_root, want);
     fs::path dst = mods_root(data_root) / u8_path(id);
     fs::path staging = mods_root(data_root) / u8_path(id + ".new");
     std::error_code ec;
@@ -510,7 +523,8 @@ bool import_from_folder(const std::string& data_root, const fs::path& src, std::
         std::string want = stem_of(pack);
         // atmosphere/contents/<title id>/romfs: named after the folder picked, not the title id
         bool title_id = want.size() == 16 && std::all_of(want.begin(), want.end(), [](char c) { return std::isxdigit(uint8_t(c)); });
-        if (ieq_romfs(want) || pack.empty() || title_id) want = stem_of(src);
+        if (is_translation(lower(want))) want = lower(want);
+        else if (ieq_romfs(want) || pack.empty() || title_id) want = stem_of(src);
         return install_staged(data_root, want, out_id, error,
                               [&](const fs::path& staging) { return copy_tree(found, staging / "romfs", error) && copy_metadata(pack, staging, error); });
     }
@@ -554,7 +568,9 @@ bool import_from_zip(const std::string& data_root, const fs::path& zip, std::str
                 return f.find('/') != std::string::npos && (ieq_exefs(top) || top == "skyline" || top == "atmosphere");
             }) && !exefs_is_nookkit(files);
         }
-        return install_staged(data_root, stem_of(zip), out_id, error, [&](const fs::path& staging) {
+        // vi/romfs/...: the translation, whatever the zip is called
+        const std::string name = lower(pack_folder(prefix)), want = is_translation(name) ? name : stem_of(zip);
+        return install_staged(data_root, want, out_id, error, [&](const fs::path& staging) {
             return zip_extract_prefix(zip, entries, prefix, staging / "romfs", error) &&
                    zip_extract_metadata(zip, entries, prefix, staging, error);
         });
@@ -646,7 +662,8 @@ std::vector<ModInfo> list_mods(const std::string& data_root) {
         m.id = id;
         read_metadata(it->path(), m);
         if (m.has_luau) read_luau(it->path(), m);
-        m.enabled = enabled_set.count(id) != 0;
+        m.translation = is_translation(id);
+        m.enabled = enabled_set.count(id) != 0 && !m.translation;
         m.managed = is_managed(id);
         // Bundled mods ship their ExeFS for the console; ACNHRecomp has it built in (speedfix60: the recompiled
         // variant), so nothing of theirs is unsupported.
@@ -669,7 +686,7 @@ std::vector<ModInfo> list_mods(const std::string& data_root) {
     std::set<std::string> placed;
     for (const std::string& id : enabled) {
         auto it = std::find_if(out.begin(), out.end(), [&](const ModInfo& m) { return m.id == id; });
-        if (it != out.end()) {
+        if (it != out.end() && it->enabled) {
             ordered.push_back(*it);
             placed.insert(id);
         }
@@ -698,6 +715,7 @@ bool set_enabled(const std::string& data_root, const std::string& id, bool on, s
     // from before names were kept free of them: "a,b" in game.mods would turn on the mods "a" and "b" instead
     if (on && id.find_first_of(",\r\n") != std::string::npos)
         return set_err(error, "this mod's name has a comma or a line break: rename it first"), false;
+    if (on && is_translation(id)) return set_err(error, "a translation is used with its game language"), false;
     std::string text;
     if (!read_config(data_root, text, error)) return false;
     std::vector<std::string> cur = enabled_in(text);
@@ -746,9 +764,14 @@ bool import_mod(const std::string& data_root, const std::string& source_path, st
         std::ofstream(mods_root(data_root) / u8_path(id) / kExefsMark)
             << "The pack this mod came from had ExeFS or Skyline code, which Project Dodo does not run: only its RomFS "
                "was imported.\n";
-    // A script waits for the player to turn it on
+    // A script waits for the player to turn it on; a translation goes with its language, not with game.mods
     const bool script = !find_child(mods_root(data_root) / u8_path(id), is_main_luau).empty();
-    if (!script && !set_enabled(data_root, id, true, error)) return false;
+    if (is_translation(id)) {
+        const std::vector<std::string> listed = read_enabled(data_root);
+        if (std::find(listed.begin(), listed.end(), id) != listed.end()) set_enabled(data_root, id, false, nullptr);
+    } else if (!script && !set_enabled(data_root, id, true, error)) {
+        return false;
+    }
     if (out_id) *out_id = id;
     return true;
 }
@@ -798,7 +821,8 @@ bool rename_mod(const std::string& data_root, const std::string& id, const std::
     if (ec) return set_err(error, "cannot rename the mod folder: " + ec.message()), false;
     std::vector<std::string> enabled = enabled_in(text);
     auto it = std::find(enabled.begin(), enabled.end(), id);
-    if (it != enabled.end()) *it = to;
+    if (it != enabled.end() && is_translation(to)) enabled.erase(it);  // it goes with its language now
+    else if (it != enabled.end()) *it = to;
     if (!write_game_mods_key(data_root, text, join_mods(enabled), error, settings_section(id), settings_section(to))) return false;
     log("mod_manager: renamed %s to %s", id.c_str(), to.c_str());
     return true;

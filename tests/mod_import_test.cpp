@@ -264,6 +264,50 @@ int main() {
     r = import(data, in / "znested.zip");
     CHECK(r.ok && file(r, "main.luau") && file(r, "sub/main.luau"));
 
+
+    {  // The Vietnamese translation (made-up files): its zip is named anything, its folder vi/; it is "vi", over the
+       // one before, and never in game.mods (config.cpp turns it on with its language). Another zip can be renamed vi.
+        const fs::path other = root / "vi";
+        const std::string d = other.string();
+        put(other / "config.ini", "[game]\nmods = cool\n");
+        put(other / "mods" / "cool" / "romfs" / "a.txt", "a");
+        const auto mods_line = [&] {
+            std::ifstream f(other / "config.ini");
+            const std::string text((std::istreambuf_iterator<char>(f)), {});
+            const size_t at = text.find("mods = ");
+            return at == text.npos ? std::string() : text.substr(at + 7, text.find('\n', at) - at - 7);
+        };
+        const auto vi = [&] {
+            for (auto& m : nx::mod_manager::list_mods(d))
+                if (m.id == "vi") return m;
+            return nx::mod_manager::ModInfo{};
+        };
+        zip(in / "ProjectDodo-vi-mod.zip", {{"vi/romfs/Message/String_EUnl.sarc.zs", "one"}});
+        r = import(other, in / "ProjectDodo-vi-mod.zip");
+        CHECK(r.ok && r.id == "vi" && has(other, r, "Message/String_EUnl.sarc.zs") && mods_line() == "cool");
+        CHECK(vi().translation && !vi().enabled && !vi().managed);
+        zip(in / "ProjectDodo-vi-mod-2.zip", {{"vi/romfs/Message/Dialog_EUnl.sarc.zs", "two"}});
+        r = import(other, in / "ProjectDodo-vi-mod-2.zip");
+        CHECK(r.ok && r.id == "vi" && has(other, r, "Message/Dialog_EUnl.sarc.zs") &&
+              !has(other, r, "Message/String_EUnl.sarc.zs") && !fs::exists(other / "mods" / "vi-2"));
+        CHECK(!nx::mod_manager::set_enabled(d, "vi", true, &err) && mods_line() == "cool");
+        // A zip with romfs/ at its root keeps its own name and is turned on, as any mod; renamed vi, it is the
+        // translation (it was refused before) and leaves game.mods.
+        CHECK(nx::mod_manager::delete_mod(d, "vi", &err));
+        zip(in / "Viet.zip", {{"romfs/Message/String_EUnl.sarc.zs", "three"}});
+        r = import(other, in / "Viet.zip");
+        CHECK(r.ok && r.id == "Viet" && mods_line() == "cool,Viet");
+        CHECK(nx::mod_manager::rename_mod(d, "Viet", "vi", &to, &err) && to == "vi" && mods_line() == "cool" &&
+              vi().translation);
+        // A folder named vi, and a bundled mod's name still refused.
+        put(in / "vfolder" / "vi" / "romfs" / "a.txt", "f");
+        r = import(other, in / "vfolder");
+        CHECK(r.ok && r.id == "vi" && has(other, r, "a.txt") && mods_line() == "cool");
+        CHECK(!nx::mod_manager::rename_mod(d, "cool", "ptbr", &to, &err));
+        // Renamed back to anything else, it is a mod like the others again (off until turned on).
+        CHECK(nx::mod_manager::rename_mod(d, "vi", "mine", &to, &err) && to == "mine" && mods_line() == "cool");
+    }
+
     fs::remove_all(root);
     std::printf(failures ? "%d failures\n" : "ok\n", failures);
     return failures != 0;

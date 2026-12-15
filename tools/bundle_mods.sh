@@ -30,6 +30,15 @@ for m in $MODS; do
   [ -d "$DEST/mods/$name/romfs" ] || { echo "$zip: no $name/romfs inside"; exit 1; }
   VERSION="$VERSION${sum:0:8}"
 done
+# Only the mods above go in a package: anything else in its mods/ (a translation a player installs, such as mods/vi,
+# left in a reused folder) is removed, never shipped.
+for d in "$DEST/mods"/*/; do
+  [ -d "$d" ] || continue
+  n=$(basename "$d")
+  for m in $MODS; do [ "${m%%:*}" = "$n" ] && continue 2; done
+  echo "mods: $n is not a bundled mod: not in the package"
+  rm -rf "${DEST:?}/mods/$n"
+done
 find "$DEST/mods" -name .DS_Store -delete
 {
   echo "$VERSION"

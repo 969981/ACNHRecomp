@@ -43,14 +43,18 @@ static void put(const fs::path& p, const std::string& data) { std::ofstream(p, s
 static bool has(const fs::path& p, const std::string& part) { return read(p).find(part) != std::string::npos; }
 
 
+static std::string now(const char* env) {
+    const char* v = std::getenv(env);
+    return v ? v : "";
+}
+
 // config.ini -> the NX_* variables config_apply sets (each run from none of them set). `dir`: the data root.
 static std::string applied(const fs::path& dir, const std::string& ini_text, const char* env) {
     for (const char* e : {"NX_RIVER_JUMP", "NX_LANGUAGE", "NX_MODS", "NX_SPEEDFIX"}) unsetenv(e);
     put(dir / "config.ini", ini_text);
     nx::config_load();
     nx::config_apply();
-    const char* v = std::getenv(env);
-    return v ? v : "";
+    return now(env);
 }
 
 int main() {
@@ -128,6 +132,24 @@ int main() {
     CHECK(applied(dir, "[game]\nriver_jump = 0\n", "NX_RIVER_JUMP").empty());
     CHECK(applied(dir, "[game]\nriver_jump = 1\n", "NX_RIVER_JUMP") == "1");
     CHECK(config_needs_restart("game.river_jump"));
+
+    // Vietnamese: the Dutch slot with the translation's files, and only with its language. Dutch players get neither,
+    // also when the translation is installed or listed in game.mods.
+    CHECK(applied(dir, "[game]\nlanguage = vi\n", "NX_LANGUAGE") == "nl" && now("NX_MODS") == "vi");
+    CHECK(applied(dir, "[game]\nlanguage = vi\nmods = cool,vi\n", "NX_MODS") == "cool,vi");
+    CHECK(applied(dir, "[game]\nlanguage = nl\n", "NX_LANGUAGE") == "nl" && now("NX_MODS").empty());
+    CHECK(applied(dir, "[game]\nlanguage = nl\nmods = vi,cool\n", "NX_MODS") == "cool");
+    CHECK(applied(dir, "[game]\nlanguage = pt-BR\nmods = vi\n", "NX_MODS") == "ptbr");
+    CHECK(applied(dir, "[game]\nlanguage = vi\nmods = ptbr\n", "NX_MODS") == "vi");
+    // Automatic: from the system's language, Vietnamese only once the translation is installed.
+    setenv("LC_ALL", "nl_NL.UTF-8", 1);
+    fs::create_directories(dir / "mods" / "vi" / "romfs");
+    CHECK(applied(dir, "", "NX_LANGUAGE") == "nl" && now("NX_MODS").empty());
+    setenv("LC_ALL", "vi_VN.UTF-8", 1);
+    CHECK(applied(dir, "", "NX_LANGUAGE") == "nl" && now("NX_MODS") == "vi");
+    fs::remove_all(dir / "mods");
+    CHECK(applied(dir, "", "NX_LANGUAGE") == "en-US" && now("NX_MODS").empty());
+    unsetenv("LC_ALL");
 
     fs::remove_all(dir);
     std::printf(failures ? "%d failures\n" : "config: ok\n", failures);

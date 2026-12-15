@@ -237,7 +237,8 @@ const Entry kEn[] = {
      "at the next start."},
     {"game.language.vi_note", "Vietnamese is a fan translation layered over the Dutch (Europe) texts."},
     {"game.language.vi_missing",
-     "The Vietnamese translation package is not installed. Install it into mods/vi/romfs or via tools/setup_acnh.py --mod vi=<zip>."},
+     "The Vietnamese translation is not installed. It is not part of Project Dodo: get its .zip from where its authors "
+     "publish it, then import it in the launcher's Mods."},
     {"ui.language", "Menu language"},
     {"ui.language.desc", "Language of this settings screen."},
     {"game.section.time", "Time"},
@@ -618,6 +619,10 @@ const Entry kPtBr[] = {
      "Permite pular rios desde o começo, sem a vara de salto: o pulo alcança o outro lado da água, como no mod "
      "de pular rios. Aplicado na memória sobre os parâmetros do jogo, ou os da correção de 60 FPS. Vale a partir "
      "da próxima vez que o jogo abrir."},
+    {"game.language.vi_note", "O vietnamita é uma tradução de fãs aplicada sobre os textos em holandês (Europa)."},
+    {"game.language.vi_missing",
+     "A tradução para vietnamita não está instalada. Ela não faz parte do Project Dodo: baixe o .zip dela de onde os "
+     "autores a publicam e importe em Mods, no launcher."},
     {"ui.language", "Idioma do menu"},
     {"ui.language.desc", "Idioma desta tela de configurações."},
     {"game.section.time", "Horário"},
@@ -915,6 +920,10 @@ const Entry kEs[] = {
      "Permite saltar los ríos desde el principio, sin la pértiga: el salto llega al otro lado del agua, como con "
      "el mod de saltar ríos. Se aplica en memoria sobre los parámetros del juego, o los de la corrección de 60 "
      "FPS. Surte efecto en el próximo inicio."},
+    {"game.language.vi_note", "El vietnamita es una traducción de fans aplicada sobre los textos en neerlandés (Europa)."},
+    {"game.language.vi_missing",
+     "La traducción al vietnamita no está instalada. No forma parte de Project Dodo: consigue su .zip donde la "
+     "publiquen sus autores e impórtalo en Mods del launcher."},
     {"ui.language", "Idioma del menú"},
     {"ui.language.desc", "Idioma de esta pantalla de ajustes."},
     {"game.section.time", "Hora"},
@@ -3275,8 +3284,7 @@ const Entry kVi[] = {
     {"game.river_jump", "Nhảy qua sông"},
     {"game.river_jump.desc", "Cho phép nhảy qua sông ngay từ đầu, không cần sào nhảy: cú nhảy vươn qua mặt nước, giống bản mod nhảy qua sông. Được áp dụng trong bộ nhớ lên các thông số của trò chơi, hoặc của bản sửa 60 FPS. Có hiệu lực từ lần khởi động tiếp theo."},
     {"game.language.vi_note", "Tiếng Việt là bản dịch cộng đồng được nạp đè lên gói ngôn ngữ tiếng Hà Lan (châu Âu)."},
-    {"game.language.vi_missing",
-     "Chưa cài gói Việt hóa. Hãy cài vào thư mục mods/vi/romfs hoặc dùng tools/setup_acnh.py --mod vi=<zip>."},
+    {"game.language.vi_missing", "Chưa cài bản Việt hóa. Bản này không thuộc Project Dodo: hãy tải tệp .zip từ nơi các tác giả phát hành, rồi nhập vào mục Bản mod của trình khởi chạy."},
     {"ui.language", "Ngôn ngữ giao diện cài đặt"},
     {"ui.language.desc", "Ngôn ngữ hiển thị của màn hình cài đặt này."},
     {"game.section.time", "Thời gian"},

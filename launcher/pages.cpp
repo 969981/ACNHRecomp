@@ -3098,7 +3098,7 @@ void saves_popup() {
 }
 
 const char* managed_mod_text(const std::string& id) {
-    if (id == "ptbr" || id == "vi") return tr("launcher.mods.managed.language");
+    if (id == "ptbr") return tr("launcher.mods.managed.language");
     if (id == "speedfix60") return tr("launcher.mods.managed.fps");
     return tr("launcher.mods.managed");
 }
@@ -3145,8 +3145,8 @@ bool mod_row(const nx::mod_manager::ModInfo& mod, int order, int enabled_count, 
 
     ImGui::SetCursorScreenPos(ImVec2(at.x + 2 * br + S(10), at.y));
     bool enabled = mod.enabled;
-    // Bundled mods (ptbr / speedfix60) are driven by language / 60 FPS settings — not toggled here.
-    ImGui::BeginDisabled(mod.managed);
+    // Bundled mods (ptbr / speedfix60) are driven by language / 60 FPS settings — not toggled here, nor a translation.
+    ImGui::BeginDisabled(mod.managed || mod.translation);
     const bool toggled = check_mark("##on", &enabled, fh);
     if (toggled && enabled && mod.has_luau) g_mods_consent_id = mod.id;
     else if (toggled) {
@@ -3236,6 +3236,7 @@ void mod_details(const nx::mod_manager::ModInfo& mod, bool with_chips) {
     if (!facts.empty()) wrapped(facts.c_str(), kInk);
     if (!mod.failed.empty()) wrapped(trf("launcher.mods.failed", mod.failed).c_str(), kRed);
     if (mod.managed) wrapped(managed_mod_text(mod.id), kInkSoft);
+    if (mod.translation) wrapped(tr("launcher.mods.translation"), kInkSoft);
     if (mod.has_luau) wrapped(tr("launcher.mods.script_warn"), kInkSoft);
     if (mod.has_exefs) wrapped(tr("launcher.mods.exefs_warn"), kInkSoft);
     if (!mod.managed && mod.name.empty()) {  // bundled mods keep their name, as those that say it

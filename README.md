@@ -102,7 +102,7 @@ starring the repository help just as much. Thank you! 💚
 - **NVN to Vulkan.** The game's graphics API is implemented over Vulkan; its Maxwell GPU shaders are translated
   offline to SPIR-V with the Ryujinx (Ryubing) shader translator.
 - **In-game settings screen** (F1, or Minus + Plus on a controller) styled after the game, with its menu in
-  12 languages detected from the system.
+  13 languages detected from the system.
 - **Resolution and display options:** 1080p (TV mode) or 720p (handheld mode), AMD FSR 1 upscaling with adjustable
   sharpness, wider aspect ratios (16:10, 21:9, 32:9 and phone ratios), windowed or fullscreen.
 - **Controllers:** any controller SDL3 recognises (Xbox, PlayStation, Switch Pro Controller / Joy-Con, generic
@@ -120,8 +120,8 @@ starring the repository help just as much. Thank you! 💚
 - **Luau mods:** scripts that hook the game and draw windows ([modkit](modkit/README.md)), imported in the launcher.
 - **NookKit JSON patch mods:** Message, Bcsv and Pack patches are applied to the game's files in memory when it
   starts; the files on disk are never changed.
-- **All 14 game languages**, plus Brazilian Portuguese through a fan translation you install yourself, loaded as a
-  RomFS mod (LayeredFS).
+- **All 14 game languages**, plus Brazilian Portuguese and Vietnamese through fan translations you install yourself,
+  loaded as RomFS mods (LayeredFS).
 - **DLC** (add-on content) from your game folder's `aoc/`.
 - **Island clock** follows your computer's date, time and time zone, as on the console.
 - **Performance work for modest hardware:** presets for integrated GPUs, an option to bypass the CPU-heavy audio
@@ -389,7 +389,7 @@ XCI) and keys are never asked for.** This has not been tried with RecompLauncher
 
 The launcher is a small program, built from this repository alone, that does the whole setup with you: it asks
 for your game folder, checks this computer, recompiles the game and then starts it. It uses the same look as the in-game
-settings screen, follows the system language (12 languages, changeable at any time from the top right) and works
+settings screen, follows the system language (13 languages, changeable at any time from the top right) and works
 from small laptop screens to 4K.
 
 ```sh
@@ -516,11 +516,11 @@ Debugging switches are listed in [docs/STATUS.md](docs/STATUS.md).
 Open the settings screen at any time with **F1** on the keyboard or **Minus + Plus** together on a controller. It
 is styled after the game, scales from laptop screens to 4K (with a vertical layout on narrow windows), and its menu
 language follows the system: English, Brazilian Portuguese, Spanish, French, German, Italian, Dutch, Russian,
-Japanese, Korean, Simplified Chinese and Traditional Chinese.
+Japanese, Korean, Simplified Chinese, Traditional Chinese and Vietnamese.
 
 | Page | Options |
 |---|---|
-| Game | Game language (automatic from the system, the game's 14 languages, Brazilian Portuguese fan translation); menu language; jump over rivers |
+| Game | Game language (automatic from the system, the game's 14 languages, Brazilian Portuguese and Vietnamese fan translations); menu language; jump over rivers |
 | Video | Quality preset (quality, balanced, low), windowed / fullscreen, window size, game mode (1080p TV mode or 720p handheld mode), internal resolution (360p to 2160p/4K, or the window's), upscaling (bilinear or FSR 1, with sharpness), anti-aliasing (FXAA, supersampling), anisotropic filtering, shadows (on, low at half resolution, or off for slower computers and phones; applied live), aspect ratio (16:9, automatic from the window, 16:10, 4:3, 21:9, 32:9, phone ratios; applied live), frame rate, frame generation (built-in, or lsfg-vk if installed), GPU (automatic, dedicated, integrated), prepare shaders at startup |
 | Audio | Master volume, environmental reverb, mute when the window is in the background |
 | Controls | Connected controller, confirm/cancel layout, button icons, vibration, stick dead zone, keyboard remapping |
@@ -675,6 +675,17 @@ python3 tools/setup_acnh.py --mod ptbr=~/Downloads/<translation package>.zip
 Then choose "Português (Brasil)" as the game language (or leave it on Automatic on a Portuguese system). The
 translation replaces the European Spanish texts, so the console language becomes Spanish and the mod's files are
 layered on top.
+
+**Vietnamese (Tiếng Việt)** can use a community fan translation that **you install yourself**. It is not part of
+this repository, of the release packages or of the Android app, and Project Dodo never downloads it: get its `.zip`
+from wherever its authors publish it. Then, in the launcher, open **Mods** → **Import zip** and pick it. A zip that
+holds a `vi/romfs/` folder is installed as the translation (`mods/vi/`, over an older one), whatever the zip is
+called; one with `romfs/` at its root is imported under its own name: rename that mod to `vi`. Without the launcher
+(on Android, for example), copy its `romfs/` folder to `mods/vi/romfs/` in the game folder. Then choose
+"Tiếng Việt" as the game language (or leave it on Automatic on a Vietnamese system). The translation replaces the
+European Dutch texts, so the console language becomes Dutch and its files are layered on top. It is used only with
+that choice, never through `game.mods`, so Dutch players keep the Dutch texts whether it is installed or not. The
+menus of the launcher and of the settings screen are in Vietnamese too.
 
 **RomFS mods** in general work the same way (LayeredFS): a folder or zip with a `romfs/` tree is copied to
 `mods/<name>/romfs/` under the game data folder. When the game opens a file, the first enabled mod that has a file at
@@ -960,6 +971,8 @@ and [docs/STATUS.md](docs/STATUS.md) (problems found and fixed).
 - [YaBoi69er](https://github.com/YaBoi69er): HDR output (scRGB / HDR10) and temporal AA / upscaling — NVIDIA DLSS,
   AMD FSR 3.1–4, and FSR 3 frame generation.
 - [Rafacasari](https://github.com/Rafacasari): GitHub Actions release workflow.
+- [Guminhyusi](https://github.com/Guminhyusi): the Vietnamese menus of the launcher and the settings screen, and the
+  Vietnamese game language.
 - [RonyNjr](https://github.com/RonyNjr): Party Play — up to four controllers on macOS and Linux.
 - [cashcon57](https://github.com/cashcon57): recompiler — SADALP / UADALP 64-bit forms clear the destination's upper
   half.
@@ -997,8 +1010,8 @@ and [docs/STATUS.md](docs/STATUS.md) (problems found and fixed).
   [LASRecomp](https://github.com/peiikai/LASRecomp) (clock, saves, shared fonts, keyboard),
   [SwitchRecomp](https://github.com/bgyss/SwitchRecomp) (HIPC/CMIF/TIPC specifications, validation) and
   [uDPR](https://github.com/shatter9652/uDPR) (resumable staged setup).
-- The authors of the Brazilian Portuguese fan translation, which this project supports loading but does not
-  distribute.
+- The authors of the Brazilian Portuguese and Vietnamese fan translations, which this project supports loading but
+  does not distribute.
 
 ## License
 
