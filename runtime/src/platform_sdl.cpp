@@ -38,6 +38,7 @@
 #include "pad_choice.h"
 #include "mouse_hide.h"
 #include "pad_keys.h"
+#include "hd_haptics.h"
 #include "platform.h"
 #include "platform_sdl.h"
 #include "sdl_audio_frame.h"
@@ -523,6 +524,7 @@ void rumble(float low_freq, float high_freq, uint32_t duration_ms) {
     uint16_t high16 = static_cast<uint16_t>(std::clamp(high_freq, 0.0f, 1.0f) * 65535.0f);
     std::lock_guard lk(g_main_lock);
     g_main_work.push_back([low16, high16, duration_ms] {
+        if (nx::haptics::take_rumble(g_gamepad)) return;  // a wired DualSense plays it as HD haptics (hd_haptics.h)
         if (g_gamepad) SDL_RumbleGamepad(g_gamepad, low16, high16, duration_ms);
     });
 }

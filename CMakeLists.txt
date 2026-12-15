@@ -267,6 +267,9 @@ if(NX_TESTS AND NOT ANDROID)
     add_executable(glyph_font_test tests/glyph_font_test.cpp runtime/src/glyph_font.cpp runtime/src/nookkit.cpp)
     target_include_directories(glyph_font_test PRIVATE runtime/src runtime/include)
     target_link_libraries(glyph_font_test PRIVATE libzstd_static)
+    add_executable(hd_haptics_test tests/hd_haptics_test.cpp runtime/src/hd_haptics.cpp)  # DualSense HD haptics (#143)
+    target_include_directories(hd_haptics_test PRIVATE runtime/src)
+    add_test(NAME hd_haptics COMMAND hd_haptics_test)
     add_executable(polygon_offset_test tests/polygon_offset_test.cpp)
     target_include_directories(polygon_offset_test PRIVATE runtime/src/nvn)
     add_test(NAME polygon_offset COMMAND polygon_offset_test)
@@ -505,6 +508,8 @@ set(NX_RUNTIME_SOURCES
     runtime/src/kernel_watch.cpp
     runtime/src/ipc.cpp
     runtime/src/svc_hid.cpp
+    runtime/src/hd_haptics.cpp
+    runtime/src/hd_haptics_sdl.cpp
     runtime/src/svc_am.cpp
     runtime/src/svc_set.cpp
     runtime/src/svc_misc.cpp

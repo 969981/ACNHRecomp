@@ -560,6 +560,8 @@ restart are marked on the screen. Environment variables set on the command line 
 | `input.swap_xy` | `0`, `1` (Android: a controller whose X and Y arrive swapped) | |
 | `controls.glyphs` | `auto`, `switch`, `xbox`, `playstation` | |
 | `input.rumble` | `0`, `1` | |
+| `input.hd_haptics` | `0`, `1` | DualSense HD haptics: a DualSense on a USB cable plays the game's HD rumble on its voice coils, through its 4-channel audio device (desktop; off by default; SDL rumble otherwise) |
+| `input.hd_haptics_strength` | `10`-`200` (percent) | |
 | `input.background` | `0`, `1` | Controllers work while another window is in front (not on Android; off by default) |
 | `input.deadzone` | `5`-`50` (percent) | |
 | `input.key.<action>` | An SDL key name | |

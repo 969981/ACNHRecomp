@@ -1469,6 +1469,11 @@ void page_controls() {
     });
     row("controls.rumble", nullptr, [&](float w) { toggle("input.rumble", true, w); });
 #if !defined(__ANDROID__)
+    // A DualSense on USB: the game's HD rumble on its voice coils (hd_haptics.h); SDL rumble otherwise.
+    row("controls.hd_haptics", "controls.hd_haptics.desc", [&](float w) { toggle("input.hd_haptics", false, w); });
+    if (config_get_bool("input.hd_haptics", false))
+        row("controls.hd_haptics_strength", nullptr,
+            [&](float w) { slider("input.hd_haptics_strength", 10, 200, 100, "%d%%", w); });
     row("controls.background", "controls.background.desc", [&](float w) { toggle("input.background", false, w); });
     row("controls.hide_mouse", "controls.hide_mouse.desc", [&](float w) { toggle("input.hide_mouse", true, w); });
 #endif
