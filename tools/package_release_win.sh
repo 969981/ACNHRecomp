@@ -98,7 +98,8 @@ for exe in "$R/acnh.exe" "$R/acnh_compat.exe" "$R/ACNHRecomp Launcher.exe" "$R/a
     for dll in $(awk '/^ +[^ ]+\.(dll|DLL)$/ {print $1}' <<<"$deps"); do
         case "${dll,,}" in api-ms-win-*|kernel32.dll|user32.dll|shell32.dll|imm32.dll|winmm.dll|dxgi.dll|ole32.dll|\
                            psapi.dll|advapi32.dll|gdi32.dll|setupapi.dll|version.dll|oleaut32.dll|ws2_32.dll|bcrypt.dll|\
-                           iphlpapi.dll) continue ;; esac
+                           iphlpapi.dll|ntdll.dll|bcryptprimitives.dll|userenv.dll|dbghelp.dll) continue ;; esac
+        # (ntdll, bcryptprimitives, userenv, dbghelp: the Rust standard library's, dodo_rs)
         ls "$R" | grep -qix "$dll" || { echo "$exe imports $dll, which is not in the package"; exit 1; }
     done
 done

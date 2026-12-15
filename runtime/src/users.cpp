@@ -165,7 +165,8 @@ UserInfo user_boot() {
 void user_set_next(uint64_t lo, uint64_t hi) {
     std::error_code ec;
     std::filesystem::create_directories(next_path().parent_path(), ec);
-    std::ofstream(next_path(), std::ios::trunc) << hex_uid(lo, hi) << '\n';
+    std::string why;  // whole or not at all: a cut file would boot the first user
+    if (!save_storage::write_whole(next_path(), hex_uid(lo, hi) + '\n', &why)) log("users: %s", why.c_str());
 }
 
 void user_opened(uint64_t lo, uint64_t hi) {
