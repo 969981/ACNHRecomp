@@ -136,17 +136,22 @@ RC_DEF(i_sqrshrn) {
     return narrow(i, ops, "nx::sat<int{dbits}_t>(({a} + (int64_t(1) << ({n} - 1))) >> {n})", "s", "s");
 }
 
+// 64-bit lanes (.2d, scalar d) have no wider native type: int64_t arithmetic would overflow (UB) and
+// nx::sat<int64_t> never clamps, so they saturate through __int128, and uqadd finds the carry by wrap-around.
 RC_DEF(i_sqadd) {
     int bits = vinfo(ops.at(0)).first;
+    if (bits == 64) return v_bin(i, ops, "nx::sat128<int64_t>(__int128(a) + __int128(b))", VOpt{.signed_ = true});
     return v_bin(i, ops, cat("nx::sat<int", dec(bits), "_t>(int64_t(a) + int64_t(b))"), VOpt{.signed_ = true});
 }
 
 RC_DEF(i_sqsub) {
     int bits = vinfo(ops.at(0)).first;
+    if (bits == 64) return v_bin(i, ops, "nx::sat128<int64_t>(__int128(a) - __int128(b))", VOpt{.signed_ = true});
     return v_bin(i, ops, cat("nx::sat<int", dec(bits), "_t>(int64_t(a) - int64_t(b))"), VOpt{.signed_ = true});
 }
 
 RC_DEF(i_uqadd) {
+    if (vinfo(ops.at(0)).first == 64) return v_bin(i, ops, "a + b < a ? ~0ull : a + b");
     std::string Bt = dec(vinfo(ops.at(0)).first);
     return v_bin(i, ops, cat("(uint64_t(a) + uint64_t(b)) > uint", Bt, "_t(~0ull) ? uint", Bt, "_t(~0ull) : a + b"));
 }

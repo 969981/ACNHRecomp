@@ -165,16 +165,24 @@ class NeonWideOps:
 
     i_sqrshrn2 = i_sqrshrn
 
+    # 64-bit lanes (.2d, scalar d) have no wider native type: int64_t arithmetic would overflow (UB) and
+    # nx::sat<int64_t> never clamps, so they saturate through __int128, and uqadd finds the carry by wrap-around.
     def i_sqadd(self, f, i, ops):
         bits = self.vinfo(ops[0])[0]
+        if bits == 64:
+            return self.v_bin(i, ops, "nx::sat128<int64_t>(__int128(a) + __int128(b))", signed=True)
         return self.v_bin(i, ops, f"nx::sat<int{bits}_t>(int64_t(a) + int64_t(b))", signed=True)
 
     def i_sqsub(self, f, i, ops):
         bits = self.vinfo(ops[0])[0]
+        if bits == 64:
+            return self.v_bin(i, ops, "nx::sat128<int64_t>(__int128(a) - __int128(b))", signed=True)
         return self.v_bin(i, ops, f"nx::sat<int{bits}_t>(int64_t(a) - int64_t(b))", signed=True)
 
     def i_uqadd(self, f, i, ops):
         bits = self.vinfo(ops[0])[0]
+        if bits == 64:
+            return self.v_bin(i, ops, "a + b < a ? ~0ull : a + b")
         return self.v_bin(i, ops, f"(uint64_t(a) + uint64_t(b)) > uint{bits}_t(~0ull) ? uint{bits}_t(~0ull) : a + b")
 
     def i_uqsub(self, f, i, ops):
