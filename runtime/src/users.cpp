@@ -3,6 +3,7 @@
 #include "ini_file.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -156,9 +157,11 @@ UserInfo user_boot() {
     }
     std::ifstream f(next_path());
     std::string uid;
-    if (f >> uid)
+    if (f >> uid) {
+        for (char& c : uid) c = char(std::tolower(static_cast<unsigned char>(c)));  // one written by hand
         for (auto& u : all)
             if (hex_uid(u.lo, u.hi) == uid) return u;
+    }
     return all.front();
 }
 

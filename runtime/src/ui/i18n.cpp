@@ -503,6 +503,9 @@ const Entry kEn[] = {
     {"saves.players.pick", "Play next"},
     {"saves.players.add", "Add player"},
     {"saves.players.picked", "{} plays from the next start: quit the game and start it again."},
+    {"saves.players.islands",
+     "The players are this game folder's, the same on every island (save profile): on an island where a player has "
+     "no resident yet, they move in as a new one."},
     {"about.version", "Version {}"},
     {"about.desc",
      "A native PC port made by static recompilation. It runs your own copy of the game: no game files are included."},
@@ -834,6 +837,9 @@ const Entry kPtBr[] = {
     {"saves.players.pick", "Jogar na próxima"},
     {"saves.players.add", "Adicionar jogador"},
     {"saves.players.picked", "{} joga a partir da próxima vez: saia do jogo e abra-o de novo."},
+    {"saves.players.islands",
+     "Os jogadores são desta pasta do jogo, os mesmos em todas as ilhas (perfis de save): numa ilha em que um "
+     "jogador ainda não tem morador, ele se muda como um novo."},
     {"about.version", "Versão {}"},
     {"about.desc",
      "Uma versão nativa para PC feita por recompilação estática. Ela roda a sua própria cópia do jogo: nenhum "
@@ -1127,6 +1133,9 @@ const Entry kEs[] = {
     {"saves.players.pick", "Jugar la próxima vez"},
     {"saves.players.add", "Añadir jugador"},
     {"saves.players.picked", "{} jugará desde el próximo inicio: sal del juego y vuelve a abrirlo."},
+    {"saves.players.islands",
+     "Los jugadores son de esta carpeta del juego, los mismos en todas las islas (perfiles): en una isla donde un "
+     "jugador aún no tiene residente, se muda como uno nuevo."},
     {"about.version", "Versión {}"},
     {"about.desc",
      "Una versión nativa para PC creada mediante recompilación estática. Ejecuta tu propia copia del juego: no "
@@ -3545,6 +3554,7 @@ const Entry kVi[] = {
     {"saves.players.pick", "Chơi lần tới"},
     {"saves.players.add", "Thêm người chơi"},
     {"saves.players.picked", "{} sẽ chơi từ lần khởi động tiếp theo: hãy thoát trò chơi rồi mở lại."},
+    {"saves.players.islands", "Người chơi thuộc thư mục trò chơi này, giống nhau trên mọi hòn đảo (hồ sơ lưu): trên hòn đảo mà một người chơi chưa có cư dân, họ sẽ chuyển đến như một cư dân mới."},
     {"about.version", "Phiên bản {}"},
     {"about.desc", "Bản chuyển hệ PC gốc tạo bằng kỹ thuật biên dịch tĩnh. Chương trình chạy bằng bản sao trò chơi của riêng bạn: không đính kèm dữ liệu game."},
     {"about.author", "Thực hiện bởi nycolazs"},

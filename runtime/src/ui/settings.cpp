@@ -1625,6 +1625,7 @@ void players_section(float bw) {
     ImGui::Dummy(ImVec2(0, 6 * g_scale));
     ImGui::TextUnformatted(tr("saves.players"));
     ImGui::TextWrapped("%s", tr("saves.players.desc"));
+    ImGui::TextWrapped("%s", tr("saves.players.islands"));  // the launcher's save profiles swap islands, not players
     const auto all = users_all();
     for (const UserInfo& u : all) {
         const bool is_now = u.lo == now.lo && u.hi == now.hi, is_next = u.lo == next.lo && u.hi == next.hi;

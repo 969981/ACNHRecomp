@@ -645,6 +645,18 @@ only delete copies there yourself when you are sure that you don't need them. To
 copy the `device_save` folder inside it somewhere else: the launcher can import that.
 Quit the game before switching profiles.
 
+**Several players on one island.** As on a Switch, each player is a user of the game folder with a resident of their
+own on the island (their house, pockets and progress). In the game's settings (F1) > *Saves* > *Players*, **Add
+player** makes a new one (up to 8) and **Play next** picks who plays from the next start: quit the game and start it
+again. A player who has no resident yet moves in as a new one at that start; the island's representative stays the
+player who made it. To play at the same time, start the game's Party Play with one controller per player (see
+[Controls](#controls)). The players are kept in `users.txt` in the game folder, and the next start's player in
+`user/next_user.txt` (`NX_USER=<n>` in the environment wins for one start). They are the same on every island of
+the game folder: a save profile switch changes the island, not the players, so on another island a player with no
+resident there moves in as a new one. An export or a backup holds the island alone: when you move an island with
+several residents to another game folder, copy `users.txt` with it, or add the players there again in the same order
+(they get the same identities in that order).
+
 From the **Saves** page you can import a save from:
 
 | Source | Notes |
