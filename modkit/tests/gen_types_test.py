@@ -6,6 +6,11 @@ import sys
 TOOLS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools")
 sys.path.insert(0, TOOLS)
 sys.argv = ["gen_types.py", "", "", ""]
+try:
+    import capstone  # noqa: F401  (gen_types reads main with it: pip install capstone)
+except ImportError:
+    print("gen_types_test: skipped, capstone isn't installed for this Python")
+    sys.exit(77)
 import gen_types  # noqa: E402
 
 g = gen_types.Generator.__new__(gen_types.Generator)

@@ -58,5 +58,6 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR OR (NX_TESTS AND NOT ANDRO
     find_package(Python3 3.11 COMPONENTS Interpreter)
     if(Python3_FOUND)
         add_test(NAME gen_types COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/tests/gen_types_test.py")
+        set_tests_properties(gen_types PROPERTIES SKIP_RETURN_CODE 77)  # without capstone
     endif()
 endif()
