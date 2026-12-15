@@ -130,6 +130,7 @@ int g_sort = 0;                // 0 likes, 1 downloads, 2 newest
 std::string g_detail;          // the id shown in the details view, "" for the list
 std::string g_notice;          // the last install: done, or why it failed (shown as the status line)
 bool g_notice_ok = false;
+bool g_script_off = false;  // the last update turned a script mod off: the notice says to turn it on again
 struct Thumb {
     SDL_Texture* tex = nullptr;
     int w = 0, h = 0;
@@ -336,20 +337,44 @@ void finish_install(const Host& host) {
         if (old != g_installed.end() && old->second.local_id != id) {
             const fs::path keep = p8(nx::mod_manager::mod_folder(host.data_root, old->second.local_id));
             const fs::path made = p8(nx::mod_manager::mod_folder(host.data_root, id));
-            // Everything the new version has (romfs/, a script mod's .luau files and metadata), each in one rename.
+            // Everything the new version has (romfs/, a script mod's .luau files and metadata). The old file is set
+            // aside first and only deleted once the new one is in its place; a failed step puts it back.
             bool moved = true;
-            for (const auto& f : fs::directory_iterator(made, ec)) {
-                const fs::path to = keep / f.path().filename();
+            std::vector<fs::path> names;
+            for (const auto& f : fs::directory_iterator(made, ec)) names.push_back(f.path().filename());
+            for (const fs::path& n : names) {
+                const fs::path to = keep / n, aside = keep / (n.string() + ".store-old");
                 std::error_code e2;
-                fs::remove_all(to, e2);
-                fs::rename(f.path(), to, e2);
-                moved = moved && !e2;
+                fs::remove_all(aside, e2);
+                const bool had = fs::exists(to, e2);
+                if (had) fs::rename(to, aside, e2);
+                if (e2) { moved = false; continue; }
+                fs::rename(made / n, to, e2);
+                if (e2) {
+                    if (had) fs::rename(aside, to, e2);
+                    moved = false;
+                    continue;
+                }
+                fs::remove_all(aside, e2);
             }
-            if (moved && !ec) nx::mod_manager::delete_mod(host.data_root, id, nullptr), id = old->second.local_id;
+            if (moved && !ec) {
+                nx::mod_manager::delete_mod(host.data_root, id, nullptr), id = old->second.local_id;
+                // New code runs only with the player's yes: a script mod that was on is turned off, and turning it on
+                // again in the Mods window asks, as for any script mod.
+                std::error_code e3;
+                if (fs::exists(keep / "main.luau", e3))
+                    for (const auto& m : nx::mod_manager::list_mods(host.data_root))
+                        if (m.id == id && m.enabled) g_script_off = nx::mod_manager::set_enabled(host.data_root, id, false, nullptr);
+            }
         }
         std::ofstream(p8(nx::mod_manager::mod_folder(host.data_root, id)) / kMarkerName, std::ios::binary)
             << marker_text(job.entry);
-        g_notice = trf("launcher.store.install_ok", job.entry.name), g_notice_ok = true;
+        {  // a script mod is never on by itself, new or updated: the notice says how to turn it on
+            std::error_code e4;
+            if (fs::exists(p8(nx::mod_manager::mod_folder(host.data_root, id)) / "main.luau", e4)) g_script_off = true;
+        }
+        g_notice = trf(g_script_off ? "launcher.store.script_off" : "launcher.store.install_ok", job.entry.name),
+        g_notice_ok = true, g_script_off = false;
         if (host.toast) host.toast(g_notice);
     }
     fs::remove_all(p8(job.work), ec);
