@@ -45,6 +45,7 @@
 #include <nx/runtime.h>
 
 #include "config.h"
+#include "ini_file.h"
 #include "ipc.h"
 #include "kernel.h"
 #include "rustendo.h"
@@ -92,10 +93,15 @@ std::string utf8(const fs::path& p) {
     return std::string(s.begin(), s.end());
 }
 
-State load_state() {
+// whole: false when the file is there but couldn't be read (it is then not written back with the defaults).
+State load_state(bool* whole = nullptr) {
     State s;
-    std::ifstream in(state_path());
+    std::string text;
+    const IniRead read = read_ini(state_path(), text);
+    if (whole) *whole = read != IniRead::Failed;
+    std::istringstream in(text);
     for (std::string line; std::getline(in, line);) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
         const size_t eq = line.find('=');
         if (eq == std::string::npos) continue;
         const std::string k = line.substr(0, eq), v = line.substr(eq + 1);
@@ -123,7 +129,12 @@ void save_state(const State& s) {
 
 void update_state(const std::function<void(State&)>& f) {
     std::lock_guard lk(g_state_lock);
-    State s = load_state();
+    bool whole = false;
+    State s = load_state(&whole);
+    if (!whole) {  // the Island Backup's setting and its last backup would be lost
+        log("olsc: cannot read %s: it is not changed", utf8(state_path()).c_str());
+        return;
+    }
     f(s);
     save_state(s);
 }

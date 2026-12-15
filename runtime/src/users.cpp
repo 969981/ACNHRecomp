@@ -1,5 +1,7 @@
 #include "users.h"
 
+#include "ini_file.h"
+
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -23,6 +25,8 @@ constexpr uint64_t kFirstLo = 0x0000000000000001ull, kFirstHi = 0x4E584855534552
 std::mutex g_users_mtx;
 std::vector<UserInfo> g_users;
 bool g_loaded = false;
+// users.txt is there but couldn't be read whole: it is never written then, or the other users would be lost.
+bool g_kept = false;
 UserInfo g_last;
 bool g_have_last = false;
 
@@ -34,11 +38,14 @@ std::string hex_uid(uint64_t lo, uint64_t hi) {
     return b;
 }
 
-void save_locked() {
+bool save_locked() {
+    if (g_kept) return false;
     std::string text;
     for (auto& u : g_users) text += hex_uid(u.lo, u.hi) + ' ' + u.nickname + '\n';
     std::string why;
-    if (!save_storage::write_whole(users_path(), text, &why)) log("users: %s", why.c_str());
+    if (save_storage::write_whole(users_path(), text, &why)) return true;
+    log("users: %s", why.c_str());
+    return false;
 }
 
 // The first user's nickname: NX_USER_NAME, else the host account's name, else "Player" (at most 10 characters,
@@ -55,26 +62,40 @@ std::string default_user_name() {
 void load_locked() {
     if (g_loaded) return;
     g_loaded = true;
-    std::ifstream f(users_path());
+    std::string text;
+    const IniRead read = read_ini(users_path(), text);
+    bool bad = read == IniRead::Failed;
+    std::istringstream f(text);
     std::string line;
-    while (f && std::getline(f, line)) {
+    while (std::getline(f, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (line.size() < 33 || line[32] != ' ') continue;
+        if (line.find_first_not_of(" \t") == std::string::npos) continue;
         UserInfo u;
-        try {
-            u.hi = std::stoull(line.substr(0, 16), nullptr, 16);
-            u.lo = std::stoull(line.substr(16, 16), nullptr, 16);
-        } catch (...) {
-            continue;
+        bool ok = line.size() >= 33 && line[32] == ' ';
+        if (ok) {
+            try {
+                size_t a = 0, b = 0;
+                u.hi = std::stoull(line.substr(0, 16), &a, 16);
+                u.lo = std::stoull(line.substr(16, 16), &b, 16);
+                ok = a == 16 && b == 16;
+            } catch (...) {
+                ok = false;
+            }
         }
-        u.nickname = line.substr(33);
+        u.nickname = ok ? line.substr(33) : std::string();
         if (u.nickname.size() > 31) u.nickname.resize(31);
-        if (u.valid() && g_users.size() < kMaxUsers) g_users.push_back(u);
+        ok = ok && u.valid();
+        if (ok && g_users.size() < kMaxUsers) g_users.push_back(u);
+        bad |= !ok;  // a line of a newer version, or a damaged file: kept for it, and for the player
+    }
+    if (bad) {
+        g_kept = true;
+        log("users: %s can't be read whole: it is kept as it is, and no user is added or changed until it can be",
+            users_path().string().c_str());
     }
     if (g_users.empty()) {
         g_users.push_back({kFirstLo, kFirstHi, default_user_name()});
-        save_locked();
-        log("users: created %s/users.txt with the first user", plat::data_root().c_str());
+        if (save_locked()) log("users: created %s/users.txt with the first user", plat::data_root().c_str());
     }
     for (auto& u : g_users) log("users: %s %s", hex_uid(u.lo, u.hi).c_str(), u.nickname.c_str());
 }
@@ -99,7 +120,7 @@ bool user_find(uint64_t lo, uint64_t hi, UserInfo* out) {
 UserInfo user_create() {
     std::lock_guard lk(g_users_mtx);
     load_locked();
-    if (g_users.size() >= kMaxUsers) return {};
+    if (g_users.size() >= kMaxUsers || g_kept) return {};  // a user that wouldn't be kept: its save would have no name
     uint64_t next_lo = 0;
     for (auto& u : g_users) next_lo = std::max(next_lo, u.lo);
     UserInfo n;
@@ -115,7 +136,10 @@ UserInfo user_create() {
         }
     }
     g_users.push_back(n);
-    save_locked();
+    if (!save_locked()) {
+        g_users.pop_back();
+        return {};
+    }
     log("users: created user %s %s", hex_uid(n.lo, n.hi).c_str(), n.nickname.c_str());
     return n;
 }
