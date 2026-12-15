@@ -328,7 +328,7 @@ void finish_install(const Host& host) {
     refresh_installed(host.data_root);
     const auto old = g_installed.find(job.entry.id);
     std::string id, err;
-    bool had_exefs = false;
+    bool had_exefs = false, off_failed = false;
     if (!nx::mod_manager::import_mod(host.data_root, job.zip, &id, &had_exefs, &err)) {
         g_notice = trf("launcher.store.install_failed", err);
     } else {
@@ -339,7 +339,7 @@ void finish_install(const Host& host) {
             const fs::path made = p8(nx::mod_manager::mod_folder(host.data_root, id));
             // Everything the new version has (romfs/, a script mod's .luau files and metadata). The old file is set
             // aside first and only deleted once the new one is in its place; a failed step puts it back.
-            bool moved = true;
+            bool moved = true, any = false;
             std::vector<fs::path> names;
             for (const auto& f : fs::directory_iterator(made, ec)) names.push_back(f.path().filename());
             for (const fs::path& n : names) {
@@ -355,17 +355,19 @@ void finish_install(const Host& host) {
                     moved = false;
                     continue;
                 }
+                any = true;
                 fs::remove_all(aside, e2);
             }
-            if (moved && !ec) {
-                nx::mod_manager::delete_mod(host.data_root, id, nullptr), id = old->second.local_id;
-                // New code runs only with the player's yes: a script mod that was on is turned off, and turning it on
-                // again in the Mods window asks, as for any script mod.
-                std::error_code e3;
-                if (fs::exists(keep / "main.luau", e3))
-                    for (const auto& m : nx::mod_manager::list_mods(host.data_root))
-                        if (m.id == id && m.enabled) g_script_off = nx::mod_manager::set_enabled(host.data_root, id, false, nullptr);
-            }
+            // New code runs only with the player's yes: a script mod that was on is turned off, and turning it on again
+            // in the Mods window asks, as for any script mod. Also after an update that stopped half way, as some of
+            // its files may be in place.
+            std::error_code e3;
+            if (any && fs::exists(keep / "main.luau", e3))
+                for (const auto& m : nx::mod_manager::list_mods(host.data_root))
+                    if (m.id == old->second.local_id && m.enabled &&
+                        !nx::mod_manager::set_enabled(host.data_root, m.id, false, nullptr))
+                        off_failed = true;
+            if (moved && !ec) nx::mod_manager::delete_mod(host.data_root, id, nullptr), id = old->second.local_id;
         }
         std::ofstream(p8(nx::mod_manager::mod_folder(host.data_root, id)) / kMarkerName, std::ios::binary)
             << marker_text(job.entry);
@@ -373,8 +375,13 @@ void finish_install(const Host& host) {
             std::error_code e4;
             if (fs::exists(p8(nx::mod_manager::mod_folder(host.data_root, id)) / "main.luau", e4)) g_script_off = true;
         }
-        g_notice = trf(g_script_off ? "launcher.store.script_off" : "launcher.store.install_ok", job.entry.name),
-        g_notice_ok = true, g_script_off = false;
+        if (off_failed)  // it couldn't be turned off: say so, rather than that it is off
+            g_notice = trf("launcher.store.install_failed", "the updated script mod couldn't be turned off: turn it off "
+                                                            "in Mods before you Play"), g_notice_ok = false;
+        else
+            g_notice = trf(g_script_off ? "launcher.store.script_off" : "launcher.store.install_ok", job.entry.name),
+            g_notice_ok = true;
+        g_script_off = false;
         if (host.toast) host.toast(g_notice);
     }
     fs::remove_all(p8(job.work), ec);
