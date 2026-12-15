@@ -173,6 +173,8 @@ const Entry kEn[] = {
     {"online.home.desc", "Rustendo, Nextendo or local play over your network (compatible with ldn_mitm)."},
     {"online.enabled", "Local play over the network (ldn_mitm)"},
     {"online.show_ping", "Show ping"},
+    {"online.rustendo.backup_upload", "Store Island Backups on the server"},
+    {"online.rustendo.backup_upload.desc", "Off: Island Backups stay on this computer. On: each Island Backup the game makes is also uploaded to the Rustendo server you are signed in to. That is the whole save of your island, its residents and their homes."},
     {"online.show_ping.desc", "While you visit an island (online or Local Play), the round trip to its host shows in the corner, like the FPS counter. It is pinged directly; \"~\" marks the last router before a host that doesn't answer pings, and \"- ms\" means none does."},
     {"online.enabled.desc", "At the airport, Local Play reaches islands on your network: other computers running this, or a Switch with ldn_mitm. Over the internet, use a virtual LAN (ZeroTier, Tailscale). Applies when you next talk to Orville."},
     {"online.address", "Your address"},

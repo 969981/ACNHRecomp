@@ -15,8 +15,9 @@
 // A restore the game asks for (cmd 26) swaps the save under the running game, like the settings screen's restore: the
 // settings screen then opens and only offers to quit, so the game cannot write the old island over the restored one.
 //
-// Signed in to Rustendo (a self-hosted server), each Island Backup is also stored there, and the restore list offers
-// that copy when it is newer: see "the copy on Rustendo" below.
+// Signed in to Rustendo (a self-hosted server) with "Store Island Backups on the server" on
+// (online.rustendo.backup_upload, off by default), each Island Backup is also stored there; signed in, the restore
+// list offers that copy when it is newer: see "the copy on Rustendo" below.
 //
 // Local state, per island (user/backups/<island folder>/island_backup.txt): the setting (each save has its own Island
 // Backup option, which the game sends at boot), the game's 0x400-byte custom block (island name and the like, shown in
@@ -43,6 +44,7 @@
 #include <nx/guest.h>
 #include <nx/runtime.h>
 
+#include "config.h"
 #include "ipc.h"
 #include "kernel.h"
 #include "rustendo.h"
@@ -230,13 +232,15 @@ uint32_t transfer(uint32_t (*work)()) {
 
 // ---- the copy on Rustendo -------------------------------------------------------------------------------------
 //
-// Signed in to Rustendo, each Island Backup is also stored there (the website's /api/saves, one per account), as a
-// zip of its folder with "<time>:<custom block base64>" as its info. The upload runs on its own thread after the
+// Signed in to Rustendo with the upload turned on, each Island Backup is also stored there (the website's /api/saves,
+// one per account), as a zip of its folder with "<time>:<custom block base64>" as its info. The upload runs on its own thread after the
 // backup, never inside the game's wait for it; one that failed (offline, server down) is retried at the next boot.
 // The restore list offers the copy on Rustendo when it is newer than this computer's (another computer's island, or
 // no local backup at all).
 
 bool cloud_on() { return rustendo::active() && rustendo::signed_in(); }
+// Uploading is the player's choice (Settings > Online, off by default): the whole save goes to the server.
+bool upload_on() { return cloud_on() && config_get("online.rustendo.backup_upload", "0") == "1"; }
 
 fs::path temp_zip(const char* what) {
     std::error_code ec;
@@ -249,7 +253,7 @@ std::atomic<bool> g_uploading{false};
 
 void upload_now() {
     const State s = get_state();
-    if (!cloud_on() || s.backup.empty() || s.uploaded == s.backup) return;
+    if (!upload_on() || s.backup.empty() || s.uploaded == s.backup) return;
     const fs::path zip = temp_zip("upload");
     std::string err;
     std::string bytes;
@@ -274,7 +278,7 @@ void upload_now() {
 }
 
 void upload_async() {
-    if (!cloud_on() || g_uploading.exchange(true)) return;
+    if (!upload_on() || g_uploading.exchange(true)) return;
     std::thread([] {
         upload_now();
         g_uploading = false;

@@ -1045,6 +1045,8 @@ void page_online() {
             for (const auto& f : lists.friends) online += f.status != 0;
             std::string fdesc = trf("online.friends.desc", std::to_string(online));
             if (!lists.incoming.empty()) fdesc += "\n" + trf("online.friends.desc.requests", std::to_string(lists.incoming.size()));
+            row("online.rustendo.backup_upload", tr("online.rustendo.backup_upload.desc"),
+                [&](float w) { toggle("online.rustendo.backup_upload", false, w); });
             row("online.friends", fdesc.c_str(), [&](float w) {
                 if (theme_button(tr("online.friends.open"), ImVec2(w, 0))) g_friends_view = true;
                 page_nav_item();

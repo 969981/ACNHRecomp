@@ -29,6 +29,7 @@
 #include <nx/runtime.h>
 
 #include "rustendo.h"
+#include "rustendo_client.h"
 #include "platform.h"
 
 namespace nx {
@@ -112,7 +113,9 @@ void load_cache() {
 // Downloads what changed into <title>.new, then swaps it in for the old folder. Files whose digest did not change are
 // copied from the old folder.
 void sync() {
-    if (!rustendo::active()) return;
+    // Only for a player who signed in: Rustendo is the default mode, and nothing goes online before an explicit
+    // sign-in (signed out, the last synced cache is used, as offline)
+    if (!rustendo::active() || !rustendo::signed_in()) return;
     std::vector<rustendo::BcatFile> list;
     std::string err;
     if (!rustendo::bcat_list(rustendo::kAcnhTitleId, list, err)) {
