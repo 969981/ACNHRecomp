@@ -39,7 +39,8 @@ struct Entry {
     int64_t downloads = 0, likes = 0, comments = 0;
     std::string issue_url, release_url, zip_url, zip_sha256, thumbnail_url, updated_at, created_at;
     uint64_t zip_size = 0;
-    bool installable() const { return kind == "nookkit"; }  // what mod_manager can import today
+    // What mod_manager imports: NookKit patches, and Luau script mods (imported off: the Mods window asks first).
+    bool installable() const { return kind == "nookkit" || kind == "luau"; }
 };
 
 struct Index {

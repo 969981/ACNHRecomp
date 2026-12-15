@@ -336,9 +336,16 @@ void finish_install(const Host& host) {
         if (old != g_installed.end() && old->second.local_id != id) {
             const fs::path keep = p8(nx::mod_manager::mod_folder(host.data_root, old->second.local_id));
             const fs::path made = p8(nx::mod_manager::mod_folder(host.data_root, id));
-            fs::remove_all(keep / "romfs", ec);
-            fs::rename(made / "romfs", keep / "romfs", ec);
-            if (!ec) nx::mod_manager::delete_mod(host.data_root, id, nullptr), id = old->second.local_id;
+            // Everything the new version has (romfs/, a script mod's .luau files and metadata), each in one rename.
+            bool moved = true;
+            for (const auto& f : fs::directory_iterator(made, ec)) {
+                const fs::path to = keep / f.path().filename();
+                std::error_code e2;
+                fs::remove_all(to, e2);
+                fs::rename(f.path(), to, e2);
+                moved = moved && !e2;
+            }
+            if (moved && !ec) nx::mod_manager::delete_mod(host.data_root, id, nullptr), id = old->second.local_id;
         }
         std::ofstream(p8(nx::mod_manager::mod_folder(host.data_root, id)) / kMarkerName, std::ios::binary)
             << marker_text(job.entry);
