@@ -7,6 +7,7 @@
 //
 // The copy is recorded into the present's command buffer; the image is written on a thread once the frames in flight
 // are past it (the readback is 16 presents old: more than the slots nvn_frames.cpp keeps).
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -63,16 +64,15 @@ uint64_t g_presents = 0;
 #include "nvn_pq_icc.inc"
 
 uint32_t crc32_of(const uint8_t* p, size_t n, uint32_t c = 0xffffffffu) {
-    static uint32_t table[256];
-    static bool made = false;
-    if (!made) {
+    static const std::array<uint32_t, 256> table = [] {  // a static's init is thread-safe: captures can overlap
+        std::array<uint32_t, 256> t{};
         for (uint32_t k = 0; k < 256; k++) {
             uint32_t v = k;
             for (int b = 0; b < 8; b++) v = v & 1 ? 0xedb88320u ^ (v >> 1) : v >> 1;
-            table[k] = v;
+            t[k] = v;
         }
-        made = true;
-    }
+        return t;
+    }();
     for (size_t k = 0; k < n; k++) c = table[(c ^ p[k]) & 0xff] ^ (c >> 8);
     return c;
 }

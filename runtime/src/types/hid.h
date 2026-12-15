@@ -88,6 +88,8 @@ struct VibrationValue {
     float amplitude_high;
     float frequency_high;
 };
+static_assert(offsetof(VibrationValue, amplitude_high) == 0x8);
+static_assert(sizeof(VibrationValue) == 0x10);
 
 struct NpadControllerColor {
     uint32_t main;  // RGBA8

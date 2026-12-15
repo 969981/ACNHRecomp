@@ -9,7 +9,7 @@
 #include <thread>
 
 #include "config.h"
-#include "nextendo.h"
+#include "rustendo.h"
 #include "platform.h"
 
 namespace nx {
@@ -38,7 +38,7 @@ bool note_offset() {
 // clocks in time:u's shared memory are rewritten (the game reads them as an offset plus the steady clock, so only a
 // moved offset moves its time). The offset goes to config.ini every 10 s and when the game is closed or sent to the
 // background (game_clock_save), so the time gained stays after a restart: going back to the computer's clock is a time
-// travel backwards, which the player chooses (real-time sync). Paused while Nextendo's services are on: the servers
+// travel backwards, which the player chooses (real-time sync). Paused while Rustendo's services are on: the servers
 // expect an island in real time.
 void speed_ticker() {
     for (int tick = 1;; tick++) {
@@ -51,7 +51,7 @@ void speed_ticker() {
         {
             std::lock_guard lk(g_mu);
             const int k = g_speed.load(std::memory_order_acquire);  // under the lock: a reload can't slip in between
-            const bool online = nextendo::online_services_active();
+            const bool online = rustendo::online_services_active();
             if (k == 0) {
                 const int64_t real = game_clock_real_unix_seconds();
                 if (online) {  // the servers expect real time: the island goes on from where it stood, then stops again

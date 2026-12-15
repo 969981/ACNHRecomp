@@ -399,16 +399,34 @@ RC_DEF(i_sshr) {
     return w.empty() ? v_shift_imm(i, ops, "{a} >> ({n} >= {bits} ? {bits} - 1 : {n})", true) : w;
 }
 
-RC_DEF(i_srshr) { return v_shift_imm(i, ops, "({a} + (int64_t(1) << ({n} - 1))) >> {n}", true); }
+// The rounding shifts of 64-bit lanes add the rounding constant in 128 bits: the carry out of bit 63 is kept, and #64
+// (allowed for .2d and d) is not a shift by the type's width (UB). The accumulating ones add in uint64_t.
+RC_DEF(i_srshr) {
+    if (vinfo(ops.at(0)).first == 64)
+        return v_shift_imm(i, ops, "({a} + (__int128(1) << ({n} - 1))) >> {n}", true);
+    return v_shift_imm(i, ops, "({a} + (int64_t(1) << ({n} - 1))) >> {n}", true);
+}
 
-RC_DEF(i_urshr) { return v_shift_imm(i, ops, "({a} + (uint64_t(1) << ({n} - 1))) >> {n}"); }
+RC_DEF(i_urshr) {
+    if (vinfo(ops.at(0)).first == 64)
+        return v_shift_imm(i, ops, "({a} + ((unsigned __int128)1 << ({n} - 1))) >> {n}");
+    return v_shift_imm(i, ops, "({a} + (uint64_t(1) << ({n} - 1))) >> {n}");
+}
 
 RC_DEF(i_ssra) { return v_shift_imm(i, ops, "{o} + ({a} >> ({n} >= {bits} ? {bits} - 1 : {n}))", true, true); }
 
 RC_DEF(i_usra) { return v_shift_imm(i, ops, "{o} + (({n} >= {bits}) ? 0 : ({a} >> {n}))", false, true); }
 
-RC_DEF(i_srsra) { return v_shift_imm(i, ops, "{o} + (({a} + (int64_t(1) << ({n} - 1))) >> {n})", true, true); }
+RC_DEF(i_srsra) {
+    if (vinfo(ops.at(0)).first == 64)
+        return v_shift_imm(i, ops, "uint64_t({o}) + uint64_t(({a} + (__int128(1) << ({n} - 1))) >> {n})", true, true);
+    return v_shift_imm(i, ops, "{o} + (({a} + (int64_t(1) << ({n} - 1))) >> {n})", true, true);
+}
 
-RC_DEF(i_ursra) { return v_shift_imm(i, ops, "{o} + (({a} + (uint64_t(1) << ({n} - 1))) >> {n})", false, true); }
+RC_DEF(i_ursra) {
+    if (vinfo(ops.at(0)).first == 64)
+        return v_shift_imm(i, ops, "{o} + uint64_t(({a} + ((unsigned __int128)1 << ({n} - 1))) >> {n})", false, true);
+    return v_shift_imm(i, ops, "{o} + (({a} + (uint64_t(1) << ({n} - 1))) >> {n})", false, true);
+}
 
 }  // namespace rc

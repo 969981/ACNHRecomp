@@ -54,13 +54,14 @@ namespace SpirvHarness.Extract
                 foreach (string f in Files("Model")) Grp(f, "model");
 
             var rc = new int[groups.Count];
+            var pairs = new ConcurrentDictionary<(string Vertex, string Fragment), byte>();
             var opts = new ParallelOptions { MaxDegreeOfParallelism = jobs };
             Parallel.ForEach(System.Collections.Concurrent.Partitioner.Create(Enumerable.Range(0, groups.Count),
                                  EnumerablePartitionerOptions.NoBuffering), opts, i =>
             {
                 var (name, path) = groups[i];
                 var log = new StringBuilder();
-                rc[i] = ExtractContainer(path, Path.Combine(o, name), log);
+                rc[i] = ExtractContainer(path, Path.Combine(o, name), log, pairs);
                 File.WriteAllText(Path.Combine(o, name + ".log"), log.ToString(), Utf8);
             });
             for (int i = 0; i < groups.Count; i++)
@@ -87,10 +88,19 @@ namespace SpirvHarness.Extract
             int mrc;
             using (var w = new StreamWriter(Path.Combine(o, "model.log"), false, Utf8) { AutoFlush = true })
             {
-                mrc = Guard(() => Models(Path.Combine(romfs, "Model"), o, jobs, mlog, w), mlog);
+                mrc = Guard(() => Models(Path.Combine(romfs, "Model"), o, jobs, mlog, w, pairs), mlog);
                 w.Write(mlog.ToString());
             }
             if (mrc != 0) Console.WriteLine("FAIL model");
+
+            var list = new StringBuilder("vertex\tfragment\n");
+            var sorted = pairs.Keys.OrderBy(x => x.Vertex, StringComparer.Ordinal)
+                                   .ThenBy(x => x.Fragment, StringComparer.Ordinal);
+            foreach (var (v, f) in sorted)
+                list.Append($"{v}\t{f}\n");
+            File.WriteAllText(Path.Combine(o, "programs.tsv"), list.ToString(), Utf8);
+            Console.WriteLine($"programs: {pairs.Count} vertex+fragment pairs");
+            WriteCompute(o);
 
             int ngroups = Directory.GetDirectories(o).Length;
             int nblocks = Directory.EnumerateFiles(o, "*", SearchOption.AllDirectories).Select(Path.GetFileName)
@@ -143,8 +153,42 @@ namespace SpirvHarness.Extract
             return true;
         }
 
+        static void WriteCompute(string o)
+        {
+            var found = new SortedDictionary<string, HashSet<string>>(StringComparer.Ordinal);
+            foreach (string m in Directory.GetFiles(o, "manifest.tsv", SearchOption.AllDirectories))
+                foreach (string line in File.ReadLines(m).Skip(1))
+                {
+                    string[] f = line.Split('\t');
+                    if (f.Length < 13 || f[1] != "compute") continue;
+                    byte[] c = File.ReadAllBytes(Path.Combine(Path.GetDirectoryName(m), f[12]));
+                    if (c.Length < 0x758) continue;
+                    string v = $"{Py.U32(c, 0x748)}\t{Py.U32(c, 0x74C)}\t{Py.U32(c, 0x750)}\t{Py.U32(c, 0x754)}";
+                    if (!found.TryGetValue(f[10], out var vs)) found[f[10]] = vs = new HashSet<string>();
+                    vs.Add(v);
+                }
+            var list = new StringBuilder("compute\tlocal_x\tlocal_y\tlocal_z\tshared_size\n");
+            int differ = 0;
+            foreach (var (h, vs) in found)
+                if (vs.Count == 1) list.Append($"{h}\t{vs.First()}\n");
+                else differ++;  // one code, control sections that disagree: the game's own at run time decides
+            File.WriteAllText(Path.Combine(o, "compute.tsv"), list.ToString(), Utf8);
+            Console.WriteLine($"compute: {found.Count - differ} blocks with their control values, {differ} that disagree");
+        }
+
+        // A program's vertex block and its fragment block ("" without one). Compute-only programs have no pipeline key.
+        static void AddPairs(Container c, ConcurrentDictionary<(string, string), byte> pairs)
+        {
+            foreach (var (_, stages) in c.Walk().SelectMany(x => x.Programs))
+            {
+                Stage vs = stages.FirstOrDefault(s => s.Kind == "vertex");
+                if (vs != null) pairs.TryAdd((vs.Hash, stages.FirstOrDefault(s => s.Kind == "pixel")?.Hash ?? ""), 0);
+            }
+        }
+
         // containers.py <path> --extract <outdir> --unique: 0, or 1 with the reason in the log.
-        static int ExtractContainer(string path, string outdir, StringBuilder log)
+        static int ExtractContainer(string path, string outdir, StringBuilder log,
+                                    ConcurrentDictionary<(string, string), byte> pairs)
         {
             try
             {
@@ -156,6 +200,7 @@ namespace SpirvHarness.Extract
                     return 1;
                 }
                 ContainerParser.Describe(c, log);
+                AddPairs(c, pairs);
                 int files = ContainerParser.ExtractUnique(c, outdir);
                 log.Append($"extracted {c.AllStages().Count()} stages ({files} files) to {outdir}\n");
                 return 0;
@@ -297,7 +342,8 @@ namespace SpirvHarness.Extract
 
         sealed record ModelStage(Stage S, byte[] Code, byte[] Ctrl);
 
-        static int Models(string models, string root, int jobs, StringBuilder log, StreamWriter progress)
+        static int Models(string models, string root, int jobs, StringBuilder log, StreamWriter progress,
+                          ConcurrentDictionary<(string, string), byte> pairs)
         {
             const string group = "model";
             string outDir = Path.Combine(root, group);
@@ -321,7 +367,7 @@ namespace SpirvHarness.Extract
             {
                 int n = Math.Min(Chunk, files.Count - c0);
                 var res = new (List<ModelStage> Stages, bool Error)[n];
-                Parallel.For(0, n, opts, i => res[i] = Scan(files[c0 + i], known));
+                Parallel.For(0, n, opts, i => res[i] = Scan(files[c0 + i], known, pairs));
                 for (int i = 0; i < n; i++)
                 {
                     if (res[i].Error) failed++;
@@ -345,8 +391,9 @@ namespace SpirvHarness.Extract
             return 0;
         }
 
-        // The stages of one model file whose code no other group has.
-        static (List<ModelStage>, bool) Scan(string path, HashSet<string> known)
+        // The stages of one model file whose code no other group has; all its programs go to `pairs`.
+        static (List<ModelStage>, bool) Scan(string path, HashSet<string> known,
+                                             ConcurrentDictionary<(string, string), byte> pairs)
         {
             var o = new List<ModelStage>();
             Container c;
@@ -361,6 +408,7 @@ namespace SpirvHarness.Extract
             }
             if (c != null)
             {
+                AddPairs(c, pairs);
                 var seen = new HashSet<string>();
                 foreach (Stage s in c.AllStages())
                 {

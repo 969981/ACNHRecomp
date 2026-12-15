@@ -6,9 +6,12 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
+
+#include "input_device.h"
 
 // The runtime's functions and variables the recompiled code calls (cpu.h, runtime.h, the generated funcs.h). On
 // Android the game's code is its own library (lib<game>_game.so) and these are exported to it from the app's.
@@ -21,6 +24,9 @@
 namespace nx {
 struct ModuleInfo;
 void log_flush();  // loader.cpp: the lines queued for the log file, written now
+// NX_BUILD_PIPELINES=1: the launcher's shader cache builder instead of the game, on the game's thread (the main thread
+// keeps the event loop, which makes the window); its exit code (nvn_pipeline_builder.cpp).
+int pipeline_builder_main();
 }  // namespace nx
 
 struct SDL_Window;
@@ -28,6 +34,22 @@ struct SDL_Window;
 namespace nx::plat {
 
 void set_window_icon(SDL_Window* window);  // app_icon.cpp (computers)
+
+// A plain exclusive lock for locks taken thousands of times a frame. On Windows std::mutex goes through msvcp140's
+// _Mtx_lock, a call into the DLL with two GetCurrentThreadId and owner bookkeeping around the SRW lock it holds: ~2%
+// of the game thread in the recording calls and of the replay thread in its upload allocations. This is the SRW lock.
+#if defined(_WIN32)
+class FastMutex {
+public:
+    void lock();
+    void unlock();
+
+private:
+    void* srw_ = nullptr;  // an SRWLOCK, SRWLOCK_INIT (platform_win.cpp)
+};
+#else
+using FastMutex = std::mutex;
+#endif
 
 #ifdef NX_GAME_DYNAMIC
 // ---- the game's code from the game folder (game_folder.cpp on desktop, platform_android.cpp on Android) ----
@@ -51,6 +73,13 @@ void start_thread(ThreadFn fn, void* arg, size_t stack_size);
 [[noreturn]] void exit_thread();
 [[noreturn]] void exit_process(int code);
 void sleep_ns(int64_t ns);
+// sleep_ns for a caller that keeps its own schedule and can be late: on Windows no spin for the last 0.5 ms (the
+// high-resolution timer wakes 0.2-0.5 ms late, more 1 time in 10; sleep_ns spins through that). Elsewhere sleep_ns.
+#if defined(_WIN32)
+void sleep_coarse_ns(int64_t ns);
+#else
+inline void sleep_coarse_ns(int64_t ns) { sleep_ns(ns); }
+#endif
 void yield();
 void set_thread_name(const char* name);
 int64_t current_thread_id();  // the host OS thread id
@@ -60,6 +89,7 @@ int64_t current_thread_id();  // the host OS thread id
 // False where not implemented.
 bool profile(const int64_t* tids, const uint64_t* const* guest_lr, size_t count, int seconds, const std::string& path);  // the host thread's name (debuggers, profilers, top)
 uint64_t monotonic_ns();
+uint64_t thread_cpu_ns();  // the calling thread's CPU time; 0 where there is none to read
 
 // ---- files ----
 FILE* fopen_utf8(const std::string& path, const char* mode);
@@ -104,10 +134,10 @@ float default_render_scale();
 [[noreturn]] void restart_app();
 // Android: `url` in the app `package` when it is installed (Instagram, GitHub), else in the browser (platform_android).
 bool open_url_in_app(const std::string& url, const char* package);  // false: nothing opened it
-// Nextendo's sign-in page (`url`, whose redirect_uri is the loopback listener) in the app's own screen, a WebView
+// Rustendo's sign-in page (`url`, whose redirect_uri is the loopback listener) in the app's own screen, a WebView
 // (android/java SignIn), so the app stays in front while the player signs in; the browser when that screen can't start.
 bool open_sign_in(const std::string& url);
-// An HTTPS request on java.net.HttpURLConnection (Android's TLS and certificate store): nextendo_http.cpp, as Android
+// An HTTPS request on java.net.HttpURLConnection (Android's TLS and certificate store): rustendo_http.cpp, as Android
 // has no curl. status 0 and `error` when nothing came back.
 bool https_request(const std::string& method, const std::string& url,
                    const std::vector<std::pair<std::string, std::string>>& headers, const std::string& body,
@@ -143,15 +173,15 @@ struct PadState {
     int32_t lx = 0, ly = 0, rx = 0, ry = 0;
 };
 void read_pad(PadState& p);  // player 1
-// Players 2.. (index 1..kMaxPlayers-1): one more controller each (platform_mac.cpp, platform_linux.cpp). false
-// while that player has none, and on hosts that only drive player 1.
+// Players 2.. (index 1..kMaxPlayers-1): one more controller each (platform_mac.cpp, platform_linux.cpp,
+// platform_sdl.cpp; input.party_play). false while that player has none, and on hosts that only drive player 1.
 constexpr int kMaxPlayers = 4;
 bool read_player_pad(int index, PadState& p);
 void rumble(float low_freq, float high_freq, uint32_t duration_ms);
 // The mouse as the console's touch screen (hle_hid.cpp): the left button held at (u, v), across the window (0..1).
 // The picture's place in the window comes from the present step (set_picture_box: x, y, w, h in 0..1), so a click
-// on the bars touches nothing.
-void set_mouse_touch(bool down, float u, float v);
+// on the bars touches nothing. `hovers`: its moves reach the game too (not while the settings screen is open).
+void set_mouse_touch(bool down, float u, float v, bool hovers);
 // A finger on it (Android), one at a time; it hovers nothing. Touches reach the game in order, also several between two
 // of its samples (finger_queue.h): each its start, the last of its moves each frame, and its end. Not all do: one that
 // ended over half a second before the game could see it does not, all but one that ended in a stall do not, nor do
@@ -172,10 +202,15 @@ void set_picture_box(float x, float y, float w, float h);
 // doing so now (it turned a key into a character lately), and while it is the keys stop driving the pad.
 void set_keyboard(uint64_t modifiers, const uint8_t keys[32]);
 bool keyboard_typing();
-// A game that can tell when its text entry is open says so each frame (games/acnh/v2_0_7.cpp): that decides typing
-// from then on, not the GetKeyCode guess (the game turns keys into characters whether its text entry is up or not).
+// A game that can tell when its text entry is open says so each frame (a text-entry hook in games/acnh/): that
+// decides typing from then on, not the GetKeyCode guess (the game turns keys into characters whether its text entry is
+// up or not).
 void keyboard_text_entry(bool open);
 bool keyboard_state_known();
+// The system's own text for the game's text entry (hle_hid.cpp GetKeyCode): each key press, whether text input was on
+// (its text then follows, if it types any), and the text, as UTF-8.
+void key_pressed(int usage, bool text_input);
+void key_typed(const char* utf8);
 // Keys that type a character (letters, digits, space, punctuation): the ones whose press tells typing from playing.
 inline bool key_types(int usage) { return (usage >= 4 && usage <= 39) || (usage >= 44 && usage <= 56); }
 // Touch controls to draw over the picture (touch_layout.cpp): circles at x, y (0..1
@@ -213,8 +248,9 @@ void frame_presented();  // after each present to the display
 uint64_t game_frames();  // the game's frames presented so far (not the repeats or generated ones): the FPS counter
 // Linux: asks power-profiles-daemon for its performance profile for as long as this process lives (frame_stats.cpp).
 void request_performance_profile();
-// Write watches (write_watch.cpp; page protection, POSIX): add fails when unsupported or full; take re-arms and
-// says whether the range was written since the last take; the crash handler calls fault first (true: handled).
+// Write watches (write_watch.cpp; page protection on POSIX, GetWriteWatch on Windows): add fails when unsupported or
+// full; take re-arms and says whether the range was written since the last take; the POSIX crash handlers call fault
+// first (true: handled).
 bool write_watch_add(uint64_t addr, uint64_t size);
 void write_watch_remove(uint64_t addr);
 // lo/hi (optional): the written bytes as [lo, hi) from addr, page-rounded; [0, UINT64_MAX) when unknown, empty when none.
@@ -261,7 +297,8 @@ int display_refresh_hz();                      // the display the window is on (
 void show_fatal(const char* text);
 void set_master_volume(float v);               // 0..1, live (scales the device output)
 std::string controller_name();                 // the connected controller ("" = none)
-std::string controller_kind();                 // "switch", "xbox", "playstation", "generic" or "" (none)
+std::string controller_kind();                 // "switch", "xbox", "playstation", "playstation5", "generic" or ""
+InputDevice last_input_device();              // keyboard or controller, the last one pressed (the button icons)
 void open_path(const std::string& path);       // shows a folder in the file manager
 // Asks the player for a folder (or a .zip when `zip`): the answer arrives later; poll with pick_result and the request's
 // id (never 0), so that no screen takes another's answer.

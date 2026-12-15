@@ -43,12 +43,17 @@ class Sdk20Ops:
         return (f"{{ int64_t s_ = 0; for (int k = 0; k < {n}; k++) s_ += c.v[{a.n}].s{bits}[k]; "
                 f"nx::V128 r = nx::vzero(); r.s{bits * 2}[0] = int{bits * 2}_t(s_); c.v[{d.n}] = r; }}")
 
+    # 64-bit lanes negate in __int128: -INT64_MIN overflows int64_t (UB) and nx::sat<int64_t> never clamps.
     def i_sqabs(self, f, i, ops):
         bits = self.vinfo(ops[0])[0]
+        if bits == 64:
+            return self.v_un(i, ops, "nx::sat128<int64_t>(a < 0 ? -__int128(a) : __int128(a))", signed=True)
         return self.v_un(i, ops, f"nx::sat<int{bits}_t>(a < 0 ? -int64_t(a) : int64_t(a))", signed=True)
 
     def i_sqneg(self, f, i, ops):
         bits = self.vinfo(ops[0])[0]
+        if bits == 64:
+            return self.v_un(i, ops, "nx::sat128<int64_t>(-__int128(a))", signed=True)
         return self.v_un(i, ops, f"nx::sat<int{bits}_t>(-int64_t(a))", signed=True)
 
     @staticmethod

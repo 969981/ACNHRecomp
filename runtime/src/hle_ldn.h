@@ -10,6 +10,7 @@ namespace nx {
 
 bool ldn_enabled();          // the game is in a local play session (online.enabled or NX_LDN=1 when it started)
 std::string ldn_visited_island();  // the host's island while this console is a guest there, else empty
+uint32_t ldn_visited_host_ip();    // the host's address (node 0) while this console is a guest there, else 0
 bool ldn_net_up();           // a network exists: this console made or joined it
 uint32_t ldn_own_ip();       // 0 without a network (host byte order, as every address here)
 // 255.255.255.255 or the network's broadcast address: the current one, or one the game was given earlier in this

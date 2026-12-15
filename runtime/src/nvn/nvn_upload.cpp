@@ -1,15 +1,20 @@
 // Texture uploads (nvn_pipeline.h): guest pool memory into the host image, untiled, widened where the host stores a
 // format wider than NVN does, and checked against what the copies read (docs/nvn/DEBUG.md #50).
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <set>
+#include <thread>
 #include <vector>
 
 #include "nvn_astc.h"
 #include "nvn_pipeline.h"
 #include "nvn_tiling.h"
 #include "platform.h"
+#if defined(NX_HAVE_RUST)
+#include "dodo_rs.h"
+#endif
 
 namespace nx::nvn {
 
@@ -29,6 +34,22 @@ void widen_r11g11b10(const uint8_t* src, uint8_t* dst, uint64_t texels) {
                          uint16_t(((v >> 22) & 0x3FF) << 5), 0x3C00};
         std::memcpy(dst + k * 8, h, 8);
     }
+}
+
+// Which code decodes and untiles the textures (README "Rust"), said once: players compare it with NX_RUST=0.
+void note_texture_code() {
+#if defined(NX_HAVE_RUST)
+    static const bool once = [] {
+        const char* untile = std::getenv("NX_RUST_UNTILE");  // nvn_tiling.cpp
+        if (dodo_rs_enabled())
+            log("rust: %s decodes ASTC and BC textures%s, %u threads (NX_RUST=0: the C++ code)", dodo_rs_version(),
+                untile && untile[0] == '1' ? " and untiles them (NX_RUST_UNTILE=1)" : "", dodo_rs_threads());
+        else
+            log("rust: off (NX_RUST=0): the C++ code decodes and untiles textures");
+        return true;
+    }();
+    (void)once;
+#endif
 }
 
 // NX_FULL_UPLOAD=1: a pitch-linear texture the CPU wrote part of is uploaded whole again (bisecting).
@@ -63,22 +84,29 @@ bool copies_fit(const Texture& t, const VkBufferImageCopy* r, uint32_t n, uint64
     return false;
 }
 
-// ASTC on a GPU without it (nvn_format.cpp): the untiled blocks of every level become RGBA8 texels, and the levels
-// are re-laid out for them (each level's layers back to back, 16-byte aligned). Logged every 200 textures: count,
-// bytes and CPU time, the cost of the decoder at load.
+// Where decoded ASTC levels go: RGBA8 texels, each level's layers back to back, 16-byte aligned. `size`: the total.
+std::vector<LinearLevel> rgba_levels(const std::vector<LinearLevel>& levels, uint32_t layers, uint64_t& size) {
+    std::vector<LinearLevel> out = levels;
+    size = 0;
+    for (LinearLevel& l : out) {
+        l.offset = size;
+        l.layer_size = uint64_t(l.width) * l.height * 4;
+        l.width_blocks = l.width, l.height_blocks = l.height;
+        size += (l.layer_size * layers + 15) & ~15ull;
+    }
+    return out;
+}
+
+// ASTC on a GPU without it (nvn_format.cpp), on the CPU (NX_ASTC_CPU=1, or without upload_astc_gpu's pipeline): the
+// untiled blocks of every level become RGBA8 texels, laid out by rgba_levels. Logged every 200 textures: count, bytes
+// and CPU time, the cost of the decoder at load.
 void decode_astc(uint32_t format, std::vector<uint8_t>& linear, std::vector<LinearLevel>& levels, uint32_t layers,
                  uint32_t bw, uint32_t bh) {
     static uint64_t textures = 0, bytes = 0, ns = 0, invalid = 0;
     const uint64_t t0 = plat::monotonic_ns();
     const bool srgb = format >= 0x87;
-    std::vector<LinearLevel> out = levels;
     uint64_t at = 0;
-    for (LinearLevel& l : out) {
-        l.offset = at;
-        l.layer_size = uint64_t(l.width) * l.height * 4;
-        l.width_blocks = l.width, l.height_blocks = l.height;
-        at += (l.layer_size * layers + 15) & ~15ull;
-    }
+    std::vector<LinearLevel> out = rgba_levels(levels, layers, at);
     std::vector<uint8_t> rgba(at);
     for (size_t k = 0; k < levels.size(); k++)
         if (levels[k].offset + levels[k].layer_size * layers <= linear.size())
@@ -128,6 +156,141 @@ Upload texture_stage(uint64_t size) {
     return upload_alloc(size, 16);
 }
 
+#include "nvn_astc_spirv.inc"
+
+struct AstcPush {
+    uint32_t width, height, slices, bw, bh, srgb, in_word, out_word;  // decode.comp's push constants
+};
+
+struct AstcDecoder {
+    VkDescriptorSetLayout set = VK_NULL_HANDLE;
+    VkPipelineLayout layout = VK_NULL_HANDLE;
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    uint64_t max_range = 0;  // maxStorageBufferRange
+};
+
+// tools/shaders/astc/decode.comp's pipeline. Null when the device refuses it (logged).
+const AstcDecoder* make_astc_decoder() {
+    static AstcDecoder a;
+    VkDevice d = vk_device();
+    VkDescriptorSetLayoutBinding b[2] = {{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+                                         {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
+    VkDescriptorSetLayoutCreateInfo dli{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    dli.bindingCount = 2, dli.pBindings = b;
+    VkPushConstantRange push{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(AstcPush)};
+    VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pli.setLayoutCount = 1, pli.pSetLayouts = &a.set;
+    pli.pushConstantRangeCount = 1, pli.pPushConstantRanges = &push;
+    VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    mi.codeSize = sizeof kAstcDecode, mi.pCode = kAstcDecode;
+    VkShaderModule sm = VK_NULL_HANDLE;
+    if (p_vkCreateDescriptorSetLayout(d, &dli, nullptr, &a.set) != VK_SUCCESS ||
+        p_vkCreatePipelineLayout(d, &pli, nullptr, &a.layout) != VK_SUCCESS ||
+        p_vkCreateShaderModule(d, &mi, nullptr, &sm) != VK_SUCCESS) {
+        log("nvn/vk: ASTC decode shader refused: ASTC decoded on the CPU");
+        return nullptr;
+    }
+    VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+    ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT, ci.stage.module = sm, ci.stage.pName = "main";
+    ci.layout = a.layout;
+    const uint64_t t0 = plat::monotonic_ns();
+    VkResult r = p_vkCreateComputePipelines(d, pipeline_cache(), 1, &ci, nullptr, &a.pipeline);
+    p_vkDestroyShaderModule(d, sm, nullptr);
+    if (r != VK_SUCCESS) {
+        log("nvn/vk: ASTC decode pipeline failed (%d): ASTC decoded on the CPU", int(r));
+        return nullptr;
+    }
+    VkPhysicalDeviceProperties props{};
+    p_vkGetPhysicalDeviceProperties(vk_physical(), &props);
+    a.max_range = props.limits.maxStorageBufferRange;
+    log("nvn/vk: ASTC decoded on the GPU from here on, its pipeline built in %.1f ms (NX_ASTC_CPU=1: on the CPU)",
+        double(plat::monotonic_ns() - t0) / 1e6);
+    return &a;
+}
+
+// The decoder once it is there: built on a thread of its own from the first ASTC upload on, as its first compile took
+// the driver ~0.3 s, a hitch on the replay thread. Until then, and with NX_ASTC_CPU=1, null: the CPU decodes (the same
+// texels).
+const AstcDecoder* astc_decoder() {
+    static std::atomic<const AstcDecoder*> ready{nullptr};
+    static const bool started = [] {
+        if (std::getenv("NX_ASTC_CPU")) return false;
+        std::thread([] { ready.store(make_astc_decoder(), std::memory_order_release); }).detach();
+        return true;
+    }();
+    return started ? ready.load(std::memory_order_acquire) : nullptr;
+}
+
+// ASTC on a GPU without it, decoded by the GPU: the blocks untiled straight into staging, a dispatch per level (a
+// thread per texel) writing the RGBA8 texels decode_astc would into more staging, laid out by rgba_levels, and the
+// copies read them from there. False when it cannot (no decoder, or not yet; guest memory short of the layout; past the
+// device's storage buffer range): decode_astc then.
+bool upload_astc_gpu(VkCommandBuffer cb, const Texture& t, GpuImage& img, uint32_t layers, uint32_t bw, uint32_t bh,
+                     uint32_t bytes) {
+    static uint64_t textures = 0, decoded = 0, ns = 0;
+    const AstcDecoder* dec = astc_decoder();
+    if (!dec) return false;
+    TextureLayout lay = block_linear_layout(img.width, img.height, layers, img.levels, bw, bh, bytes, t.block_height_gobs);
+    if (lay.levels.empty() || lay.tiled_size > t.storage_size) return false;
+    uint64_t size = 0;
+    std::vector<LinearLevel> out = rgba_levels(lay.levels, layers, size);
+    // Bound from 256-byte aligned offsets (no device asks more of a storage buffer's); the rest is pushed, in words.
+    if (lay.linear_size + 256 > dec->max_range || size + 256 > dec->max_range) return false;
+    VkDescriptorSet set = descriptor_set(dec->set);
+    if (!set) return false;
+    Upload in = texture_stage(lay.linear_size);
+    deswizzle_layout(reinterpret_cast<const uint8_t*>(t.memory), lay, bytes, in.ptr);
+    const uint64_t t0 = plat::monotonic_ns();
+    Upload u = texture_stage(size);
+    const uint64_t in_base = in.offset & ~255ull, out_base = u.offset & ~255ull;
+    VkDescriptorBufferInfo bi[2] = {{in.buffer, in_base, in.offset - in_base + lay.linear_size},
+                                    {u.buffer, out_base, u.offset - out_base + size}};
+    VkWriteDescriptorSet w[2] = {};
+    for (uint32_t k = 0; k < 2; k++) {
+        w[k].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        w[k].dstSet = set, w[k].dstBinding = k, w[k].descriptorCount = 1;
+        w[k].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, w[k].pBufferInfo = &bi[k];
+    }
+    p_vkUpdateDescriptorSets(vk_device(), 2, w, 0, nullptr);
+    p_vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, dec->pipeline);
+    p_vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, dec->layout, 0, 1, &set, 0, nullptr);
+    forget_bound_sets();  // the replay's next compute bind is not a repeat of its last any more
+    for (size_t k = 0; k < out.size(); k++) {
+        const LinearLevel& l = lay.levels[k];
+        AstcPush pc{l.width, l.height, layers, bw, bh, t.format >= 0x87,
+                    uint32_t((in.offset - in_base + l.offset) / 4), uint32_t((u.offset - out_base + out[k].offset) / 4)};
+        p_vkCmdPushConstants(cb, dec->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
+        p_vkCmdDispatch(cb, (l.width + 7) / 8, (l.height + 7) / 8, layers);
+    }
+    VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT, mb.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    p_vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, nullptr,
+                           0, nullptr);
+    std::vector<VkBufferImageCopy> copies;
+    for (uint32_t k = 0; k < out.size(); k++) {
+        VkBufferImageCopy r{};
+        r.bufferOffset = u.offset + out[k].offset;
+        r.imageSubresource = {img.aspect, k, 0, img.view_type == VK_IMAGE_VIEW_TYPE_3D ? 1u : img.layers};
+        r.imageExtent = {out[k].width, out[k].height, img.view_type == VK_IMAGE_VIEW_TYPE_3D ? layers : 1u};
+        copies.push_back(r);
+    }
+    if (!copies_fit(t, copies.data(), uint32_t(copies.size()), u.offset, size, 1, 1, 4)) {
+        clear_image(cb, img);
+    } else {
+        transition(cb, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        p_vkCmdCopyBufferToImage(cb, u.buffer, img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, uint32_t(copies.size()),
+                                 copies.data());
+    }
+    const uint64_t spent = plat::monotonic_ns() - t0;
+    note_astc_decoded(spent);  // per timing window (nvn_pipeline_cache.cpp): staging and recording only
+    decoded += size, ns += spent;
+    if (++textures % 200 == 1)
+        log("nvn/vk: ASTC decoded on the GPU: %llu textures, %.1f MB, %.1f ms to stage and record",
+            (unsigned long long)textures, double(decoded) / 1e6, double(ns) / 1e6);
+    return true;
+}
+
 }  // namespace
 
 // NX_1D_IMAGES=1: NVN 1D textures as Vulkan 1D images again (they are 2D of height 1: Ryujinx samples 1D as 2D, G8).
@@ -154,6 +317,7 @@ void upload_texture(VkCommandBuffer cb, const Texture& t, GpuImage& img, uint64_
     img.uploaded = true;
     if (gpu_profile_on()) gpu_profile_mark(cb, "texture uploads");
     if (!t.memory || !t.storage_size) return;
+    note_texture_code();
     if (std::getenv("NX_TRACE_UPLOADS") && t.storage_size >= (1u << 20)) {
         const uint8_t* m = reinterpret_cast<const uint8_t*>(t.memory);
         size_t nz = 0;
@@ -241,6 +405,7 @@ void upload_texture(VkCommandBuffer cb, const Texture& t, GpuImage& img, uint64_
         return;
     }
     const uint64_t p0 = plat::monotonic_ns();
+    if (astc_decoded(t.format) && upload_astc_gpu(cb, t, img, layers, bw, bh, bytes)) return;
     // Nothing to convert after untiling (the common case): untiled straight into the staging memory, without the
     // linear buffer in between (its allocation, a page fault per 4 KB, and a second pass over the bytes: the first
     // map or phone screen of a session uploads ~10 MB in one frame). NX_UNTILE_COPY=1: through the buffer, as before.

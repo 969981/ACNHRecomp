@@ -9,6 +9,7 @@
 #include <set>
 
 #include "nvn.h"
+#include "nvn_tiling.h"
 #include "nvn_ultrawide.h"
 #include "platform.h"
 
@@ -83,16 +84,15 @@ MemoryPool* pool_at_gpu(uint64_t gpu, uint64_t* offset) {
 ViewInfo read_view(CPU& c, uint64_t view) {
     ViewInfo v;
     if (!view) return v;
-    uint64_t tmp = scratch(c, 16);
+    auto* out = as<uint32_t>(scratch(c, 16));
+    auto at = [&](int k) { return uint64_t(out + k); };
     // Each getter returns whether the view sets that property.
-    if (driver(c, "nvnTextureViewGetLevels", {view, tmp, tmp + 4}) & 1)
-        v.base_level = ld<uint32_t>(tmp), v.levels = ld<uint32_t>(tmp + 4);
-    if (driver(c, "nvnTextureViewGetLayers", {view, tmp, tmp + 4}) & 1)
-        v.min_layer = ld<uint32_t>(tmp), v.layers = ld<uint32_t>(tmp + 4);
-    for (int k = 0; k < 4; k++) st<uint32_t>(tmp + 4 * k, 2u + k);
-    if (driver(c, "nvnTextureViewGetSwizzle", {view, tmp, tmp + 4, tmp + 8, tmp + 12}) & 1)
-        for (int k = 0; k < 4; k++) v.swizzle |= std::min<uint32_t>(ld<uint32_t>(tmp + 4 * k), 5) << (8 * k);
-    if (driver(c, "nvnTextureViewGetFormat", {view, tmp}) & 1) v.format = ld<uint32_t>(tmp);
+    if (driver(c, "nvnTextureViewGetLevels", {view, at(0), at(1)}) & 1) v.base_level = out[0], v.levels = out[1];
+    if (driver(c, "nvnTextureViewGetLayers", {view, at(0), at(1)}) & 1) v.min_layer = out[0], v.layers = out[1];
+    for (int k = 0; k < 4; k++) out[k] = 2u + k;
+    if (driver(c, "nvnTextureViewGetSwizzle", {view, at(0), at(1), at(2), at(3)}) & 1)
+        for (int k = 0; k < 4; k++) v.swizzle |= std::min<uint32_t>(out[k], 5) << (8 * k);
+    if (driver(c, "nvnTextureViewGetFormat", {view, at(0)}) & 1) v.format = out[0];
     return v;
 }
 
@@ -180,10 +180,30 @@ void MemoryPoolMapVirtual(CPU& c) {
     c.x[0] = 1;
 }
 
-// Textures by memory pool, to find the ones a flushed range covers.
+// Textures by memory pool, to find the ones a flushed range covers (under objects_lock).
 std::map<uint64_t, std::set<uint64_t>>& pool_textures() {
     static std::map<uint64_t, std::set<uint64_t>> m;
     return m;
+}
+// The pool each key is in, so taking one out touches one set: every finalize walked all the pools' sets (2% of the
+// game thread on the island).
+std::unordered_map<uint64_t, uint64_t>& pool_of_texture() {
+    static std::unordered_map<uint64_t, uint64_t> m;
+    return m;
+}
+void pool_textures_add(uint64_t pool, uint64_t key) {
+    auto [it, added] = pool_of_texture().try_emplace(key, pool);
+    if (!added && it->second != pool) pool_textures()[it->second].erase(key), it->second = pool;
+    pool_textures()[pool].insert(key);
+}
+// The pool `key` was in, 0 when none.
+uint64_t pool_textures_remove(uint64_t key) {
+    auto it = pool_of_texture().find(key);
+    if (it == pool_of_texture().end()) return 0;
+    const uint64_t pool = it->second;
+    pool_of_texture().erase(it);
+    pool_textures()[pool].erase(key);
+    return pool;
 }
 
 // Guest memory is host memory, so buffers need nothing. Textures are copies on the GPU (untiled at first use): a
@@ -317,29 +337,24 @@ void TextureInitialize(CPU& c) {  // NVNboolean (NVNtexture*, const NVNtextureBu
     uw_shadow_texture(t);  // a shadow map at half its size with video.shadows = low (nvn_ultrawide.cpp)
     if (old) {
         std::lock_guard lk(objects_lock());
-        pool_textures()[t.pool].insert(guest);
+        pool_textures_add(t.pool, guest);
     }
-    // Packaged (BNTX) textures were tiled offline with a block height often one step below the default
-    // (docs/nvn/TILING.md). The layout the builder returns does not carry it (it reads 1 for every texture in
-    // Wonder), so it only says "packaged", and the block height is the fit that matches every BNTX texture in the
-    // game: the smallest power of two >= rows * 3 / 32, at most 16 GOBs.
-    uint64_t layout = driver(c, "nvnTextureBuilderGetPackagedTextureLayout", {builder});
-    if (layout >= kModuleBase && layout < kKernelBase + kKernelSize) layout = ld<uint64_t>(layout);
-    if (layout) {
-        uint32_t bw = 1, bh = 1, bytes = 0;
-        format_block(t.format, bw, bh, bytes);
-        uint32_t rows = (t.height + bh - 1) / bh, h = 1;
-        while (h * 32 < rows * 3 && h < 16) h <<= 1;
-        t.block_height_gobs = h;
-    }
+    // A packaged (BNTX) texture was tiled offline, often with a block height one step below the default. main+24d150
+    // sets its NVNpackagedTextureLayout from the BRTI's texture layout (+0x34) when the BRTI is packaged; the getter
+    // (sdk+4d0640) writes it back and returns whether one was set. Its low nibble is the block height's log2 in GOBs:
+    // the driver puts it where its own default (sdk+5025e0) puts that log2 (sdk+4d10c8).
+    auto* layout = as<uint32_t>(scratch(c, 4));
+    if (driver(c, "nvnTextureBuilderGetPackagedTextureLayout", {builder, uint64_t(layout)}) & 0xf)
+        t.block_height_gobs = packaged_block_height_gobs(*layout);
 
     // Swizzle: single-channel textures are often read through it (a font atlas in R8 read as alpha = R); without
     // it Vulkan returns alpha 1 and the text shaders covered the screen.
     {
-        uint64_t tmp = scratch(c, 16);
-        for (int k = 0; k < 4; k++) st<uint32_t>(tmp + 4 * k, 2u + k);
-        driver(c, "nvnTextureBuilderGetSwizzle", {builder, tmp, tmp + 4, tmp + 8, tmp + 12});
-        for (int k = 0; k < 4; k++) t.swizzle[k] = uint8_t(std::min<uint32_t>(ld<uint32_t>(tmp + 4 * k), 5));
+        auto* out = as<uint32_t>(scratch(c, 16));
+        for (int k = 0; k < 4; k++) out[k] = 2u + k;
+        driver(c, "nvnTextureBuilderGetSwizzle",
+               {builder, uint64_t(out), uint64_t(out + 1), uint64_t(out + 2), uint64_t(out + 3)});
+        for (int k = 0; k < 4; k++) t.swizzle[k] = uint8_t(std::min<uint32_t>(out[k], 5));
     }
     if (auto* p = get<MemoryPool>(t.pool)) {
         t.memory = pool_host(*p, t.offset);
@@ -355,7 +370,7 @@ void TextureInitialize(CPU& c) {  // NVNboolean (NVNtexture*, const NVNtextureBu
         note_replaced(guest);
         keep_for_slots(guest);
         hand_image_to_snapshots(guest);
-        pool_textures()[t.pool].insert(guest);
+        pool_textures_add(t.pool, guest);
         publish_locked(guest, std::move(fresh));
     }
     c.x[0] = 1;
@@ -373,11 +388,15 @@ constexpr uint64_t kKeptTexture = 0xF000000000000000ull;  // host keys of finali
 // pointed at, and is destroyed once no slot names it.
 // Moves the texture at `guest` to a host key when a pool slot still names it, and points those slots there (under
 // objects_lock). Returns the key, or 0 when no slot names it.
-uint64_t keep_for_slots(uint64_t guest) {
-    // Off unless NX_KEEP_TEXTURES=1: kept textures fed stale data to the course's sky (white, blocky) and did not fix
-    // what they were for (docs/nvn/DEBUG.md #38); missing pool textures sample the dummy without a pass break (#34).
+// Off unless NX_KEEP_TEXTURES=1: kept textures can feed stale data to later draws; missing pool textures sample the
+// dummy without a pass break. Off, no slot lists are kept either (g_registered).
+bool keep_textures() {
     static const bool on = std::getenv("NX_KEEP_TEXTURES") != nullptr;
-    if (!on) return 0;
+    return on;
+}
+
+uint64_t keep_for_slots(uint64_t guest) {
+    if (!keep_textures()) return 0;
     auto reg = g_registered.find(guest);
     uint64_t kept = 0;
     if (reg == g_registered.end()) return 0;
@@ -403,8 +422,7 @@ uint64_t keep_for_slots(uint64_t guest) {
         if (g_registered[kept].size() == 1) g_kept_order.push_back({kept, plat::monotonic_ns()});
     }
     g_registered.erase(guest);
-    for (auto& [pool, set] : pool_textures())
-        if (set.erase(guest) && kept) set.insert(kept);
+    if (uint64_t pool = pool_textures_remove(guest); pool && kept) pool_textures_add(pool, kept);
     return kept;
 }
 
@@ -422,7 +440,7 @@ void expire_kept() {
         g_kept_order.pop_front();
         if (!t) continue;
         g_registered.erase(key);
-        for (auto& [pool, set] : pool_textures()) set.erase(key);
+        pool_textures_remove(key);
         defer_object(std::move(o->second));
         objects().erase(o);
         g_released_kept++;
@@ -439,7 +457,7 @@ void TextureFinalize(CPU& c) {
         note_replaced(guest);  // a replay in flight keeps resolving it (#55)
         hand_image_to_snapshots(guest);
         uint64_t kept = keep_for_slots(guest);
-        for (auto& [pool, set] : pool_textures()) set.erase(guest);
+        pool_textures_remove(guest);
         expire_kept();
         if (kept) return;
         if (!old) {  // in the same section (#55)
@@ -479,10 +497,33 @@ uint64_t make_snapshot(uint64_t guest) {  // under objects_lock
     uint64_t key = kSnapshot | ++g_next_snapshot;
     objects()[key] = std::move(copy);
     auto& keys = g_snapshots_of[guest];
-    if (keys.size() >= 16)  // re-registered every frame: forget the copies already dropped
+    // Re-registered every frame: forget the copies already dropped, when the list is about to grow (a scan on every
+    // call, with a texture in 16 or more slots, was most of TexturePoolRegister's time).
+    if (keys.size() >= 16 && keys.size() == keys.capacity())
         keys.erase(std::remove_if(keys.begin(), keys.end(), [](uint64_t k) { return !objects().count(k); }), keys.end());
     keys.push_back(key);
     return key;
+}
+
+// The snapshot at `key` is what make_snapshot(guest) would make now: taken from guest's current texture (a re-init
+// forgets its snapshots, hand_image_to_snapshots) with the same fields, and holding no inherited image. The game
+// re-registers its textures every frame: a new copy each time was most of TexturePoolRegister's cost and freed an
+// object per call, which empties the recording's command buffer cache (nvn_cmd.cpp). Under objects_lock.
+bool snapshot_current(uint64_t key, uint64_t guest) {
+    auto s = g_snapshots_of.find(guest);
+    if (s == g_snapshots_of.end() || std::find(s->second.begin(), s->second.end(), key) == s->second.end()) return false;
+    auto so = objects().find(key), o = objects().find(guest);
+    if (so == objects().end() || o == objects().end()) return false;
+    auto* c = dynamic_cast<Texture*>(so->second.get());
+    auto* t = dynamic_cast<Texture*>(o->second.get());
+    return c && t && !c->image && c->target == t->target && c->format == t->format && c->flags == t->flags &&
+           c->levels == t->levels && c->samples == t->samples && c->depth_stencil_mode == t->depth_stencil_mode &&
+           c->width == t->width && c->height == t->height && c->depth == t->depth && c->stride == t->stride &&
+           c->uw == t->uw && c->base_w == t->base_w && c->base_h == t->base_h && c->uw_gen == t->uw_gen &&
+           c->shadow == t->shadow && c->pool == t->pool && c->offset == t->offset &&
+           c->storage_size == t->storage_size && c->memory == t->memory && c->gpu == t->gpu &&
+           c->block_height_gobs == t->block_height_gobs && std::memcmp(c->swizzle, t->swizzle, sizeof c->swizzle) == 0 &&
+           c->pool_swizzle.load() == t->pool_swizzle.load();
 }
 
 void drop_snapshot(uint64_t key) {  // under objects_lock
@@ -530,7 +571,7 @@ void release_kept(uint64_t key) {
             if (d && d->textures.count(id) && d->textures[id] == key) return;  // still named
         }
     g_registered.erase(key);
-    for (auto& [pool, set] : pool_textures()) set.erase(key);
+    pool_textures_remove(key);
     if (auto o = objects().find(key); o != objects().end()) defer_object(std::move(o->second)), objects().erase(o);
     g_released_kept++;
 }
@@ -546,7 +587,8 @@ void write_texels(CPU& c, uint64_t row_stride, uint64_t image_stride) {
     ViewInfo v = read_view(c, c.x[1]);
     Texture::TexelWrite w;
     w.level = v.base_level;
-    w.x = uint32_t(region->x), w.y = uint32_t(region->y), w.z = uint32_t(region->z);
+    // The driver (sdk+4d2580) starts at the view's first layer, when it sets one, plus the region's z.
+    w.x = uint32_t(region->x), w.y = uint32_t(region->y), w.z = uint32_t(region->z) + v.min_layer;
     w.w = uint32_t(region->width), w.h = uint32_t(region->height), w.d = std::max(1u, uint32_t(region->depth));
     uint32_t bw = 1, bh = 1, bytes = 4;
     format_block(t->format, bw, bh, bytes);
@@ -637,11 +679,16 @@ void TexturePoolRegister(CPU& c) {
         note_pool_change(c.x[0], id, before);
         uint64_t old = before.texture;
         d->textures[id] = c.x[2];
-        if (auto s = d->snapshots.find(uint32_t(c.x[1])); s != d->snapshots.end()) drop_snapshot(s->second);
-        if (uint64_t snap = make_snapshot(c.x[2])) d->snapshots[uint32_t(c.x[1])] = snap;
-        auto& slots = g_registered[c.x[2]];  // re-registered every frame: keep each slot once
-        std::pair<uint64_t, uint32_t> slot{c.x[0], uint32_t(c.x[1])};
-        if (std::find(slots.begin(), slots.end(), slot) == slots.end()) slots.push_back(slot);
+        auto s = d->snapshots.find(uint32_t(c.x[1]));
+        if (s == d->snapshots.end() || !snapshot_current(s->second, c.x[2])) {
+            if (s != d->snapshots.end()) drop_snapshot(s->second);
+            if (uint64_t snap = make_snapshot(c.x[2])) d->snapshots[uint32_t(c.x[1])] = snap;
+        }
+        if (keep_textures()) {
+            auto& slots = g_registered[c.x[2]];  // re-registered every frame: keep each slot once
+            std::pair<uint64_t, uint32_t> slot{c.x[0], uint32_t(c.x[1])};
+            if (std::find(slots.begin(), slots.end(), slot) == slots.end()) slots.push_back(slot);
+        }
         if (old && old != c.x[2]) release_kept(old);
         // A view setting only a base level, first layer or format counts too (it was dropped: level 0 sampled).
         if (v.base_level || v.levels || v.min_layer || v.layers || v.swizzle || v.format)

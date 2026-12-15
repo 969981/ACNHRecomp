@@ -16,6 +16,12 @@ T* as(uint64_t address) {
     return reinterpret_cast<T*>(address);
 }
 
+// What a vtable symbol (_ZTV...) starts with; an object's vtable pointer is the address right after it
+struct VtablePrefix {
+    int64_t offset_to_top;
+    uint64_t type_info;
+};
+
 // What x29 points at: the caller's record and the return address
 struct FrameRecord {
     const FrameRecord* previous;

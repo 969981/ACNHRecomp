@@ -34,6 +34,8 @@
 #include <nx/runtime.h>
 
 #include "config.h"
+#include "host_ping.h"
+#include "mods.h"
 #include "platform.h"
 #include "ui/i18n.h"
 #include "ui/settings.h"
@@ -84,6 +86,7 @@ std::atomic<int64_t> g_picture_ns{0};  // when the game's first picture was show
 std::atomic<bool> g_capture{false};     // a key binding is being chosen (settings.cpp)
 std::atomic<int> g_captured{0};
 std::atomic<bool> g_text_field{false};  // a text field has the keyboard (ui_text_field)
+std::atomic<bool> g_wants_mouse{false};  // it is over a window (ui_wants_mouse)
 
 void push(const Input& in) {
     std::lock_guard lk(g_in_lock);
@@ -504,6 +507,22 @@ void draw_fps_overlay(float scale) {
     if (gen[0]) dl->AddText(ImVec2(p0.x + pad.x + fs.x, p0.y + pad.y), IM_COL32(255, 236, 140, 245), gen);
 }
 
+// The round trip to the visited island's host (host_ping.h), as the FPS counter and under it when that is shown too.
+void draw_ping_overlay(float scale, int ms, bool below_fps) {
+    char text[32];
+    if (ms >= 0) std::snprintf(text, sizeof text, host_ping_near() ? "~%d ms" : "%d ms", ms);  // ~: a router near it
+    else std::snprintf(text, sizeof text, "- ms");  // the host's router does not answer ICMP
+    const ImVec2 ts = ImGui::CalcTextSize(text);
+    const ImVec2 pad(10.0f * scale, 5.0f * scale);
+    const float margin = 12.0f * scale, h = ts.y + pad.y * 2.0f;
+    const float top = margin + (below_fps ? h + 6.0f * scale : 0.0f);
+    const ImVec2 p1(ImGui::GetIO().DisplaySize.x - margin, top + h);
+    const ImVec2 p0(p1.x - ts.x - pad.x * 2.0f, top);
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    dl->AddRectFilled(p0, p1, IM_COL32(20, 18, 15, 190), 8.0f * scale);
+    dl->AddText(ImVec2(p0.x + pad.x, p0.y + pad.y), IM_COL32(255, 252, 240, 245), text);
+}
+
 }  // namespace
 
 void ui_vulkan_ready(PFN_vkGetInstanceProcAddr gipa, VkInstance instance, VkPhysicalDevice physical, VkDevice device,
@@ -561,6 +580,60 @@ void rotate_draw_data(ImDrawData* dd, int r, float uw, float uh) {
 }
 }  // namespace
 
+// The mods' windows (modkit): over the game, mouse only, as the HDR panel
+static std::string mods_label(const char* label, const char* id) { return std::string(label) + "###" + id; }
+
+static void mods_draw() {
+    mk_ui ui{};
+    ui.begin = [](void*, const char* title, const char* id) {
+        ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(FLT_MAX, ImGui::GetIO().DisplaySize.y * 0.8f));
+        ImGui::Begin(mods_label(title, id).c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoNav);
+    };
+    ui.end = [](void*) { ImGui::End(); };
+    ui.text = [](void*, const char* text) { ImGui::TextUnformatted(text); };
+    ui.button = [](void*, const char* label, const char* id) { return int(ImGui::Button(mods_label(label, id).c_str())); };
+    ui.checkbox = [](void*, const char* label, const char* id, int value) {
+        bool on = value != 0;
+        return int(ImGui::Checkbox(mods_label(label, id).c_str(), &on));
+    };
+    ui.section = [](void*, const char* label, const char* id) { return int(ImGui::TreeNode(mods_label(label, id).c_str())); };
+    ui.end_section = [](void*) { ImGui::TreePop(); };
+    ui.input = [](void*, const char* label, const char* id, char* text, size_t size) {
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 16);
+        return int(ImGui::InputText(mods_label(label, id).c_str(), text, size));
+    };
+    ui.number = [](void*, const char* label, const char* id, double* value, double step, int whole) {
+        ImGui::PushID(id);
+        ImGui::PushItemFlag(ImGuiItemFlags_ButtonRepeat, true);
+        bool changed = ImGui::Button("-");
+        if (changed) *value -= step;
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 6);
+        // A whole number only once Enter is pressed: 1 on the way to 12 may not be good
+        if (whole)
+            changed |= ImGui::InputScalar("##value", ImGuiDataType_Double, value, nullptr, nullptr, "%.0f", ImGuiInputTextFlags_EnterReturnsTrue);
+        else
+            changed |= ImGui::DragScalar("##value", ImGuiDataType_Double, value, float(step), nullptr, nullptr, "%.3f");
+        ImGui::SameLine();
+        if (ImGui::Button("+")) *value += step, changed = true;
+        ImGui::PopItemFlag();
+        ImGui::SameLine();
+        ImGui::TextUnformatted(label);
+        ImGui::PopID();
+        return int(changed);
+    };
+    ui.color = [](void*, const char* label, const char* id, double rgba[4]) {
+        float c[4] = {float(rgba[0]), float(rgba[1]), float(rgba[2]), float(rgba[3])};
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 16);
+        const bool changed = ImGui::ColorEdit4(mods_label(label, id).c_str(), c, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR);
+        if (changed) std::copy(c, c + 4, rgba);
+        return int(changed);
+    };
+    ImGui::GetIO().ConfigDragClickToInputText = true;
+    mods_draw_ui(ui);
+    ImGui::GetIO().ConfigDragClickToInputText = false;
+}
+
 void ui_record(VkCommandBuffer cb, VkImage image, VkFormat format, VkExtent2D extent) {
     static bool open_checked = false;  // NX_UI_OPEN read here too: Android sets config.txt's variables after static init
     if (!open_checked) open_checked = true, g_visible = g_visible || std::getenv("NX_UI_OPEN") != nullptr;
@@ -575,6 +648,8 @@ void ui_record(VkCommandBuffer cb, VkImage image, VkFormat format, VkExtent2D ex
     if (hint_t > 8.0f) g_first_hint = false;
     const bool hint = g_first_hint && pic;
     const bool show_fps = config_show_fps();
+    const int ping_ms = config_show_ping() ? host_ping_ms() : kPingNotVisiting;
+    const bool show_ping = ping_ms != kPingNotVisiting;
     static bool was_visible = false;
     static clock::time_point opened_at;
     const bool visible = g_visible.load();
@@ -583,7 +658,10 @@ void ui_record(VkCommandBuffer cb, VkImage image, VkFormat format, VkExtent2D ex
     was_visible = visible;
     const float notice_t = g_notice_ns ? float(now_ns - g_notice_ns) / 1e9f : -1.0f;
     const bool notice = notice_t >= 0 && notice_t < g_notice_seconds;
-    if ((!visible && !hint && !show_fps && !g_hdr_panel && !notice) || !extent.width || !extent.height) return;
+    const bool mods = mods_have_ui();
+    if ((!visible && !hint && !show_fps && !show_ping && !g_hdr_panel && !notice && !mods) || !extent.width ||
+        !extent.height)
+        return;
     if (!init_imgui(format)) return;
     ImGuiIO& io = ImGui::GetIO();
     float scale = theme_scale(up_w, up_h);
@@ -600,6 +678,7 @@ void ui_record(VkCommandBuffer cb, VkImage image, VkFormat format, VkExtent2D ex
     ImGui_ImplVulkan_NewFrame();
     ImGui::NewFrame();
     g_text_field = io.WantTextInput;
+    g_wants_mouse = io.WantCaptureMouse;
     ImGui::PushFont(g_font_body);
     if (g_visible) {
         float opening = std::clamp(std::chrono::duration<float>(now - opened_at).count() / 0.22f, 0.0f, 1.0f);
@@ -610,6 +689,7 @@ void ui_record(VkCommandBuffer cb, VkImage image, VkFormat format, VkExtent2D ex
     } else {
         if (hint) settings_hint(scale, hint_t);
         if (g_hdr_panel) hdr_panel_draw(scale);
+        if (mods) mods_draw();
     }
     if (notice) {  // a pill at the top centre, fading out over its last half second
         std::string text;
@@ -629,6 +709,7 @@ void ui_record(VkCommandBuffer cb, VkImage image, VkFormat format, VkExtent2D ex
     if (show_fps) {
         draw_fps_overlay(scale);
     }
+    if (show_ping) draw_ping_overlay(scale, ping_ms, show_fps);
     ImGui::PopFont();
     ImGui::Render();
     ImDrawData* dd = ImGui::GetDrawData();
@@ -769,28 +850,32 @@ void ui_event(const SDL_Event& e) {
                 log("ui: HDR panel %s", g_hdr_panel ? "opened" : "closed");
                 return;
             }
-            if (!g_visible) return;
+            // Keys are the game's unless one of a mod's fields is typed in; let go of always, or they would be held
+            if (!g_visible && (down ? !ui_text_field() : !mods_have_ui())) return;
             if (ImGuiKey k = imgui_key(e.key.scancode); k != ImGuiKey_None && !(down && key_is_other_button(e.key.scancode)))
                 push({Input::Key, k, down});
             Input mod{Input::Key, ImGuiMod_Ctrl, (e.key.mod & SDL_KMOD_CTRL) != 0};
             push(mod);
             Input sh{Input::Key, ImGuiMod_Shift, (e.key.mod & SDL_KMOD_SHIFT) != 0};
             push(sh);
+            // AltGr comes as Ctrl + Alt on Windows: without Alt, ImGui takes its characters for a Ctrl shortcut
+            Input alt{Input::Key, ImGuiMod_Alt, (e.key.mod & SDL_KMOD_ALT) != 0};
+            push(alt);
             break;
         }
         case SDL_EVENT_TEXT_INPUT: {
-            if (!g_visible) return;
+            if (!ui_text_field()) return;
             Input in{Input::Char};
             std::snprintf(in.text, sizeof in.text, "%s", e.text.text);
             push(in);
             break;
         }
         case SDL_EVENT_MOUSE_MOTION:
-            if (g_visible || g_hdr_panel) push(mouse_at(e.motion.windowID, e.motion.x, e.motion.y));
+            if (g_visible || g_hdr_panel || mods_have_ui()) push(mouse_at(e.motion.windowID, e.motion.x, e.motion.y));
             break;
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
         case SDL_EVENT_MOUSE_BUTTON_UP: {
-            if (!g_visible && !g_hdr_panel) return;
+            if (!g_visible && !g_hdr_panel && !mods_have_ui()) return;
             int b = e.button.button == SDL_BUTTON_LEFT ? 0 : e.button.button == SDL_BUTTON_RIGHT ? 1 : 2;
             push(mouse_at(e.button.windowID, e.button.x, e.button.y));
             push({Input::MouseButton, b, e.type == SDL_EVENT_MOUSE_BUTTON_DOWN});
@@ -918,7 +1003,8 @@ uint64_t ui_filter_game_buttons(uint64_t buttons, bool captured) {
     static clock::time_point pressed_at[2], tap_until[2];
     const auto now = clock::now();
     if (captured) {
-        blocked |= buttons & shortcut;
+        // Every button the screen had, not only + and -: the B that closes it is still held on the game's next frames.
+        blocked |= buttons;
         pending = forwarded = 0;
         tap_until[0] = tap_until[1] = clock::time_point{};
         previous = buttons;
@@ -927,7 +1013,7 @@ uint64_t ui_filter_game_buttons(uint64_t buttons, bool captured) {
     blocked &= buttons;
     const uint64_t pressed = buttons & ~previous & shortcut & ~blocked;
     const uint64_t released = previous & ~buttons & shortcut;
-    uint64_t output = buttons & ~shortcut;
+    uint64_t output = buttons & ~shortcut & ~blocked;
     const uint64_t shortcut_buttons[] = {plus, minus};
     for (int i = 0; i < 2; ++i) {
         const uint64_t bit = shortcut_buttons[i];
@@ -952,7 +1038,9 @@ uint64_t ui_filter_game_buttons(uint64_t buttons, bool captured) {
 
 bool ui_visible() { return g_visible; }
 
-bool ui_text_field() { return g_visible && g_text_field; }
+bool ui_text_field() { return (g_visible || mods_have_ui()) && g_text_field; }
+
+bool ui_wants_mouse() { return mods_have_ui() && g_wants_mouse; }
 
 void ui_begin_key_capture() {
     g_captured = 0;

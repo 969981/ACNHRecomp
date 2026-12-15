@@ -8,14 +8,21 @@
 #include <string>
 #include <vector>
 
+#include "byml.h"
+
 namespace nx {
 
 // The enabled mods' romfs folders, the first listed (the one that wins) first (hle_fs.cpp).
 std::vector<std::string> romfs_mod_roots();
 
 // Reads the patches of every enabled mod and serves the files they change, patched, as virtual files (with the
-// ResourceSizeTable raised to fit them). Once, when the RomFS mounts; nothing when no mod has patches.
+// ResourceSizeTable raised to fit them where resource_sizes_hooked is not set), then the settings that change a parameter
+// (game.river_jump); our online flows when Discord joins or auto-open are on (online_flows.cpp). Once, when the RomFS
+// mounts; nothing when no mod has patches and none of those settings is on.
 void nookkit_install();
+
+// Records in `growth` (ResourceSizeTable name -> bytes to add) a served file that grew from `before` to `after` bytes
+void grew(std::map<std::string, int64_t>& growth, const std::string& name, size_t before, size_t after);
 
 namespace nookkit {
 
@@ -53,6 +60,11 @@ std::string patch_archive(const std::string& sarc_zs, const std::string& locale,
 // The msbt files (names as the SARC has them) of a Message archive.
 std::vector<std::string> archive_files(const std::string& sarc_zs);
 
+// One file of a .sarc.zs (empty when it is not there), and the archive with that file's data replaced (empty when the
+// archive cannot be read). glyph_font.cpp's font archive.
+std::string archive_file(const std::string& sarc_zs, const std::string& name);
+std::string replace_in_archive(const std::string& sarc_zs, const std::string& name, const std::string& data);
+
 // ---- NookKit/Bcsv: table rows ------------------------------------------------------------------------------------
 
 struct BcsvCell {
@@ -81,14 +93,7 @@ struct BcsvPatches {
 
 // ---- NookKit/Pack: BYML files in Pack/<archive>.pack ----------------------------------------------------------------
 
-struct BymlNode {
-    enum Kind { String, Array, Dict, Bool, Int, Float, Int64, Null } kind = Null;
-    std::string str;
-    std::vector<BymlNode> arr;
-    std::map<std::string, BymlNode> dict;  // sorted, as the game looks keys up by binary search
-    int64_t num = 0;                        // Bool, Int, Int64
-    float f = 0;
-};
+using BymlNode = byml::Node;  // byml.h
 
 struct PackFile {
     std::string source;
@@ -104,14 +109,32 @@ struct PackPatches {
     std::string apply(const std::string& archive, const std::string& sarc, int* files) const;
 };
 
-// A BYML document (version 1 to 4, "YB" little or "BY" big endian); empty when the root is not a container.
-std::string write_byml(const BymlNode& root, bool big_endian, uint16_t version);
+
+// ---- one number of a BYML file in a pack (the settings that change a parameter: game.river_jump) -------------------
+
+// Every value of `key`, in any dictionary of the BYML document, set to `value` in place (the file keeps its size and
+// layout): a Float, a Double, or an integer (Int, UInt, Int64, UInt64; rounded). The number set; 0 when the key is
+// not there or none of its values is a number (*why says which), -1 when it is not a BYML document it can read.
+int set_byml_number(std::string& byml, const std::string& key, double value, std::string* why = nullptr);
+
+// The same in the BYML file `file` of a .pack (a SARC), else in the one file whose name ends with "/" and `file`'s
+// own name (another folder in another version). The archive with it changed, in place: same size and layout, so its
+// ResourceSizeTable entry still fits. Empty when nothing was changed; *why says why.
+std::string set_pack_number(const std::string& sarc, const std::string& file, const std::string& key, double value,
+                            int* changed, std::string* why);
 
 // ---- shared -------------------------------------------------------------------------------------------------------
 
 // A ResourceSizeTable (Yaz0 or plain) with the entries named in `growth` ("Message/LayoutMsg_USen.sarc") raised by
 // their byte counts. Empty when it cannot be read.
 std::string raise_rstb(const std::string& table, const std::map<std::string, int64_t>& growth);
+
+// The most bytes of its heap a resource uses while it loads (what ResourceSizeTable holds: the game's own files use
+// this much or less), by the table's name for it ("Model/X.Nin_NX_NVN") and its file, as it is in the RomFS.
+int64_t resource_size(const std::string& name, const std::string& file);
+
+// The game looks sizes up through it (games/acnh/resource_sizes.cpp): the table is left as it is
+extern bool resource_sizes_hooked;
 
 // For tests/nookkit_test.cpp: the msbt files of an archive that do not rebuild to the same bytes (-1: the archive
 // cannot be read), one message's text (UTF-16, NUL included; empty when not there), and a file of a SARC.

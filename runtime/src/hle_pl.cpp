@@ -2,7 +2,7 @@
 //
 // On the console the pl sysmodule loads the system fonts (system archives 0100000000000810-814) into shared memory
 // in BFTTF form: an 8-byte header {magic, size} and the TrueType data, both XORed with a key. The game hands that
-// to nn::fontll::ScalableFontEngineHelper::Decode (sdk+3093c0 in SDK 16), which accepts the data already decoded
+// to nn::fontll::ScalableFontEngineHelper::Decode (sdk+3763b0 in ACNH 3.0.3), which accepts the data already decoded
 // when the first word is the plain magic 0x18029A7F, and then only skips the header.
 //
 // So any TrueType font works: <data root>/fonts/shared_<type>.ttf (0 standard, 1 simplified Chinese, 2 its

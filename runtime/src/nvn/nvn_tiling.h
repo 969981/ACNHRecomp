@@ -33,6 +33,10 @@ uint64_t block_linear_size(uint32_t width_blocks, uint32_t height_blocks, uint32
 // Packaged (BNTX) textures carry their own, often smaller, value; see docs/nvn/TILING.md.
 uint32_t default_block_height_gobs(uint32_t rows);
 
+// Block height of level 0 of a packaged texture, from its NVNpackagedTextureLayout: the low nibble is its log2, as
+// the driver's layout reads it (sdk+4d10c8); at most 32 GOBs.
+uint32_t packaged_block_height_gobs(uint32_t layout);
+
 // Block height of a mip level `rows` block rows tall, given level 0's: the hardware halves it while the level fits
 // in half a block, so it is min(level 0's, the smallest power of two >= rows / 8).
 uint32_t mip_block_height_gobs(uint32_t rows, uint32_t block_height_gobs0);

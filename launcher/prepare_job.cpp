@@ -227,6 +227,7 @@ bool prepare_start(const PrepareArgs& a, std::string& error) {
     o.platforms = a.platforms;
     o.variant_60fps = a.variant_60fps;
     o.in_place = a.in_place;
+    o.smaller_textures = a.smaller_textures;
     o.zig = t.zig;
     o.shader_tool = t.shader_tool;
     std::lock_guard lk(g_lock);
@@ -246,7 +247,7 @@ bool prepare_start(const PrepareArgs& a, std::string& error) {
     for (const std::string& d : a.dlc) what += " --dlc \"" + d + "\"";
     add_line("Project Dodo " NX_VERSION_STRING ": preparing" + what +
              (a.in_place ? std::string(" --in-place") : " --out \"" + a.out + "\"") +
-             (a.variant_60fps ? "" : " --no-60fps"));
+             (a.variant_60fps ? "" : " --no-60fps") + (a.smaller_textures ? " --smaller-textures" : ""));
     return true;
 #else
     (void)a;

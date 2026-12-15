@@ -8,9 +8,11 @@
 #include <cctype>
 #include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <map>
 #include <unordered_map>
+#include <unordered_set>
 #include <set>
 #include <memory>
 #include <mutex>
@@ -27,6 +29,7 @@
 #include <nx/runtime.h>
 
 #include "guest_path.h"
+#include "mods.h"
 #include "nookkit.h"
 #include "platform.h"
 #include "types/fs.h"
@@ -218,6 +221,37 @@ const std::vector<fs::path>& mod_roots() {
     return roots;
 }
 
+// The enabled mods' file of a RomFS path; empty when none has it. Not a ResourceSizeTable where the sizes are answered
+// for (games/acnh/resource_sizes.cpp): one mod's knows nothing of the others' files.
+fs::path layered_file(const std::string& relative_to_romfs) {
+    if (nookkit::resource_sizes_hooked && relative_to_romfs == "System/Resource/ResourceSizeTable.srsizetable") return {};
+    // '/' separators; ASCII case folded on Windows, whose file system matches names that way.
+    auto key = [](std::string s) {
+        std::replace(s.begin(), s.end(), '\\', '/');
+#ifdef _WIN32
+        for (char& ch : s)
+            if (ch >= 'A' && ch <= 'Z') ch = char(ch - 'A' + 'a');
+#endif
+        return s;
+    };
+    
+    static const std::vector<std::unordered_set<std::string>> files = [&] {
+        std::vector<std::unordered_set<std::string>> v;
+        for (const fs::path& root : mod_roots()) {
+            std::unordered_set<std::string>& set = v.emplace_back();
+            std::error_code ec;
+            for (fs::recursive_directory_iterator it(root, fs::directory_options::follow_directory_symlink, ec), end;
+                 !ec && it != end; it.increment(ec))
+                if (it->is_regular_file(ec)) set.insert(key(utf8(it->path().lexically_relative(root))));
+        }
+        return v;
+    }();
+    const std::string k = key(relative_to_romfs);
+    for (size_t i = 0; i < files.size(); i++)
+        if (files[i].count(k)) return mod_roots()[i] / fs::u8path(relative_to_romfs);
+    return {};
+}
+
 // The RomFS with the update applied, loose: <data root>/romfs (a game folder prepared in place, or by
 // ACNHRecomp-Importer) or
 // <data root>/extract/romfs (a setup's data folder).
@@ -247,13 +281,8 @@ fs::path resolve(const std::string& guest) {
     // The button icons of the chosen controller style (glyphs.cpp: a redrawn copy of the game's icon font).
     if (it->second == romfs && !rest.empty())
         if (std::string g = glyph_override(rest); !g.empty()) return fs::u8path(g);
-    if (!mod_roots().empty() && it->second == romfs && !rest.empty()) {
-        std::error_code ec;
-        for (const fs::path& root : mod_roots()) {
-            fs::path p = root / fs::u8path(rest);
-            if (fs::is_regular_file(p, ec)) return p;
-        }
-    }
+    if (it->second == romfs && !rest.empty())
+        if (fs::path p = layered_file(rest); !p.empty()) return p;
     return it->second / fs::u8path(rest);
 }
 
@@ -328,6 +357,7 @@ void Unmount(CPU& c) {
 // Saves are logged (rare, small): what the game created, wrote, renamed and committed, and each failure.
 void Commit(CPU& c) {  // (const char* mount[, const CommitOption&])
     log("fs: save: Commit(%s)", cstr(c.x[0]).c_str());
+    mods_save();
     c.x[0] = kOk;
 }
 
@@ -335,6 +365,7 @@ void CommitMultiple(CPU& c) {  // (const char* const* mounts, int count)
     std::string names;
     for (int k = 0; k < int(c.x[1]) && k < 8; k++) names += (k ? ", " : "") + cstr(as<uint64_t>(c.x[0])[k]);
     log("fs: save: Commit(%s)", names.c_str());
+    mods_save();
     c.x[0] = kOk;
 }
 
@@ -510,14 +541,33 @@ void note_lost_file(const fs::path& p) {  // with g_fs held
         "same extracted files (a RomFS prepared in place: extract it again), what is right is kept", rel.c_str());
 }
 
+// A temporary file, deleted when closed. Android: in $TMPDIR (platform_android.cpp sets the app's own folder); bionic's
+// tmpfile() there can ignore it and try only /tmp and /data/local/tmp, which an app can't write (ENOENT on a phone).
+FILE* temp_file() {
+#if defined(__ANDROID__)
+    const char* dir = std::getenv("TMPDIR");
+    if (!dir) return nullptr;
+    std::string path = std::string(dir) + "/virtual.XXXXXX";
+    int fd = mkstemp(path.data());
+    if (fd < 0) return nullptr;
+    unlink(path.c_str());
+    FILE* f = fdopen(fd, "w+b");
+    if (!f) close(fd);
+    return f;
+#else
+    return std::tmpfile();
+#endif
+}
+
 void OpenFile(CPU& c) {  // (FileHandle* out, path, int mode: 1 read, 2 write, 4 append)
     std::lock_guard lk(g_fs);
     std::string guest = cstr(c.x[1]);
     fs::path p = resolve(guest);
     int mode = int(c.x[2]);
     if (const std::string* v = find_virtual(p)) {  // served from memory, through a temporary file
-        FILE* f = std::tmpfile();
+        FILE* f = temp_file();
         if (!f) {
+            log("fs: OpenFile(%s): no temporary file to serve it from (errno %d)", guest.c_str(), errno);
             c.x[0] = kPathNotFound;
             return;
         }
@@ -976,34 +1026,50 @@ std::vector<std::string> romfs_mod_roots() {
     return v;
 }
 
-// As the game would read it without virtual files: from an enabled mod when one has it, else the RomFS (loose or
-// romfs.pak). Described here rather than in nx/runtime.h, whose text is part of NX_GAME_ABI.
-std::string read_game_file(const std::string& relative_to_romfs) {
-    std::string s, inside = relative_to_romfs;  // a name can come from a mod's .json (nookkit.cpp)
-    while (!inside.empty() && (inside[0] == '/' || inside[0] == '\\')) inside.erase(0, 1);
-    if (!contain_guest_path(inside)) return {};
-    fs::path p = romfs_root() / fs::u8path(inside);
-    std::error_code ec;
-    for (const fs::path& root : mod_roots())  // LayeredFS, as resolve()
-        if (fs::is_regular_file(root / fs::u8path(inside), ec)) {
-            p = root / fs::u8path(inside);
-            break;
-        }
-    std::string rel;
-    if (const Pak* k = in_pak(p, rel)) {
-        auto it = k->files.find(rel);
-        if (it == k->files.end()) return {};
-        s.resize(size_t(it->second.second));
-        s.resize(size_t(plat::read_at(k->f, it->second.first, s.data(), s.size())));
-        return s;
-    }
+// A name can come from a mod's .json (nookkit.cpp); false when it leaves the folder
+static bool inside_romfs(std::string& name) {
+    while (!name.empty() && (name[0] == '/' || name[0] == '\\')) name.erase(0, 1);
+    return contain_guest_path(name);
+}
+
+static std::string read_host_file(const fs::path& p) {
     FILE* f = plat::fopen_utf8(utf8(p), "rb");
     if (!f) return {};
+    std::string s;
     char buf[65536];
     size_t n;
     while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) s.append(buf, n);
     std::fclose(f);
     return s;
+}
+
+// As the game would read it without virtual files: from an enabled mod when one has it, else the RomFS (loose or
+// romfs.pak). Described here rather than in nx/runtime.h, whose text is part of NX_GAME_ABI.
+std::string read_game_file(const std::string& relative_to_romfs) {
+    std::string inside = relative_to_romfs;
+    if (!inside_romfs(inside)) return {};
+    fs::path p = layered_file(inside);
+    if (p.empty()) p = romfs_root() / fs::u8path(inside);
+    std::string rel;
+    if (const Pak* k = in_pak(p, rel)) {
+        auto it = k->files.find(rel);
+        if (it == k->files.end()) return {};
+        std::string s(size_t(it->second.second), '\0');
+        s.resize(size_t(plat::read_at(k->f, it->second.first, s.data(), s.size())));
+        return s;
+    }
+    return read_host_file(p);
+}
+
+std::string read_mod_file(const std::string& relative_to_romfs) {
+    std::string inside = relative_to_romfs;
+    if (!inside_romfs(inside)) return {};
+    {
+        std::lock_guard lk(g_fs);
+        if (auto it = g_virtual.find(virtual_key(fs::u8path(inside))); it != g_virtual.end()) return it->second;
+    }
+    const fs::path p = layered_file(inside);
+    return p.empty() ? std::string() : read_host_file(p);
 }
 
 }  // namespace nx

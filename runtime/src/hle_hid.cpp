@@ -1,5 +1,6 @@
 // nn::hid at the API level: the Npad states come from the platform (player 1: its controller + keyboard + mouse; players
-// 2-4: one more controller each where the host has them, macOS and Linux for now). Vibration goes to player 1's controller.
+// 2-4: one more controller each where the host has them: Windows, macOS and Linux). Vibration goes to player 1's
+// controller.
 #include <chrono>
 #include <cctype>
 #include <atomic>
@@ -18,7 +19,10 @@
 
 #include "config.h"
 #include "finger_queue.h"
+#include "hd_haptics.h"
+#include "mods.h"
 #include "platform.h"
+#include "save_storage.h"
 #include "types/hid.h"
 
 namespace nx::nvn {
@@ -41,6 +45,7 @@ struct Scripted {
     uint64_t frame;
     uint64_t buttons;
     int32_t lx = 0, ly = 0;  // left stick (LUp, LDown, LLeft, LRight): full tilt
+    int32_t ry = 0;          // right stick (RUp, RDown): the camera's tilt
     bool touch = false;      // T<x>x<y>: a touch at that point of the 1280x720 screen
     bool move = false;       // M<x>x<y>: the mouse moves to that point
     int32_t tx = 0, ty = 0;
@@ -64,6 +69,8 @@ std::vector<Scripted> parse_script(const std::string& s, uint64_t base) {
             if (b == "LDown") sc.ly = -kStickMax;
             if (b == "LLeft") sc.lx = -kStickMax;
             if (b == "LRight") sc.lx = kStickMax;
+            if (b == "RUp") sc.ry = kStickMax;
+            if (b == "RDown") sc.ry = -kStickMax;
             if (b.size() > 1 && b[0] == 'T' && std::sscanf(b.c_str() + 1, "%dx%d", &sc.tx, &sc.ty) == 2) sc.touch = true;
             if (b.size() > 1 && b[0] == 'M' && std::sscanf(b.c_str() + 1, "%dx%d", &sc.tx, &sc.ty) == 2) sc.move = true;
             v.push_back(sc);
@@ -98,12 +105,8 @@ void poll_live(std::vector<Scripted>& script) {
     // driver waits for its input to have played out in game frames, whatever the frame rate.
     static const bool frame_file = std::getenv("NX_LIVE_FRAME") != nullptr;
     if (frame_file) {
-        static const std::string out = data_root() + "/live_frame", tmp = out + ".tmp";
-        if (FILE* f = fopen_utf8(tmp, "wb")) {
-            std::fprintf(f, "%llu\n", (unsigned long long)g_frame.load());
-            std::fclose(f);
-            std::rename(tmp.c_str(), out.c_str());
-        }
+        static const auto out = std::filesystem::u8path(data_root() + "/live_frame");
+        save_storage::write_whole(out, std::to_string(g_frame.load()) + "\n");
     }
     if (!live_files()) return;
     static const std::string path = data_root() + "/input_live";
@@ -154,10 +157,11 @@ PadState read() {
     read_pad(p);
     bool stick = false;  // after the pad: the script's stick wins while it holds it; LUp with LLeft is a diagonal
     for (const auto& s : script)
-        if ((s.lx || s.ly) && g_frame >= s.frame && g_frame < s.frame + 8) {
-            if (!stick) p.lx = p.ly = 0, stick = true;
+        if ((s.lx || s.ly || s.ry) && g_frame >= s.frame && g_frame < s.frame + 8) {
+            if (!stick) p.lx = p.ly = p.ry = 0, stick = true;
             if (s.lx) p.lx = s.lx;
             if (s.ly) p.ly = s.ly;
+            if (s.ry) p.ry = s.ry;
         }
     stick_buttons(p);
     return p;
@@ -189,6 +193,7 @@ bool connected(uint32_t id) {
 }
 
 void GetNpadState(CPU& c) {
+    mods_frame();
     auto* out = as<NpadState>(c.x[0]);
     uint32_t id = ld<uint32_t>(c.x[1]);
     *out = {};
@@ -219,6 +224,7 @@ void GetNpadState(CPU& c) {
 // Wonder ignores the return value and reads all 16 entries it asks for, telling new samples by their sampling
 // numbers, so every call adds a sample and returns up to 16 of the latest (older entries stay as they were).
 void GetNpadStatesFullKey(CPU& c) {
+    mods_frame();
     {
         static std::atomic<uint64_t> calls{0};
         uint64_t n = ++calls;
@@ -308,19 +314,35 @@ void GetKeyboardState(CPU& c) {
 const char* const kGetKeyCodeName =
     "_ZN2nn3hid10GetKeyCodeEPtiNS_4util10BitFlagSetILi32ENS0_16KeyboardModifierEEENS2_7BitPackIjNS0_14KeyboardLayoutEEE";
 
-// The SDK's own GetKeyCode, called through: only the time is noted.
+// What the PC's own layout typed at each key's last press (plat::key_pressed, plat::key_typed): kKnown | a UTF-16
+// unit, kKnown alone for nothing (a dead key, a combination that types nothing), 0 when the system was not asked (no
+// text input on, or a platform without it).
+constexpr uint32_t kKnown = 0x10000;
+std::atomic<uint32_t> g_typed[256];
+std::atomic<int> g_typed_key{-1};  // the last key pressed, whose text the system sends after it
+
+// The SDK's own GetKeyCode, called through. It maps with the layout of the game's language (ACNH 3.0.3 main+31e6374:
+// US for English), not the player's keyboard, so what the system typed replaces a character it gives: the player's
+// layout, AltGr and dead keys. Control characters (Enter, Backspace, Tab) are kept.
 void GetKeyCode(CPU& c) {
     g_keycode_ms = now_ms();
     if (!g_typing_known && !g_typing.exchange(true))
         log("hid: the game types with the keyboard: its keys no longer drive the pad");
     static const uint64_t real = find_symbol(kGetKeyCodeName);
+    const uint64_t out = c.x[0];
+    const uint32_t usage = uint32_t(c.x[1]);
     call(c, real);
+    if (usage >= 256 || !out) return;
+    const uint32_t typed = g_typed[usage];
+    const uint16_t sdk = ld<uint16_t>(out);
+    if (typed && (typed != kKnown || (sdk >= 0x20 && sdk != 0x7f))) st<uint16_t>(out, uint16_t(typed));
 }
 
 void zero(CPU& c) { c.x[0] = 0; }
 void one(CPU& c) { c.x[0] = 1; }
 
 void GetNpadStyleSet(CPU& c) {
+    mods_frame();
     static int logged = 0;
     uint32_t id = ld<uint32_t>(c.x[0]);
     if (logged++ < 4) log("hid: GetNpadStyleSet id %#x", id);
@@ -364,6 +386,7 @@ void SendVibrationValue(CPU& c) {
     if (config_get_bool("input.rumble", true) && c.x[1]) {
         const auto* v = as<VibrationValue>(c.x[1]);
         float amp_low = v->amplitude_low, amp_high = v->amplitude_high;
+        haptics::set_vibration(2, {v->amplitude_low, v->frequency_low, v->amplitude_high, v->frequency_high});
         if (amp_low > 0.001f || amp_high > 0.001f) {
             plat::rumble(amp_low, amp_high, 60);
         } else {
@@ -682,6 +705,39 @@ void keyboard_text_entry(bool open) {
 
 bool keyboard_state_known() { return g_typing_known; }
 
+namespace {
+constexpr uint32_t last_code_point(const char* utf8) {
+    size_t n = 0;
+    while (utf8[n]) n++;
+    size_t i = n - 1;
+    while (i > 0 && (uint8_t(utf8[i]) & 0xc0) == 0x80) i--;
+    const uint8_t lead = uint8_t(utf8[i]);
+    uint32_t cp = lead < 0x80 ? lead : lead < 0xe0 ? lead & 0x1f : lead < 0xf0 ? lead & 0x0f : lead & 0x07;
+    for (size_t j = i + 1; j < n; j++) cp = cp << 6 | (uint8_t(utf8[j]) & 0x3f);
+    return cp;
+}
+static_assert(last_code_point("?") == '?');
+static_assert(last_code_point("\xc3\xaa") == 0xea);         // ê
+static_assert(last_code_point("^x") == 'x');
+static_assert(last_code_point("\xe2\x82\xac") == 0x20ac);  // €
+static_assert(last_code_point("\xf0\x9f\x98\x80") == 0x1f600);
+}  // namespace
+
+void key_pressed(int usage, bool text_input) {
+    if (usage < 0 || usage >= 256) return g_typed_key = -1, void();
+    g_typed[usage] = text_input ? kKnown : 0;
+    g_typed_key = usage;
+}
+
+void key_typed(const char* utf8) {
+    const int usage = g_typed_key;
+    if (usage < 0 || !utf8 || !*utf8) return;
+    // shortcut: one UTF-16 unit per key: the last character of the text (a dead key then a letter it can't go on gives
+    // both), and none outside the BMP; enough for the game's font.
+    const uint32_t cp = last_code_point(utf8);
+    g_typed[usage] = kKnown | (cp < 0x10000 ? cp : 0);
+}
+
 // A position across the picture (0..1) on the touch screen, whose 1280x720 are the 16:9 UI in the picture's middle:
 // `size` of its pixels span 1 / `wider` of the picture.
 constexpr int32_t to_touch(float pos, float size, float wider) {
@@ -702,7 +758,7 @@ bool touch_point(float u, float v, int32_t& px, int32_t& py) {
 }
 }  // namespace
 
-void set_mouse_touch(bool down, float u, float v) {
+void set_mouse_touch(bool down, float u, float v, bool hovers) {
     std::lock_guard lk(g_touch_lock);
     int32_t px, py;
     const bool inside = touch_point(u, v, px, py);
@@ -711,9 +767,10 @@ void set_mouse_touch(bool down, float u, float v) {
         g_mouse = {true, px, py};
     } else {
         g_mouse.down = false;
-        // A move of a couple of pixels or more: a resting mouse, or one outside the picture, hovers nothing.
+        // A move of a couple of pixels or more: a resting mouse, or one outside the picture, hovers nothing. Without
+        // `hovers` (the settings screen has the mouse) it is followed but not counted, so the game's cursor stays.
         int dx = px - g_hover.x, dy = py - g_hover.y;
-        if (inside && dx * dx + dy * dy >= 4) g_hover = {px, py, g_hover.moves + 1};
+        if (inside && dx * dx + dy * dy >= 4) g_hover = {px, py, g_hover.moves + (hovers ? 1 : 0)};
     }
 }
 

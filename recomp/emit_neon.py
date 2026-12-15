@@ -346,10 +346,16 @@ class NeonOps:
         return (self.v_shift_whole(i, ops, ">>", signed=True) or
                 self.v_shift_imm(i, ops, "{a} >> ({n} >= {bits} ? {bits} - 1 : {n})", signed=True))
 
+    # The rounding shifts of 64-bit lanes add the rounding constant in 128 bits: the carry out of bit 63 is kept, and
+    # #64 (allowed for .2d and d) is not a shift by the type's width (UB). The accumulating ones add in uint64_t.
     def i_srshr(self, f, i, ops):
+        if self.vinfo(ops[0])[0] == 64:
+            return self.v_shift_imm(i, ops, "({a} + (__int128(1) << ({n} - 1))) >> {n}", signed=True)
         return self.v_shift_imm(i, ops, "({a} + (int64_t(1) << ({n} - 1))) >> {n}", signed=True)
 
     def i_urshr(self, f, i, ops):
+        if self.vinfo(ops[0])[0] == 64:
+            return self.v_shift_imm(i, ops, "({a} + ((unsigned __int128)1 << ({n} - 1))) >> {n}")
         return self.v_shift_imm(i, ops, "({a} + (uint64_t(1) << ({n} - 1))) >> {n}")
 
     def i_ssra(self, f, i, ops):
@@ -359,7 +365,13 @@ class NeonOps:
         return self.v_shift_imm(i, ops, "{o} + (({n} >= {bits}) ? 0 : ({a} >> {n}))", acc=True)
 
     def i_srsra(self, f, i, ops):
+        if self.vinfo(ops[0])[0] == 64:
+            return self.v_shift_imm(i, ops, "uint64_t({o}) + uint64_t(({a} + (__int128(1) << ({n} - 1))) >> {n})",
+                                    signed=True, acc=True)
         return self.v_shift_imm(i, ops, "{o} + (({a} + (int64_t(1) << ({n} - 1))) >> {n})", signed=True, acc=True)
 
     def i_ursra(self, f, i, ops):
+        if self.vinfo(ops[0])[0] == 64:
+            return self.v_shift_imm(i, ops, "{o} + uint64_t(({a} + ((unsigned __int128)1 << ({n} - 1))) >> {n})",
+                                    acc=True)
         return self.v_shift_imm(i, ops, "{o} + (({a} + (uint64_t(1) << ({n} - 1))) >> {n})", acc=True)

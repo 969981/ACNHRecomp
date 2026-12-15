@@ -22,15 +22,17 @@ struct Sampler : Object {
 SamplerInfo decode_builder(CPU& c, uint64_t b) {
     SamplerInfo s;
     uint64_t tmp = scratch(c, 32);
-    driver(c, "nvnSamplerBuilderGetMinMagFilter", {b, tmp, tmp + 4});
-    s.min_filter = ld<uint32_t>(tmp), s.mag_filter = ld<uint32_t>(tmp + 4);
-    driver(c, "nvnSamplerBuilderGetWrapMode", {b, tmp, tmp + 4, tmp + 8});
-    for (int k = 0; k < 3; k++) s.wrap[k] = ld<uint32_t>(tmp + 4 * k);
-    driver(c, "nvnSamplerBuilderGetLodClamp", {b, tmp, tmp + 4});
-    s.lod_min = ld<float>(tmp), s.lod_max = ld<float>(tmp + 4);
+    auto* out = as<uint32_t>(tmp);
+    auto at = [&](int k) { return uint64_t(out + k); };
+    driver(c, "nvnSamplerBuilderGetMinMagFilter", {b, at(0), at(1)});
+    s.min_filter = out[0], s.mag_filter = out[1];
+    driver(c, "nvnSamplerBuilderGetWrapMode", {b, at(0), at(1), at(2)});
+    for (int k = 0; k < 3; k++) s.wrap[k] = out[k];
+    driver(c, "nvnSamplerBuilderGetLodClamp", {b, at(0), at(1)});
+    s.lod_min = as<float>(tmp)[0], s.lod_max = as<float>(tmp)[1];
     s.lod_bias = guest_call_f(c, real_proc(c, "nvnSamplerBuilderGetLodBias"), {b});
-    driver(c, "nvnSamplerBuilderGetCompare", {b, tmp, tmp + 4});
-    s.compare_mode = ld<uint32_t>(tmp), s.compare_func = ld<uint32_t>(tmp + 4);
+    driver(c, "nvnSamplerBuilderGetCompare", {b, at(0), at(1)});
+    s.compare_mode = out[0], s.compare_func = out[1];
     driver(c, "nvnSamplerBuilderGetBorderColor", {b, tmp});
     std::memcpy(s.border, reinterpret_cast<const void*>(tmp), 16);
     s.max_anisotropy = guest_call_f(c, real_proc(c, "nvnSamplerBuilderGetMaxAnisotropy"), {b});

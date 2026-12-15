@@ -65,14 +65,6 @@ void handle_close(uint32_t h) {
     g_handles.erase(h);
 }
 
-// A waitable object changed (event signalled, thread exited...): wake the threads waiting on objects, only them.
-// Mutex, condition variable and address waiters are woken one by one (wake()): one global condition variable woke
-// every waiting thread of the process on each signal (the engine's job system broadcasts all the time).
-void notify_all() {
-    std::lock_guard lk(g_k);
-    for (KThread* t : g_sync_waiters) t->cv.notify_one();
-}
-
 KThread* self_thread() { return t_self; }
 
 uint64_t heap_size() { return g_heap_size; }
@@ -99,7 +91,8 @@ static bool spin_naps() {
 // Hades only (spin_naps()): Wonder's job loops read the tick legitimately.
 std::atomic<uint64_t> g_tick_calls{0}, g_yield_calls{0}, g_sleep_calls{0};
 static void hle_get_system_tick(CPU& c) {
-    g_tick_calls.fetch_add(1, std::memory_order_relaxed);
+    static const bool counted = std::getenv("NX_CPU_LOG") != nullptr;  // its only reader (nvn_queue.cpp)
+    if (counted) g_tick_calls.fetch_add(1, std::memory_order_relaxed);
     if (KThread* t = spin_naps() ? t_self : nullptr) {
         uint64_t now = plat::monotonic_ns();
         if (now - t->last_tick_call < 20'000) {
@@ -144,6 +137,29 @@ static bool deferred_wakes_on() {
         return !(e && e[0] == '0');
     }();
     return on;
+}
+
+// A waitable object changed (event signalled, thread exited...): wake the threads waiting on objects whose wait now
+// ends (an object signalled, or a CancelSynchronization), only them: the audio frame and vsync events alone signal
+// 260 times a second. Mutex, condition variable and address waiters are woken one by one (wake()): one global
+// condition variable woke every waiting thread of the process on each signal (the engine's job system broadcasts
+// all the time). Like wake(), the notifies go out once g_k is released (the svc's DeferredWakes, else on return).
+void notify_all() {
+    const bool defer = deferred_wakes_on();
+    std::vector<std::shared_ptr<KThread>> woken;
+    {
+        std::lock_guard lk(g_k);
+        for (KThread* t : g_sync_waiters)
+            if (t->cancel || !t->sync_objs ||
+                std::any_of(t->sync_objs->begin(), t->sync_objs->end(), [](const auto& o) { return o->signaled(); })) {
+                if (auto sp = defer ? t->self.lock() : nullptr) {
+                    (t_wakes ? t_wakes->threads : woken).push_back(std::move(sp));
+                    continue;
+                }
+                t->cv.notify_one();
+            }
+    }
+    for (auto& t : woken) t->cv.notify_one();
 }
 
 // Wait (with g_k held) until `self->wake` or timeout (ns, <0 = forever). Returns false on timeout.
@@ -284,10 +300,33 @@ static uint64_t trace_addr() {
     return a;
 }
 
+// The game's job barriers (nn::os LightEvent, three threads per actor stage) wait here many times an update and are
+// mostly signalled within a few microseconds; a wake-up through the kernel lock and a condition variable costs about
+// 7.5 us and a syscall on both sides. So a waiter first watches the word for up to 5 us: when it changes, the svc ends
+// as Horizon's does for a word that no longer matches, and the caller tries again. Measured on the island at 120
+// (two runs each): an update 6.2 -> 5.9 ms, with less CPU time; 2 us and 20 us did less.
+static bool spin_while_holds(uint64_t addr, uint32_t type, int32_t value) {
+    auto holds = [&] {
+        const int32_t v = int32_t(load32(addr));
+        return type == 2 ? v == value : v < value;
+    };
+    const uint64_t end = plat::monotonic_ns() + 5'000;
+    for (int k = 1; holds(); k++) {
+#if defined(__x86_64__) || defined(_M_X64)
+        __builtin_ia32_pause();
+#elif defined(__aarch64__)
+        asm volatile("yield" ::: "memory");
+#endif
+        if (k % 16 == 0 && plat::monotonic_ns() > end) return holds();
+    }
+    return false;
+}
+
 static uint32_t svc_wait_for_address(uint64_t addr, uint32_t type, int32_t value, int64_t timeout) {
     if (addr == trace_addr())
         log("arb: thread %x waits on %llx type %u value %d (memory %d) timeout %lld", t_self ? t_self->handle : 0,
             (unsigned long long)addr, type, value, int32_t(load32(addr)), (long long)timeout);
+    if (timeout != 0 && type <= 2 && !spin_while_holds(addr, type, value)) return 0xFA01;
     std::unique_lock lk(g_k);
     KThread* self = t_self;
     int32_t cur = int32_t(load32(addr));
@@ -392,9 +431,10 @@ static uint32_t svc_wait_synchronization(CPU& c, const uint32_t* handles, int32_
     // raced the wait, and the waiter slept with its event set (ACNH's movie player stalled at a random frame).
     KThread* self = t_self;
     g_sync_waiters.push_back(self);
+    self->sync_objs = &objs;
     struct Leave {
         KThread* t;
-        ~Leave() { remove(g_sync_waiters, t); }
+        ~Leave() { remove(g_sync_waiters, t), t->sync_objs = nullptr; }
     } leave{self};
     for (;;) {
         int i = ready();
@@ -442,11 +482,11 @@ static std::shared_ptr<KThread> new_thread(uint64_t entry, uint64_t arg, uint64_
     t->prio = prio;
     t->core = core;
     t->tls = kernel_alloc(0x1000);  // one TLS page per thread (0x200 used)
-    // Static TLS block for the thread (what rtld and the libc provide on Horizon): the thread pointer, stored at
-    // TLS region +0x1F0 where nn::os loads TPIDR_EL0 from. main's TLS is 0x440 bytes of .tbss at tp+0x10.
+    // Static TLS block for the thread (what rtld and the libc provide on Horizon): the thread pointer, in the TLS
+    // region where nn::os loads TPIDR_EL0 from. main's TLS is 0x440 bytes of .tbss after the control block.
     uint64_t block = kernel_alloc(0x4000);
     init_tls_block(block);  // main's .tdata initial values (Wonder: 16 bytes, {-1, 0}); the rest is .tbss, zero
-    st<uint64_t>(t->tls + 0x1F0, block);
+    as<ThreadLocalRegion>(t->tls)->thread_pointer = block;
     t->ctx.tpidr = block;
     t->ctx.x[0] = arg;
     t->ctx.x[31] = sp;
@@ -598,6 +638,7 @@ static void svc_impl(CPU& c, uint32_t imm, uint64_t pc) {
                 rc = 0xE401;
                 break;
             }
+            DeferredWakes wakes;  // sent after lk is released
             std::lock_guard lk(g_k);
             e->state->signaled = true;
             notify_all();
@@ -641,6 +682,7 @@ static void svc_impl(CPU& c, uint32_t imm, uint64_t pc) {
             break;
         case 0x19: {  // CancelSynchronization(thread handle)
             auto t = std::dynamic_pointer_cast<KThread>(handle_get(uint32_t(c.x[0])));
+            DeferredWakes wakes;  // sent after lk is released
             std::lock_guard lk(g_k);
             if (t) t->cancel = true;
             notify_all();
@@ -666,7 +708,7 @@ static void svc_impl(CPU& c, uint32_t imm, uint64_t pc) {
             break;
         }
         case 0x21:  // SendSyncRequest(handle)
-            rc = ipc_request(c, uint32_t(c.x[0]), t_self->tls, 0x100);
+            rc = ipc_request(c, uint32_t(c.x[0]), t_self->tls, sizeof(ThreadLocalRegion::message_buffer));
             break;
         case 0x22:  // SendSyncRequestWithUserBuffer(buf, size, handle)
             rc = ipc_request(c, uint32_t(c.x[2]), c.x[0], c.x[1]);

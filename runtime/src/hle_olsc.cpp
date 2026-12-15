@@ -1,10 +1,10 @@
 // olsc:u — Island Backup (nn::olsc, "save data backup"), kept on this computer.
 //
-// Nextendo's cloud saves are reserved to its official applications (and limited to Splatoon 3, 5 MB), so the backup
-// the game makes is a local one: <data root>/user/backups/<island folder>/<stamp>.auto/, listed and restored by the
-// settings screen with the others (saves.cpp: the 3 newest automatic ones of each island are kept, apart from the
-// player's own, so automatic backups never push those out). ACNH keeps one island per console, so each
-// island (save profile) has one Island Backup, whatever user the game names; only the island being played is backed up.
+// The backup the game makes is a local one (on Rustendo also stored on the server, below):
+// <data root>/user/backups/<island folder>/<stamp>.auto/, listed and restored by the settings screen with the others
+// (saves.cpp: the 3 newest automatic ones of each island are kept, apart from the player's own, so automatic backups
+// never push those out). ACNH keeps one island per console, so each island (save profile) has one Island Backup,
+// whatever user the game names; only the island being played is backed up.
 //
 // Like the Switch, the system side makes the backup, not the game: when the player has turned Island Backup on (the
 // game sets the system setting, cmd 14), the save is backed up if main.dat changed since the last Island Backup: at
@@ -14,6 +14,10 @@
 //
 // A restore the game asks for (cmd 26) swaps the save under the running game, like the settings screen's restore: the
 // settings screen then opens and only offers to quit, so the game cannot write the old island over the restored one.
+//
+// Signed in to Rustendo (a self-hosted server) with "Store Island Backups on the server" on
+// (online.rustendo.backup_upload, off by default), each Island Backup is also stored there; signed in, the restore
+// list offers that copy when it is newer: see "the copy on Rustendo" below.
 //
 // Local state, per island (user/backups/<island folder>/island_backup.txt): the setting (each save has its own Island
 // Backup option, which the game sends at boot), the game's 0x400-byte custom block (island name and the like, shown in
@@ -30,16 +34,23 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include <mbedtls/base64.h>
+
 #include <nx/guest.h>
 #include <nx/runtime.h>
 
+#include "config.h"
+#include "ini_file.h"
 #include "ipc.h"
 #include "kernel.h"
+#include "rustendo.h"
 #include "platform.h"
+#include "save_storage.h"
 #include "saves.h"
 #include "types/olsc.h"
 #include "ui/ui.h"
@@ -68,6 +79,7 @@ struct State {
     int64_t time = 0;     // posix time of the Island Backup
     std::string backup_custom;  // base64 of the custom block when it was made
     std::string stamp;    // main.dat size and write time when it was made
+    std::string uploaded;  // the backup last stored on Rustendo, "" if none
 };
 
 std::mutex g_state_lock;
@@ -81,10 +93,15 @@ std::string utf8(const fs::path& p) {
     return std::string(s.begin(), s.end());
 }
 
-State load_state() {
+// whole: false when the file is there but couldn't be read (it is then not written back with the defaults).
+State load_state(bool* whole = nullptr) {
     State s;
-    std::ifstream in(state_path());
+    std::string text;
+    const IniRead read = read_ini(state_path(), text);
+    if (whole) *whole = read != IniRead::Failed;
+    std::istringstream in(text);
     for (std::string line; std::getline(in, line);) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
         const size_t eq = line.find('=');
         if (eq == std::string::npos) continue;
         const std::string k = line.substr(0, eq), v = line.substr(eq + 1);
@@ -94,6 +111,7 @@ State load_state() {
         else if (k == "time") s.time = std::atoll(v.c_str());
         else if (k == "backup_custom") s.backup_custom = v;
         else if (k == "stamp") s.stamp = v;
+        else if (k == "uploaded") s.uploaded = v;
     }
     return s;
 }
@@ -102,21 +120,21 @@ void save_state(const State& s) {
     const fs::path p = state_path();
     std::error_code ec;
     fs::create_directories(p.parent_path(), ec);
-    fs::path tmp = p;
-    tmp += ".new";  // not ".tmp": saves.cpp deletes those there as abandoned backups
-    {
-        std::ofstream out(tmp, std::ios::trunc);
-        out << "setting=" << s.setting << "\ncustom=" << s.custom << "\nbackup=" << s.backup << "\ntime=" << s.time
-            << "\nbackup_custom=" << s.backup_custom << "\nstamp=" << s.stamp << "\n";
-        if (!out) return;
-    }
-    fs::rename(tmp, p, ec);
-    if (ec) log("olsc: cannot write %s", utf8(p).c_str());
+    std::ostringstream out;
+    out << "setting=" << s.setting << "\ncustom=" << s.custom << "\nbackup=" << s.backup << "\ntime=" << s.time
+        << "\nbackup_custom=" << s.backup_custom << "\nstamp=" << s.stamp << "\nuploaded=" << s.uploaded << "\n";
+    // ".new", not ".tmp": saves.cpp deletes those there as abandoned backups
+    if (!save_storage::write_whole(p, out.str(), nullptr, false, ".new")) log("olsc: cannot write %s", utf8(p).c_str());
 }
 
 void update_state(const std::function<void(State&)>& f) {
     std::lock_guard lk(g_state_lock);
-    State s = load_state();
+    bool whole = false;
+    State s = load_state(&whole);
+    if (!whole) {  // the Island Backup's setting and its last backup would be lost
+        log("olsc: cannot read %s: it is not changed", utf8(state_path()).c_str());
+        return;
+    }
     f(s);
     save_state(s);
 }
@@ -126,44 +144,24 @@ State get_state() {
     return load_state();
 }
 
-constexpr char kB64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
 std::string b64_encode(const std::vector<uint8_t>& in) {
-    std::string out;
-    out.reserve(4 * ((in.size() + 2) / 3));
-    for (size_t i = 0; i < in.size(); i += 3) {
-        const uint32_t n = uint32_t(in[i]) << 16 | (i + 1 < in.size() ? uint32_t(in[i + 1]) << 8 : 0) |
-                           (i + 2 < in.size() ? in[i + 2] : 0);
-        out += kB64[n >> 18 & 63];
-        out += kB64[n >> 12 & 63];
-        out += i + 1 < in.size() ? kB64[n >> 6 & 63] : '=';
-        out += i + 2 < in.size() ? kB64[n & 63] : '=';
-    }
+    size_t len = 0;
+    mbedtls_base64_encode(nullptr, 0, &len, in.data(), in.size());  // len: the size it needs, with the NUL
+    std::string out(len, '\0');
+    if (mbedtls_base64_encode(reinterpret_cast<unsigned char*>(out.data()), out.size(), &len, in.data(), in.size()))
+        return {};
+    out.resize(len);
     return out;
 }
 
-// Empty on anything that is not padded base64.
+// Empty on anything that is not base64.
 std::vector<uint8_t> b64_decode(const std::string& in) {
-    if (in.empty() || in.size() % 4) return {};
-    std::vector<uint8_t> out;
-    out.reserve(in.size() / 4 * 3);
-    for (size_t i = 0; i < in.size(); i += 4) {
-        uint32_t n = 0;
-        int pad = 0;
-        for (size_t k = 0; k < 4; k++) {
-            const char ch = in[i + k];
-            const char* p = ch ? std::strchr(kB64, ch) : nullptr;
-            if (ch == '=' && i + 4 == in.size() && k >= 2) {
-                pad++;
-            } else if (!p || pad) {
-                return {};
-            }
-            n = n << 6 | uint32_t(p ? p - kB64 : 0);
-        }
-        out.push_back(uint8_t(n >> 16));
-        if (pad < 2) out.push_back(uint8_t(n >> 8));
-        if (pad < 1) out.push_back(uint8_t(n));
-    }
+    const auto* src = reinterpret_cast<const unsigned char*>(in.data());
+    size_t len = 0;
+    if (mbedtls_base64_decode(nullptr, 0, &len, src, in.size()) == MBEDTLS_ERR_BASE64_INVALID_CHARACTER) return {};
+    std::vector<uint8_t> out(len);
+    if (mbedtls_base64_decode(out.data(), out.size(), &len, src, in.size())) return {};
+    out.resize(len);
     return out;
 }
 
@@ -243,6 +241,121 @@ uint32_t transfer(uint32_t (*work)()) {
     return rc;
 }
 
+// ---- the copy on Rustendo -------------------------------------------------------------------------------------
+//
+// Signed in to Rustendo with the upload turned on, each Island Backup is also stored there (the website's /api/saves,
+// one per account), as a zip of its folder with "<time>:<custom block base64>" as its info. The upload runs on its own thread after the
+// backup, never inside the game's wait for it; one that failed (offline, server down) is retried at the next boot.
+// The restore list offers the copy on Rustendo when it is newer than this computer's (another computer's island, or
+// no local backup at all).
+
+bool cloud_on() { return rustendo::active() && rustendo::signed_in(); }
+// Uploading is the player's choice (Settings > Online, off by default): the whole save goes to the server.
+bool upload_on() { return cloud_on() && config_get("online.rustendo.backup_upload", "0") == "1"; }
+
+fs::path temp_zip(const char* what) {
+    std::error_code ec;
+    return fs::temp_directory_path(ec) / (std::string("acnhrecomp_") + what + "_" +
+                                          std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
+                                          ".zip");
+}
+
+std::atomic<bool> g_uploading{false};
+
+// The island a backup is of, in the copy's info: its backups folder ("<island name> <landname.dat hash>"), hex.
+// Rustendo keeps one copy per account: without it, another profile's island would be offered for restoring.
+std::string island_tag(const std::string& folder) {
+    static const char* const kHex = "0123456789abcdef";
+    std::string out = "|island=";
+    for (unsigned char ch : folder) out += kHex[ch >> 4], out += kHex[ch & 15];
+    return out;
+}
+std::string current_island_tag() { return island_tag(utf8(fs::u8path(saves::backups_folder()).filename())); }
+
+void upload_now() {
+    const State s = get_state();
+    if (!upload_on() || s.backup.empty() || s.uploaded == s.backup) return;
+    const fs::path zip = temp_zip("upload");
+    std::string err;
+    std::string bytes;
+    if (saves::zip_backup(s.backup, utf8(zip), &err)) {
+        std::ifstream in(zip, std::ios::binary);
+        bytes.assign(std::istreambuf_iterator<char>(in), {});
+    }
+    std::error_code ec;
+    fs::remove(zip, ec);
+    if (bytes.empty()) {
+        log("olsc: cannot zip the Island Backup %s for Rustendo: %s", s.backup.c_str(), err.c_str());
+        return;
+    }
+    const std::string island = s.backup.substr(0, s.backup.find('/'));  // "<island folder>/<backup>"
+    if (!rustendo::cloud_save_put(rustendo::kAcnhTitleId, bytes,
+                                  std::to_string(s.time) + ":" + s.backup_custom + island_tag(island), err)) {
+        log("olsc: Island Backup not stored on Rustendo (%s): retried at the next boot", err.c_str());
+        return;
+    }
+    update_state([&](State& st) {
+        if (st.backup == s.backup) st.uploaded = s.backup;
+    });
+    log("olsc: Island Backup %s stored on Rustendo (%zu KB)", s.backup.c_str(), bytes.size() / 1024);
+}
+
+void upload_async() {
+    if (!upload_on() || g_uploading.exchange(true)) return;
+    std::thread([] {
+        upload_now();
+        g_uploading = false;
+    }).detach();
+}
+
+std::atomic<int64_t> g_cloud_time{0};  // the restore list offered Rustendo's copy, made at this time; 0: the local one
+
+
+// Rustendo's copy, when it is newer than `local_time` (0: no local backup). Blocking.
+bool cloud_backup(int64_t local_time, Backup& out) {
+    if (!cloud_on()) return false;
+    bool found = false;
+    rustendo::CloudSave c;
+    if (!rustendo::cloud_save_info(rustendo::kAcnhTitleId, found, c) || !found) return false;
+    // Only this island's copy (a copy without the tag: offered to no island, since it can't be told whose it is).
+    const size_t tag = c.info.rfind("|island=");
+    if (tag == std::string::npos || c.info.substr(tag) != current_island_tag()) return false;
+    c.info.resize(tag);
+    const size_t colon = c.info.find(':');
+    out.time = colon == std::string::npos ? int64_t(c.modified) : std::atoll(c.info.substr(0, colon).c_str());
+    if (out.time <= local_time) return false;
+    out.id = uint64_t(out.time);
+    out.custom = colon == std::string::npos ? std::vector<uint8_t>() : b64_decode(c.info.substr(colon + 1));
+    return true;
+}
+
+uint32_t restore_cloud() {
+    std::string bytes, err;
+    if (!rustendo::cloud_save_get(rustendo::kAcnhTitleId, bytes, err)) {
+        log("olsc: cannot download the Island Backup from Rustendo: %s", err.c_str());
+        return kBadBackup;
+    }
+    const fs::path zip = temp_zip("download");
+    {
+        std::ofstream out(zip, std::ios::binary | std::ios::trunc);
+        out.write(bytes.data(), std::streamsize(bytes.size()));
+        if (!out) err = "cannot write " + utf8(zip);
+    }
+    bool changed = false;
+    const bool ok = err.empty() && saves::import_save(utf8(zip), &err, &changed);  // backs up the current save first
+    std::error_code ec;
+    fs::remove(zip, ec);
+    if (!ok) {
+        log("olsc: cannot restore the Island Backup from Rustendo: %s", err.c_str());
+        if (changed) ui::ui_must_quit();  // it failed half way: the game must not save over what is there
+        return kBadBackup;
+    }
+    update_state([](State& st) { st.stamp = save_stamp(); });  // the restored save is the backup: nothing new
+    log("olsc: restored the Island Backup from Rustendo");
+    ui::ui_must_quit();
+    return 0;
+}
+
 bool backup_due() {
     const State s = get_state();
     return s.setting == 1 && !g_transfer.load() && saves::has_save() && save_stamp() != s.stamp;
@@ -252,6 +365,7 @@ void backup_if_changed() {
     if (!backup_due()) return;
     std::thread([] {
         if (const uint32_t rc = transfer(make_backup)) log("olsc: automatic Island Backup failed (%#x)", rc);
+        upload_async();
     }).detach();
 }
 
@@ -339,8 +453,15 @@ std::shared_ptr<Service> make_list_async() {
     auto a = std::make_shared<Async>();
     auto items = std::make_shared<std::vector<Backup>>();
     auto s = make_async("olsc:IAsyncListDownloadableSaveDataBackupInfo", a, [items] {
-        Backup b;
-        if (current_backup(b)) items->push_back(b);
+        Backup b, cloud;
+        const bool local = current_backup(b);
+        if (cloud_backup(local ? b.time : 0, cloud)) {
+            g_cloud_time = cloud.time;
+            items->push_back(cloud);
+        } else {
+            g_cloud_time = 0;
+            if (local) items->push_back(b);
+        }
         return 0u;
     });
     s->cmds[100] = [a, items](IpcCtx& ctx) {  // GetCount
@@ -365,6 +486,7 @@ std::shared_ptr<Service> make_olsc(const char* name) {
     auto s = std::make_shared<Service>(name);
     s->cmds[0] = [](IpcCtx&) {  // Initialize
         backup_if_changed();
+        upload_async();  // one that failed last time
         return 0u;
     };
     s->cmds[10] = [](IpcCtx& ctx) {           // UpdateDataNewnessAsync
@@ -412,11 +534,15 @@ std::shared_ptr<Service> make_olsc(const char* name) {
         return 0u;
     };
     s->cmds[26] = [](IpcCtx& ctx) {  // DownloadSaveDataBackupAsync(uid, backup id): there is only one backup
-        ctx.push_object(traced(make_transfer_async(restore)));
+        ctx.push_object(traced(make_transfer_async(+[] { return g_cloud_time ? restore_cloud() : restore(); })));
         return 0u;
     };
     s->cmds[27] = [](IpcCtx& ctx) {  // UploadSaveDataBackupAsync(uid)
-        ctx.push_object(traced(make_transfer_async(make_backup)));
+        ctx.push_object(traced(make_transfer_async(+[] {
+            const uint32_t rc = make_backup();
+            upload_async();
+            return rc;
+        })));
         return 0u;
     };
     return s;

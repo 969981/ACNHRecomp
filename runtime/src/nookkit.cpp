@@ -6,11 +6,11 @@
 // NookKit's other parts (pages, key guides, sequences, lists) are an API for Rust plugins, not data.
 //
 // NookKit hooks the game's loaders (MessageFile::findText, BcsvMgr::loadResource, FileCache::insert), at addresses
-// known for 3.0.3 only. Here nothing of the game is hooked and no file is written: when the RomFS mounts, each file a
+// known for 3.0.3 only. Here none of those is hooked and no file is written: when the RomFS mounts, each file a
 // patch touches is rebuilt in memory from the game's own (or a LayeredFS mod's) and served instead as a virtual file
 // (hle_fs.cpp), on every version of the game. The game sizes the buffers of these files from
-// System/Resource/ResourceSizeTable.srsizetable (a few hundred bytes to spare), so the entry of a file that grew is
-// raised the same way, in memory.
+// System/Resource/ResourceSizeTable.srsizetable (a few hundred bytes to spare): games/acnh/resource_sizes.cpp answers
+// for them; in a build whose lookup it does not know, the entry of a file that grew is raised here, in memory.
 //
 // Each kind loads its files in name order within a mod, mods from the last listed to the first, so the first listed
 // mod wins a label, row or file, as it wins a file in LayeredFS. A file name a higher mod also has is hidden.
@@ -31,12 +31,16 @@
 //   { "file": "Param/NpcHouse/wol13.byml", "archive": "StaticParam", "data": { ...the whole file as plain JSON... } }
 // An integer is an Int (an Int64 past 32 bits), a number with a point or an exponent a Float.
 #include "nookkit.h"
+#include "online_flows.h"
+#include "json.h"
+#include "zip.h"
 
 #include <zstd.h>
 
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -56,164 +60,7 @@ namespace nx {
 namespace nookkit {
 namespace {
 
-// ---- JSON -------------------------------------------------------------------------------------------------------
-
-struct JsonMember;
-
-struct Json {
-    enum Kind { Null, Bool, Number, String, Array, Object } kind = Null;
-    std::string str;
-    std::vector<Json> arr;
-    // Not std::pair<std::string, Json>: libstdc++ wants a pair's types complete, and Json is not yet.
-    std::vector<JsonMember> obj;
-    const Json* get(const char* key) const;
-};
-
-struct JsonMember {
-    std::string first;
-    Json second;
-};
-
-const Json* Json::get(const char* key) const {
-    for (auto& [k, v] : obj)
-        if (k == key) return &v;
-    return nullptr;
-}
-
-void put_utf8(std::string& out, uint32_t cp) {
-    if (cp < 0x80) {
-        out += char(cp);
-    } else if (cp < 0x800) {
-        out += char(0xC0 | cp >> 6), out += char(0x80 | (cp & 0x3F));
-    } else if (cp < 0x10000) {
-        out += char(0xE0 | cp >> 12), out += char(0x80 | (cp >> 6 & 0x3F)), out += char(0x80 | (cp & 0x3F));
-    } else {
-        out += char(0xF0 | cp >> 18), out += char(0x80 | (cp >> 12 & 0x3F)), out += char(0x80 | (cp >> 6 & 0x3F)),
-            out += char(0x80 | (cp & 0x3F));
-    }
-}
-
-struct Parser {
-    const std::string& s;
-    size_t i = 0;
-    std::string error;
-
-    bool fail(const char* what) {
-        if (error.empty()) {
-            size_t line = 1 + size_t(std::count(s.begin(), s.begin() + std::min(i, s.size()), '\n'));
-            error = std::string(what) + " at line " + std::to_string(line);
-        }
-        return false;
-    }
-    void ws() {
-        while (i < s.size() && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n')) i++;
-    }
-    bool hex4(uint32_t& v) {
-        if (i + 4 > s.size()) return fail("a short \\u escape");
-        v = 0;
-        for (int k = 0; k < 4; k++) {
-            char c = s[i++];
-            v <<= 4;
-            if (c >= '0' && c <= '9') v |= uint32_t(c - '0');
-            else if (c >= 'a' && c <= 'f') v |= uint32_t(c - 'a' + 10);
-            else if (c >= 'A' && c <= 'F') v |= uint32_t(c - 'A' + 10);
-            else return fail("a bad \\u escape");
-        }
-        return true;
-    }
-    bool string(std::string& out) {
-        i++;  // the opening quote
-        for (;;) {
-            if (i >= s.size()) return fail("an unterminated string");
-            char c = s[i++];
-            if (c == '"') return true;
-            if (c != '\\') {
-                out += c;
-                continue;
-            }
-            if (i >= s.size()) return fail("an unterminated string");
-            switch (char e = s[i++]) {
-                case '"': case '\\': case '/': out += e; break;
-                case 'b': out += '\b'; break;
-                case 'f': out += '\f'; break;
-                case 'n': out += '\n'; break;
-                case 'r': out += '\r'; break;
-                case 't': out += '\t'; break;
-                case 'u': {
-                    uint32_t cp;
-                    if (!hex4(cp)) return false;
-                    if (cp >= 0xD800 && cp < 0xDC00 && s.compare(i, 2, "\\u") == 0) {
-                        uint32_t lo;
-                        i += 2;
-                        if (!hex4(lo)) return false;
-                        if (lo >= 0xDC00 && lo < 0xE000) cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
-                        else return fail("a lone surrogate");
-                    }
-                    put_utf8(out, cp);
-                    break;
-                }
-                default: return fail("an unknown escape");
-            }
-        }
-    }
-    bool value(Json& v, int depth = 0) {
-        if (depth > 64) return fail("nesting too deep");
-        ws();
-        if (i >= s.size()) return fail("a missing value");
-        char c = s[i];
-        if (c == '"') {
-            v.kind = Json::String;
-            return string(v.str);
-        }
-        if (c == '[') {
-            v.kind = Json::Array;
-            i++;
-            ws();
-            if (i < s.size() && s[i] == ']') return ++i, true;
-            for (;;) {
-                v.arr.emplace_back();
-                if (!value(v.arr.back(), depth + 1)) return false;
-                ws();
-                if (i < s.size() && s[i] == ',') { i++; continue; }
-                if (i < s.size() && s[i] == ']') return ++i, true;
-                return fail("expected , or ]");
-            }
-        }
-        if (c == '{') {
-            v.kind = Json::Object;
-            i++;
-            ws();
-            if (i < s.size() && s[i] == '}') return ++i, true;
-            for (;;) {
-                ws();
-                if (i >= s.size() || s[i] != '"') return fail("expected a key");
-                v.obj.emplace_back();
-                if (!string(v.obj.back().first)) return false;
-                ws();
-                if (i >= s.size() || s[i] != ':') return fail("expected :");
-                i++;
-                if (!value(v.obj.back().second, depth + 1)) return false;
-                ws();
-                if (i < s.size() && s[i] == ',') { i++; continue; }
-                if (i < s.size() && s[i] == '}') return ++i, true;
-                return fail("expected , or }");
-            }
-        }
-        for (const char* lit : {"true", "false", "null"})
-            if (s.compare(i, std::strlen(lit), lit) == 0) {
-                v.kind = lit[0] == 'n' ? Json::Null : Json::Bool;
-                v.str = lit;
-                i += std::strlen(lit);
-                return true;
-            }
-        size_t start = i;
-        while (i < s.size() && std::strchr("+-0123456789.eE", s[i])) i++;
-        if (i == start) return fail("an unexpected character");
-        v.kind = Json::Number;
-        v.str = s.substr(start, i - start);  // its text: 30 is an integer, 30.0 and 3e1 floats (serde_json's rule)
-        return true;
-    }
-};
+using json::Json, json::Parser, json::put_utf8;
 
 // ---- MsgStd text: NookKit's tags (nookkit-formats/src/msbt/tags.rs, encode) ---------------------------------------
 
@@ -683,14 +530,7 @@ std::string yaz0(const std::string& in, const std::string& header) {
     return out;
 }
 
-uint32_t crc32(const std::string& s) {
-    uint32_t c = 0xFFFFFFFF;
-    for (char ch : s) {
-        c ^= uint8_t(ch);
-        for (int k = 0; k < 8; k++) c = c >> 1 ^ (0xEDB88320 & (0 - (c & 1)));
-    }
-    return ~c;
-}
+using zip::crc32;
 
 bool decode_patch(const std::string& source, const Json& p, std::string& file, FilePatch& out, std::string& error) {
     if (p.kind != Json::Object) return error = "a patch isn't an object", false;
@@ -918,113 +758,6 @@ void write_cell(const BcsvCell& c, char* out, size_t size) {
     }
 }
 
-// ---- BYML (nookkit-formats/src/byml/document.rs) ------------------------------------------------------------------
-
-uint8_t byml_type(const BymlNode& n) {
-    switch (n.kind) {
-        case BymlNode::String: return 0xA0;
-        case BymlNode::Array: return 0xC0;
-        case BymlNode::Dict: return 0xC1;
-        case BymlNode::Bool: return 0xD0;
-        case BymlNode::Int: return 0xD1;
-        case BymlNode::Float: return 0xD2;
-        case BymlNode::Int64: return 0xD4;
-        case BymlNode::Null: return 0xFF;
-    }
-    return 0xFF;
-}
-
-struct BymlWriter {
-    std::string out;
-    bool be = false;
-    std::vector<std::string> keys, strings;
-
-    void put(uint64_t v, int n) {
-        for (int k = 0; k < n; k++) out += char(v >> (8 * (be ? n - 1 - k : k)));
-    }
-    void fill32(size_t at, uint32_t v) {
-        for (int k = 0; k < 4; k++) out[at + size_t(k)] = char(v >> (8 * (be ? 3 - k : k)));
-    }
-    void align4() {
-        while (out.size() % 4) out += '\0';
-    }
-    static uint32_t index(const std::vector<std::string>& t, const std::string& s) {
-        return uint32_t(std::lower_bound(t.begin(), t.end(), s) - t.begin());
-    }
-    uint32_t table(const std::vector<std::string>& t) {
-        if (t.empty()) return 0;
-        uint32_t start = uint32_t(out.size());
-        put(0xC2, 1), put(t.size(), 3);
-        size_t at = 4 + (t.size() + 1) * 4;
-        for (auto& s : t) put(at, 4), at += s.size() + 1;
-        put(at, 4);
-        for (auto& s : t) out += s, out += '\0';
-        align4();
-        return start;
-    }
-    bool value(const BymlNode& n, uint32_t& v, int depth = 0) {
-        if (depth > 256 || out.size() > 0xFFFFFFF0) return false;
-        switch (n.kind) {
-            case BymlNode::String: v = index(strings, n.str); return true;
-            case BymlNode::Bool: v = n.num != 0; return true;
-            case BymlNode::Int: v = uint32_t(int32_t(n.num)); return true;
-            case BymlNode::Float: std::memcpy(&v, &n.f, 4); return true;
-            case BymlNode::Null: v = 0; return true;
-            case BymlNode::Int64: v = uint32_t(out.size()), put(uint64_t(n.num), 8); return true;
-            case BymlNode::Array: {
-                if (n.arr.size() > 0xFFFFFF) return false;
-                v = uint32_t(out.size());
-                put(0xC0, 1), put(n.arr.size(), 3);
-                for (auto& item : n.arr) put(byml_type(item), 1);
-                align4();
-                size_t slots = out.size();
-                out.resize(out.size() + n.arr.size() * 4);
-                for (size_t k = 0; k < n.arr.size(); k++) {
-                    uint32_t item;
-                    if (!value(n.arr[k], item, depth + 1)) return false;
-                    fill32(slots + k * 4, item);
-                }
-                return true;
-            }
-            case BymlNode::Dict: {
-                if (n.dict.size() > 0xFFFFFF) return false;
-                v = uint32_t(out.size());
-                put(0xC1, 1), put(n.dict.size(), 3);
-                std::vector<size_t> slots;
-                for (auto& [key, item] : n.dict) {
-                    put(index(keys, key), 3), put(byml_type(item), 1);
-                    slots.push_back(out.size());
-                    out.resize(out.size() + 4);
-                }
-                size_t k = 0;
-                for (auto& [key, item] : n.dict) {
-                    uint32_t x;
-                    if (!value(item, x, depth + 1)) return false;
-                    fill32(slots[k++], x);
-                }
-                return true;
-            }
-        }
-        return false;
-    }
-};
-
-bool collect_strings(const BymlNode& n, std::set<std::string>& keys, std::set<std::string>& strings, int depth = 0) {
-    if (depth > 256) return false;
-    if (n.kind == BymlNode::String) {
-        if (n.str.find('\0') != std::string::npos) return false;
-        strings.insert(n.str);
-    }
-    for (auto& item : n.arr)
-        if (!collect_strings(item, keys, strings, depth + 1)) return false;
-    for (auto& [key, item] : n.dict) {
-        if (key.find('\0') != std::string::npos) return false;
-        keys.insert(key);
-        if (!collect_strings(item, keys, strings, depth + 1)) return false;
-    }
-    return true;
-}
-
 bool byml_from_json(const Json& j, BymlNode& n, std::string& error, int depth = 0) {
     if (depth > 256) return error = "nesting too deep", false;
     switch (j.kind) {
@@ -1131,6 +864,19 @@ std::vector<std::string> archive_files(const std::string& sarc_zs) {
     return names;
 }
 
+std::string archive_file(const std::string& sarc_zs, const std::string& name) {
+    std::string raw;
+    return unzstd(sarc_zs, raw) ? sarc_file(raw, name) : std::string();
+}
+
+std::string replace_in_archive(const std::string& sarc_zs, const std::string& name, const std::string& data) {
+    std::string raw;
+    std::vector<SarcFile> files;
+    size_t data_off = 0;
+    if (!unzstd(sarc_zs, raw) || !sarc_files(raw, files, data_off)) return {};
+    return zstd(sarc_replace(raw, files, data_off, {{name, data}}));
+}
+
 std::string patch_archive(const std::string& sarc_zs, const std::string& locale,
                           const std::map<std::string, const FilePatch*>& patches, int* messages, size_t* old_size,
                           size_t* new_size) {
@@ -1182,6 +928,54 @@ std::string raise_rstb(const std::string& table, const std::map<std::string, int
         put32(t, at, uint32_t(std::min<int64_t>(int64_t(u32(t, at)) + add, 0xFFFFFFFF)));
     }
     return packed ? yaz0(t, table) : t;
+}
+
+bool resource_sizes_hooked = false;
+
+// The overheads are those the game's loaders ask of the resource's sead::ExpHeap (NookKit's nookkit-formats/src/rstb),
+// each at its largest; every model of 3.0.3 but SysClothWind (whose entry stays) is within them.
+int64_t resource_size(const std::string& name, const std::string& file) {
+    std::string d;
+    if (!unzstd(file, d)) d = file;
+    // The archive, its resource objects, and a load alignment of 0x2000: the most of any file but models
+    int64_t size = int64_t((d.size() + 31) & ~size_t(31)) + 0x2430;
+
+    std::vector<SarcFile> members;
+    size_t data_off = 0;
+    if (name.compare(0, 6, "Model/") != 0 || !sarc_files(d, members, data_off)) return size;
+
+    for (const SarcFile& m : members) {
+        const size_t length = m.end - m.start;
+        if (d.compare(m.start, 8, "FRES    ") != 0 || length < 0xF0) {
+            // shortcut: physics (.phive) uses 3.1 times its size at most in the game's files
+            if (m.name.size() > 6 && m.name.compare(m.name.size() - 6, 6, ".phive") == 0) size += 4 * int64_t(length);
+            continue;
+        }
+
+        auto in = [&](uint64_t at, uint64_t n) { return at <= length && n <= length - at; };
+        auto r16 = [&](uint64_t at) { return in(at, 2) ? u16(d, m.start + at) : uint16_t(0); };
+        auto r32 = [&](uint64_t at) { return in(at, 4) ? u32(d, m.start + at) : 0u; };
+        auto r64 = [&](uint64_t at) { return uint64_t(r32(at)) | uint64_t(r32(at + 4)) << 32; };
+
+        // Animations: 0x18 and the name of each
+        for (uint64_t k = 0; k < 4; k++) size += r16(0xE2 + k * 2) * 0x98;
+        for (uint64_t k = 0, files = r64(0xB8); k < r16(0xEC); k++)
+            if (const uint64_t at = r64(files + k * 16); in(at, 40) && d.compare(m.start + at, 4, "BNTX") == 0)
+                size += int64_t(r32(at + 36)) * 0x10;
+
+        // The page-aligned pool, the resident GPU pool and two GPU buffers
+        if (r16(0xDC)) size += 0x18000;
+        for (uint64_t k = 0, model = r64(0x28); k < r16(0xDC) && in(model, 0x78); k++, model += 0x78) {
+            size += 0xCC30;  // the model and a pool for each of its two GPU buffers
+            for (uint64_t i = 0, at = r64(model + 0x38); i < r16(model + 0x6C) && in(at, 0xA8); i++, at += 0xA8)
+                // Two shader instances and three uniform blocks of Park_UBER; parameters, their values and samplers
+                size += 0x1200 + (r16(at + 0x9E) + 31) / 32 * 4 + r16(at + 0xA2) + (r16(at + 0x9C) >> 8) * 16 + 0x57;
+            for (uint64_t i = 0, at = r64(model + 0x28); i < r16(model + 0x6A) && in(at, 0x60); i++, at += 0x60)
+                // The bindings, vertex state and commands of 16 render passes; meshes
+                size += 0xD800 + (r16(at + 0x5A) >> 8) * 0x290;
+        }
+    }
+    return size;
 }
 
 int roundtrip_failures(const std::string& sarc_zs) {
@@ -1322,25 +1116,139 @@ std::string BcsvPatches::apply(const std::string& file, const std::string& d, in
     return out;
 }
 
-std::string write_byml(const BymlNode& root, bool big_endian, uint16_t version) {
-    if (root.kind != BymlNode::Array && root.kind != BymlNode::Dict && root.kind != BymlNode::Null) return {};
-    std::set<std::string> keys, strings;
-    if (!collect_strings(root, keys, strings)) return {};
-    BymlWriter w;
-    w.be = big_endian;
-    w.keys.assign(keys.begin(), keys.end());
-    w.strings.assign(strings.begin(), strings.end());
-    w.out = big_endian ? "BY" : "YB";
-    w.put(version, 2);
-    w.out.resize(16);
-    w.fill32(4, w.table(w.keys));
-    w.fill32(8, w.table(w.strings));
-    if (root.kind != BymlNode::Null) {
-        uint32_t at;
-        if (!w.value(root, at)) return {};
-        w.fill32(12, at);
+namespace {
+
+// A BYML document read in place, in its own byte order: dictionaries are walked from the root, each container once.
+struct BymlEdit {
+    std::string& d;
+    bool be = false;
+    uint32_t key = 0;  // the key's index in the hash key table
+    double value = 0;
+    int set = 0, other = 0;  // values set; values of the key that are not numbers
+    std::set<uint32_t> seen;
+
+    bool fits(size_t at, size_t n) const { return at <= d.size() && n <= d.size() - at; }
+    uint32_t get(size_t at, int n) const {
+        uint32_t v = 0;
+        for (int k = 0; k < n; k++) {
+            const uint32_t b = uint8_t(d[at + size_t(k)]);
+            v |= be ? b << (8 * (n - 1 - k)) : b << (8 * k);
+        }
+        return v;
     }
-    return w.out;
+    void put(size_t at, uint64_t v, int n) {
+        for (int k = 0; k < n; k++) d[at + size_t(k)] = char(v >> (8 * (be ? n - 1 - k : k)));
+    }
+
+    // The value of one dictionary entry or array item (`slot`: where its u32 is) of `type`.
+    void number(size_t slot, uint8_t type) {
+        const double r = std::nearbyint(value);
+        switch (type) {
+            case 0xD2: {  // Float
+                const float f = float(value);
+                uint32_t bits;
+                std::memcpy(&bits, &f, 4);
+                put(slot, bits, 4);
+                break;
+            }
+            case 0xD1: put(slot, uint32_t(int32_t(std::clamp(r, -2147483648.0, 2147483647.0))), 4); break;  // Int
+            case 0xD3: put(slot, uint32_t(std::clamp(r, 0.0, 4294967295.0)), 4); break;                   // UInt
+            case 0xD4: case 0xD5: case 0xD6: {  // Int64, UInt64, Double: the u32 is the offset of 8 bytes
+                const uint32_t at = get(slot, 4);
+                if (!fits(at, 8)) return void(other++);
+                uint64_t bits;
+                if (type == 0xD6) std::memcpy(&bits, &value, 8);
+                else if (type == 0xD4) bits = uint64_t(int64_t(std::clamp(r, -9.2e18, 9.2e18)));
+                else bits = uint64_t(std::clamp(r, 0.0, 1.8e19));
+                put(at, bits, 8);
+                break;
+            }
+            default: other++; return;
+        }
+        set++;
+    }
+
+    bool node(uint32_t at, int depth) {
+        if (depth > 64 || !fits(at, 4)) return false;
+        if (!seen.insert(at).second) return true;  // shared, or a loop: once is enough
+        const uint8_t type = uint8_t(d[at]);
+        const uint32_t count = get(at + 1, 3);
+        if (type == 0xC1) {  // Dictionary: {u24 key, u8 type, u32 value} each
+            if (!fits(at + 4, size_t(count) * 8)) return false;
+            for (uint32_t k = 0; k < count; k++) {
+                const size_t e = at + 4 + size_t(k) * 8;
+                const uint8_t t = uint8_t(d[e + 3]);
+                if (get(e, 3) == key) number(e + 4, t);
+                else if ((t == 0xC0 || t == 0xC1) && !node(get(e + 4, 4), depth + 1)) return false;
+            }
+        } else if (type == 0xC0) {  // Array: the types, padded to 4, then the values
+            const size_t values = (at + 4 + size_t(count) + 3) & ~size_t(3);
+            if (!fits(at + 4, count) || !fits(values, size_t(count) * 4)) return false;
+            for (uint32_t k = 0; k < count; k++) {
+                const uint8_t t = uint8_t(d[at + 4 + k]);
+                if ((t == 0xC0 || t == 0xC1) && !node(get(values + size_t(k) * 4, 4), depth + 1)) return false;
+            }
+        }
+        return true;
+    }
+};
+
+}  // namespace
+
+int set_byml_number(std::string& d, const std::string& key, double value, std::string* why) {
+    auto say = [&](const char* text) {
+        if (why) *why = text;
+    };
+    if (d.size() < 16 || !(d.compare(0, 2, "YB") == 0 || d.compare(0, 2, "BY") == 0))
+        return say("not a BYML document"), -1;
+    BymlEdit e{d};
+    e.be = d[0] == 'B';
+    e.value = value;
+    const uint32_t version = e.get(2, 2), keys = e.get(4, 4), root = e.get(12, 4);
+    if (version < 1 || version > 10) return say("a BYML version it does not know"), -1;
+    if (!keys || !root) return say("the key is not there"), 0;  // no keys: an empty document
+    if (!e.fits(keys, 4) || uint8_t(d[keys]) != 0xC2) return say("no hash key table"), -1;
+    const uint32_t n = e.get(keys + 1, 3);
+    if (!e.fits(keys + 4, (size_t(n) + 1) * 4)) return say("a cut hash key table"), -1;
+    bool found = false;
+    for (uint32_t k = 0; k < n && !found; k++) {
+        const size_t s = keys + size_t(e.get(keys + 4 + size_t(k) * 4, 4));
+        if (!e.fits(s, key.size() + 1)) return say("a cut hash key table"), -1;
+        if (d.compare(s, key.size(), key) == 0 && d[s + key.size()] == '\0') e.key = k, found = true;
+    }
+    if (!found) return say("the key is not there"), 0;
+    if (!e.node(root, 0)) return say("a damaged BYML document"), -1;
+    if (!e.set) say(e.other ? "the key's values are not numbers" : "the key is in no dictionary");
+    return e.set;
+}
+
+std::string set_pack_number(const std::string& sarc, const std::string& file, const std::string& key, double value,
+                            int* changed, std::string* why) {
+    *changed = 0;
+    std::string unused;
+    std::string& said = why ? *why : unused;
+    std::vector<SarcFile> files;
+    size_t data_off = 0;
+    if (!sarc_files(sarc, files, data_off)) return said = "not an archive it can read", std::string();
+    auto at = std::find_if(files.begin(), files.end(), [&](const SarcFile& f) { return f.name == file; });
+    if (at == files.end()) {
+        const std::string tail = "/" + file.substr(file.rfind('/') + 1);
+        for (auto f = files.begin(); f != files.end(); ++f) {
+            if (f->name.size() <= tail.size() || f->name.compare(f->name.size() - tail.size(), tail.size(), tail) != 0)
+                continue;
+            if (at != files.end()) return said = "more than one file is named " + tail.substr(1), std::string();
+            at = f;
+        }
+    }
+    if (at == files.end()) return said = "no " + file + " in it", std::string();
+    std::string byml = sarc.substr(at->start, at->end - at->start), what;
+    const int n = set_byml_number(byml, key, value, &what);
+    if (n <= 0) return said = at->name + ": " + what, std::string();
+    std::string out = sarc;
+    out.replace(at->start, byml.size(), byml);
+    *changed = n;
+    said = at->name;
+    return out;
 }
 
 bool PackPatches::add(const std::string& source, const std::string& json, std::string* error) {
@@ -1385,7 +1293,7 @@ std::string PackPatches::apply(const std::string& archive, const std::string& sa
         } else {
             version = 0, big = false;
         }
-        std::string bytes = version >= 1 && version <= 4 ? write_byml(pf.root, big, version) : std::string();
+        std::string bytes = version >= 1 && version <= 4 ? byml::write(pf.root, big, version) : std::string();
         if (bytes.empty()) {
             log("nookkit: pack patch %s on %s/%s: %s", pf.source.c_str(), archive.c_str(), name.c_str(),
                 version >= 1 && version <= 4 ? "can't be written as BYML" : "the game's file isn't BYML");
@@ -1449,11 +1357,15 @@ int load_patches(const char* kind, Set& set) {
     return read;
 }
 
+}  // namespace
+
 // What a file that grew from `before` to `after` bytes adds to its ResourceSizeTable entry: whole blocks of the
 // largest load alignment (0x2000, archives), at least what any smaller alignment needs.
 void grew(std::map<std::string, int64_t>& growth, const std::string& name, size_t before, size_t after) {
     if (after > before) growth[name] = int64_t((after - before + 0x1FFF) & ~size_t(0x1FFF));
 }
+
+namespace {
 
 void install_bcsv(std::map<std::string, int64_t>& growth) {
     nookkit::BcsvPatches patches;
@@ -1475,7 +1387,8 @@ void install_bcsv(std::map<std::string, int64_t>& growth) {
     }
 }
 
-void install_pack(std::map<std::string, int64_t>& growth) {
+// `served`: the packs it patched, by path, for the settings that change them again (install_river_jump).
+void install_pack(std::map<std::string, int64_t>& growth, std::map<std::string, std::string>& served) {
     nookkit::PackPatches patches;
     int read = load_patches("Pack", patches);
     if (patches.archives.empty()) return;
@@ -1494,8 +1407,37 @@ void install_pack(std::map<std::string, int64_t>& growth) {
         grew(growth, path, data.size(), patched.size());
         log("nookkit: %s: %d files replaced (in memory, %zu -> %zu bytes)", path.c_str(), count, data.size(),
             patched.size());
+        served[path] = patched;
         add_virtual_file(path, std::move(patched));
     }
+}
+
+// game.river_jump (config.cpp: NX_RIVER_JUMP=1): the river-jump mod's one value, mJumpValleyMaxDist_Water = 100.0 in
+// the player's parameters (Actor/PlayerActor.byml in Pack/StaticParam.pack), set on the pack the game would read: its
+// own, an enabled mod's (the 60 FPS SpeedFix replaces the whole pack: tools/setup_60fps.sh) or a NookKit patch's. In
+// place, in memory: nothing is written, and the pack keeps its size. A game whose parameters do not have that value
+// is left as it is (logged). The parameter is fixed data, read once: it cannot wait for the vaulting pole.
+void install_river_jump(const std::map<std::string, std::string>& served) {
+    const char* on = std::getenv("NX_RIVER_JUMP");
+    if (!on || on[0] != '1') return;
+    const std::string path = "Pack/StaticParam.pack";
+    const auto it = served.find(path);
+    const std::string pack = it != served.end() ? it->second : read_game_file(path);
+    if (pack.empty()) {
+        log("river jump: the game has no %s: not applied", path.c_str());
+        return;
+    }
+    int changed = 0;
+    std::string why;
+    std::string out = nookkit::set_pack_number(pack, "Actor/PlayerActor.byml", "mJumpValleyMaxDist_Water", 100.0,
+                                               &changed, &why);
+    if (out.empty()) {
+        log("river jump: %s: %s: not applied", path.c_str(), why.c_str());
+        return;
+    }
+    log("river jump: %s: %s mJumpValleyMaxDist_Water = 100 (%d value%s, in memory)", path.c_str(), why.c_str(), changed,
+        changed == 1 ? "" : "s");
+    add_virtual_file(path, std::move(out));
 }
 
 void install_messages(std::map<std::string, int64_t>& growth) {
@@ -1551,10 +1493,13 @@ void install_messages(std::map<std::string, int64_t>& growth) {
 
 void install() {
     std::map<std::string, int64_t> growth;  // RSTB name -> bytes to add
+    install_online_flows(growth);
     install_messages(growth);
     install_bcsv(growth);
-    install_pack(growth);
-    if (growth.empty()) return;
+    std::map<std::string, std::string> served;
+    install_pack(growth, served);
+    install_river_jump(served);  // in place: it adds nothing to growth
+    if (growth.empty() || nookkit::resource_sizes_hooked) return;
     std::string raised = nookkit::raise_rstb(read_game_file(kRstb), growth);
     if (raised.empty()) {
         log("nookkit: %s can't be read: the patched files that grew may not load", kRstb);

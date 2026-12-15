@@ -48,13 +48,17 @@ RC_DEF(i_saddlv) {
                "_t(s_); c.v[", dec(d.n), "] = r; }");
 }
 
+// 64-bit lanes negate in __int128: -INT64_MIN overflows int64_t (UB) and nx::sat<int64_t> never clamps.
 RC_DEF(i_sqabs) {
     int bits = vinfo(ops.at(0)).first;
+    if (bits == 64)
+        return v_un(i, ops, "nx::sat128<int64_t>(a < 0 ? -__int128(a) : __int128(a))", VOpt{.signed_ = true});
     return v_un(i, ops, cat("nx::sat<int", dec(bits), "_t>(a < 0 ? -int64_t(a) : int64_t(a))"), VOpt{.signed_ = true});
 }
 
 RC_DEF(i_sqneg) {
     int bits = vinfo(ops.at(0)).first;
+    if (bits == 64) return v_un(i, ops, "nx::sat128<int64_t>(-__int128(a))", VOpt{.signed_ = true});
     return v_un(i, ops, cat("nx::sat<int", dec(bits), "_t>(-int64_t(a))"), VOpt{.signed_ = true});
 }
 

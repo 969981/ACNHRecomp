@@ -28,8 +28,40 @@ std::shared_ptr<CmdList> peek_list(uint64_t handle);
 
 namespace {
 
-struct CommandBuffer : Object {
+// The command vectors of dropped lists, for the next recordings: the game records its lists again every frame, and
+// growing a fresh vector each time (copies, and new pages to fault in) was ~8% of the game thread on the island.
+// Leaked: lists are dropped until the process ends.
+struct SpareCmds {
     std::mutex lock;
+    std::vector<std::vector<Cmd>> v;
+};
+SpareCmds& spare_cmds() {
+    static auto* s = new SpareCmds;
+    return *s;
+}
+
+void give_cmds(std::vector<Cmd>&& cmds) {
+    if (cmds.capacity() < 256) return;
+    cmds.clear();
+    std::lock_guard lk(spare_cmds().lock);
+    if (spare_cmds().v.size() < 32) spare_cmds().v.push_back(std::move(cmds));
+}
+
+// The largest: a small list that takes it gives it back at its end (CommandBufferEndRecording), a big one would grow
+// a small spare again.
+std::vector<Cmd> take_cmds() {
+    std::lock_guard lk(spare_cmds().lock);
+    auto& v = spare_cmds().v;
+    if (v.empty()) return {};
+    auto best = std::max_element(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.capacity() < b.capacity(); });
+    std::vector<Cmd> cmds = std::move(*best);
+    *best = std::move(v.back());
+    v.pop_back();
+    return cmds;
+}
+
+struct CommandBuffer : Object {
+    plat::FastMutex lock;
     std::shared_ptr<CmdList> recording = std::make_shared<CmdList>();
     // The memory the game hands over (AddCommandMemory / AddControlMemory) and what recording "uses" of it. Engines
     // look at the used amounts right after EndRecording (a list that used nothing is dropped, never submitted) and
@@ -40,7 +72,26 @@ struct CommandBuffer : Object {
     uint64_t command_base = 0, control_base = 0;  // usage before this recording
     uint64_t command_memory = 0;                  // the memory added last: its GPU address (see AddCommandMemory)
     uint64_t command_pool = 0;                    // its NVNmemoryPool*
+    size_t last_cmds = 0, last_blob_bytes = 0, last_blobs = 0;  // the last recording's: the next one reserves as many
 };
+
+// get<CommandBuffer> for the recording calls. get<T>'s own cache empties at every exclusive objects_lock, which the
+// texture registrations take all frame long (~4% of the game thread on the island, mostly record()). A command buffer
+// only goes away through defer_object, which bumps deferred_count; nulls are not kept.
+CommandBuffer* recording_cb(uint64_t guest) {
+    if (replay_tls().mark) return get<CommandBuffer>(guest);
+    struct Entry {
+        uint64_t guest = 0, deferred = 0;
+        CommandBuffer* cb = nullptr;
+    };
+    thread_local Entry cache[4];
+    Entry& e = cache[(guest >> 4) & 3];
+    const uint64_t deferred = deferred_count();  // before the lookup: a concurrent removal invalidates it
+    if (e.cb && e.guest == guest && e.deferred == deferred) return e.cb;
+    CommandBuffer* cb = get<CommandBuffer>(guest);
+    if (cb) e = {guest, deferred, cb};
+    return cb;
+}
 
 constexpr uint64_t kCommandBytes = 16, kControlBytes = 4;  // per recorded command
 
@@ -77,7 +128,7 @@ uint64_t command_memory_address(uint64_t pool, uint64_t offset) {
     return pool + offset;
 }
 std::map<uint64_t, std::pair<uint64_t, uint64_t>> g_regions;  // start -> (end, handle)
-std::mutex g_handles_lock;
+plat::FastMutex g_handles_lock;
 // Hashed (only found, inserted and erased by handle): a tree of ~20,000 live lists cost each submit's lookups a walk of
 // cache misses (command_list: ~4.7% of the replay thread on a Snapdragon 865).
 std::unordered_map<uint64_t, HandleEntry> g_handles = [] {
@@ -152,14 +203,18 @@ void CommandBufferInitialize(CPU& c) {  // NVNboolean (NVNcommandBuffer*, NVNdev
 void CommandBufferFinalize(CPU& c) { destroy(c.x[0]); }
 
 void CommandBufferBeginRecording(CPU& c) {
-    if (auto* cb = get<CommandBuffer>(c.x[0])) {
+    if (auto* cb = recording_cb(c.x[0])) {
         std::lock_guard lk(cb->lock);
         cb->recording = std::make_shared<CmdList>();
+        cb->recording->cmds = take_cmds();
+        cb->recording->cmds.reserve(cb->last_cmds);
+        cb->recording->blobs.bytes.reserve(cb->last_blob_bytes);
+        cb->recording->blobs.spans.reserve(cb->last_blobs);
     }
 }
 
 void AddCommandMemory(CPU& c) {  // (cmd, const NVNmemoryPool*, ptrdiff_t offset, size_t size)
-    if (auto* cb = get<CommandBuffer>(c.x[0])) {
+    if (auto* cb = recording_cb(c.x[0])) {
         std::lock_guard lk(cb->lock);
         cb->command_size = c.x[3];
         cb->command_base = 0;
@@ -169,7 +224,7 @@ void AddCommandMemory(CPU& c) {  // (cmd, const NVNmemoryPool*, ptrdiff_t offset
 }
 
 void AddControlMemory(CPU& c) {  // (cmd, void* memory, size_t size)
-    if (auto* cb = get<CommandBuffer>(c.x[0])) {
+    if (auto* cb = recording_cb(c.x[0])) {
         std::lock_guard lk(cb->lock);
         cb->control_size = c.x[2];
         cb->control_base = 0;
@@ -178,7 +233,7 @@ void AddControlMemory(CPU& c) {  // (cmd, void* memory, size_t size)
 
 template <bool Command, int What>  // What: 0 used, 1 size, 2 free
 void memory_query(CPU& c) {
-    auto* cb = get<CommandBuffer>(c.x[0]);
+    auto* cb = recording_cb(c.x[0]);
     if (!cb) {
         c.x[0] = 0;
         return;
@@ -206,15 +261,22 @@ void CommandBufferEndRecording(CPU& c) {  // NVNcommandHandle
     std::shared_ptr<CmdList> list = std::make_shared<CmdList>();
     uint64_t start = 0, end = 0, pool = 0;
     const uint64_t cb_guest = c.x[0];
-    if (auto* cb = get<CommandBuffer>(c.x[0])) {
+    if (auto* cb = recording_cb(c.x[0])) {
         std::lock_guard lk(cb->lock);
         size_t n = cb->recording->cmds.size() + 1;  // + the end of the list, so even an empty one used something
+        cb->last_cmds = n - 1;
+        cb->last_blob_bytes = cb->recording->blobs.bytes.size(), cb->last_blobs = cb->recording->blobs.size();
         start = cb->command_memory + cb->command_base;
         pool = cb->command_pool;
         cb->command_base = used(cb->command_size, cb->command_base, n, kCommandBytes);
         end = std::max(cb->command_memory + cb->command_base, start + 1);
         cb->control_base = used(cb->control_size, cb->control_base, n, kControlBytes);
         list.swap(cb->recording);
+    }
+    if (list->cmds.capacity() >= 4096 && list->cmds.size() * 4 < list->cmds.capacity()) {  // a big spare, a few commands
+        std::vector<Cmd> fit(list->cmds.begin(), list->cmds.end());
+        fit.swap(list->cmds);
+        give_cmds(std::move(fit));
     }
     list->epoch = current_epoch();
     g_ends++;
@@ -320,44 +382,6 @@ bool trace_record() {
     return e && g_frame >= from && n++ < 400;
 }
 
-// NX_CLEAR_ONCE_AT=<main offset>[,<main offset>...]: a clear called from one of those sites is kept only the first
-// time in a presented frame for the storage it clears (the bound colour target 0, or the depth target), later ones are
-// dropped. For an engine that clears a target every time it binds it and, on the console, skips the clear when the
-// target was already cleared that frame (ACNH's clear-on-bind, main+37fb390: with every clear kept, a re-bind wiped
-// the depth pre-pass and the colour pass painted the back wall over the characters). Storage, not the NVNtexture:
-// the game re-initializes its texture structs many times a frame.
-// Decided at replay (draw_clear, nvn_clears.cpp), where frames are the presents in queue order: the clear is recorded
-// with kClearOnce. Deciding it here by g_frame was wrong: the game records on its render threads while the main
-// thread presents, so a frame's later re-bind (the water's pass) often came just after g_frame moved on, counted as
-// the next frame's first clear and wiped the depth: the sea drawn over the pier, the player, the plaza.
-namespace {
-thread_local bool g_bind_clear = false;  // nvn_mark_bind_clear: the next clear of this thread is a bind's
-
-bool take_bind_clear() {
-    bool b = g_bind_clear;
-    g_bind_clear = false;
-    return b;
-}
-
-bool clear_once_site(uint64_t lr) {
-    static const std::vector<uint64_t> sites = [] {
-        std::vector<uint64_t> v;
-        if (const char* e = std::getenv("NX_CLEAR_ONCE_AT"))
-            for (const char* p = e; *p;) {
-                char* end = nullptr;
-                uint64_t a = std::strtoull(p, &end, 16);
-                if (end == p) break;
-                v.push_back(a);
-                p = *end == ',' ? end + 1 : end;
-            }
-        return v;
-    }();
-    if (sites.empty()) return false;
-    const LoadedModule* m = module_at(lr);
-    return m && std::find(sites.begin(), sites.end(), lr - m->base) != sites.end();
-}
-}  // namespace
-
 void SetRenderTargets(CPU& c) {
     if (trace_record())
         log("rec %llx SetRenderTargets n %llu: %llx %llx depth %llx (lr %s)", (unsigned long long)c.x[0],
@@ -386,7 +410,6 @@ void ClearColor(CPU& c) {
         log("rec %llx ClearColor %u (%g %g %g %g) mask %#x (lr %s)", (unsigned long long)c.x[0], uint32_t(c.x[1]),
             f ? f[0] : 0.0, f ? f[1] : 0.0, f ? f[2] : 0.0, f ? f[3] : 0.0, uint32_t(c.x[3]), describe(c.x[30]).c_str());
     }
-    if (take_bind_clear()) return;  // an engine's clear-on-bind (nvn_mark_bind_clear)
     {   // NX_SKIP_CLEAR_AT=<main offset>: drop the clears called from there (bisecting)
         static const char* e = std::getenv("NX_SKIP_CLEAR_AT");
         static const uint64_t at = e ? std::strtoull(e, nullptr, 16) : 0;
@@ -399,7 +422,6 @@ void ClearColor(CPU& c) {
     cmd.n = uint32_t(c.x[1]);
     if (c.x[2]) std::memcpy(cmd.f, reinterpret_cast<const void*>(c.x[2]), 16);
     cmd.mask = uint32_t(c.x[3]) & 0xF;
-    if (cmd.n == 0 && clear_once_site(c.x[30])) cmd.mask |= kClearOnce;
     record(c.x[0], cmd);
 }
 
@@ -419,7 +441,6 @@ void ClearDepthStencil(CPU& c) {
     Cmd cmd{Cmd::ClearDepthStencil};
     cmd.f[0] = c.v[0].f32[0];
     cmd.mask = (c.x[1] & 1) | ((uint32_t(c.x[3]) & 0xFF) << 8);  // depth mask, stencil mask
-    if (take_bind_clear() || clear_once_site(c.x[30])) cmd.mask |= kClearOnce;
     cmd.i[0] = int32_t(c.x[2]);
     record(c.x[0], cmd);
 }
@@ -458,18 +479,16 @@ void CallCommands(CPU& c) {
 
 }  // namespace
 
+CmdList::~CmdList() { give_cmds(std::move(cmds)); }
+
 void record(uint64_t guest, Cmd cmd, const void* blob, size_t size) {
-    auto* cb = get<CommandBuffer>(guest);
+    auto* cb = recording_cb(guest);
     if (!cb) {
         g_no_cb++;
         return;
     }
     std::lock_guard lk(cb->lock);
-    if (blob) {
-        cmd.blob = uint32_t(cb->recording->blobs.size());
-        auto* p = static_cast<const uint8_t*>(blob);
-        cb->recording->blobs.emplace_back(p, p + size);
-    }
+    if (blob) cmd.blob = cb->recording->blobs.add(blob, size);
     CmdList& l = *cb->recording;
     // count_dispatches' scan (nvn_frames.cpp) kept up here, one compare per command on the recording thread: the
     // game records its lists again every frame, so the replay thread scanned every command of the frame (~6% of it).
@@ -620,8 +639,6 @@ NX_HLE("nvnCommandBufferGetControlMemoryFree", (memory_query<false, 2>));
 
 }  // namespace nx::nvn
 
-// runtime.h: an engine's clear-on-bind, marked by a game hook (the next clear of this thread).
-void nx::nvn_mark_bind_clear() {
-    static const bool off = std::getenv("NX_BIND_CLEAR") && std::getenv("NX_BIND_CLEAR")[0] == '0';
-    if (!off) nvn::g_bind_clear = true;
-}
+// runtime.h: kept for game libraries built against it. A clear-on-bind needs no mark: its conditional render is
+// replayed (render_condition, nvn_clears.cpp).
+void nx::nvn_mark_bind_clear() {}

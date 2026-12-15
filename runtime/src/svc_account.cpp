@@ -9,7 +9,7 @@
 #include <nx/guest.h>
 
 #include "ipc.h"
-#include "nextendo.h"
+#include "rustendo.h"
 #include "users.h"
 
 namespace nx {
@@ -66,6 +66,7 @@ constexpr uint32_t kPreselectedUserMagic = 0xC79497CA;
 
 std::shared_ptr<Service> preselected_user_storage() {
     UserInfo u = user_boot();
+    user_opened(u.lo, u.hi);  // who plays now, even after the settings screen picks the next start's user
     const PreselectedUser user = {.magic = kPreselectedUserMagic, .selected = 1, .uid = {u.lo, u.hi}};
     log("account: preselected user %s", u.nickname.c_str());
     const auto* p = reinterpret_cast<const uint8_t*>(&user);
@@ -146,31 +147,31 @@ std::shared_ptr<Service> manager_for_application() {
     // CheckAvailability: always available, as before; offline, nifm already keeps the game off the network.
     s->cmds[0] = [](IpcCtx&) { return 0u; };
     s->cmds[1] = [](IpcCtx& c) {  // GetAccountId (NetworkServiceAccountId)
-        c.push<uint64_t>(nextendo::network_service_account_id());
+        c.push<uint64_t>(rustendo::network_service_account_id());
         return 0u;
     };
-    // EnsureIdTokenCacheAsync -> IAsyncContext: renews the account and nex tokens with Nextendo.
+    // EnsureIdTokenCacheAsync -> IAsyncContext: renews the account token and the id_token with Rustendo.
     s->cmds[2] = [](IpcCtx& c) {
         c.push_object(async_context([] {
-            if (!nextendo::online_services_active()) return kNsaUnavailable;
+            if (!rustendo::online_services_active()) return kNsaUnavailable;
             // how long it took, also when it worked: the game may wait for it in "Connecting to the internet..."
             const auto start = std::chrono::steady_clock::now();
-            const bool ok = nextendo::ensure_online_identity();
+            const bool ok = rustendo::ensure_online_identity();
             const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
             if (!ok) {
-                log("account: Nextendo token renewal failed after %.1f s: %s", s, nextendo::last_error().c_str());
+                log("account: Rustendo token renewal failed after %.1f s: %s", s, rustendo::last_error().c_str());
                 return kNsaUnavailable;
             }
-            if (s >= 1) log("account: the Nextendo tokens were ready after %.1f s", s);
+            if (s >= 1) log("account: the Rustendo tokens were ready after %.1f s", s);
             return 0u;
         }));
         return 0u;
     };
-    // LoadIdTokenCache(out buffer) -> u32 size: the BAAS id_token (nextendo_token.cpp), as a C string. cmd 3 is the
+    // LoadIdTokenCache(out buffer) -> u32 size: the BAAS id_token (rustendo.h), as a C string. cmd 3 is the
     // old number, cmd 4 the current one (ACNH 3.0.3 uses 4).
     s->cmds[3] = [](IpcCtx& c) {
-        if (!nextendo::online_services_active()) return kNsaUnavailable;
-        const std::string tok = nextendo::baas_id_token(nextendo::game_version_string());
+        if (!rustendo::online_services_active()) return kNsaUnavailable;
+        const std::string tok = rustendo::baas_id_token(rustendo::game_version_string());
         if (tok.empty()) {
             log("account: no id_token for the game");
             return kNsaUnavailable;

@@ -1,8 +1,6 @@
 // <data root>/config.ini: see config.h.
 #include "config.h"
 
-#include <cerrno>
-
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
@@ -21,6 +19,7 @@
 #include "ini_file.h"
 #include "ini_key.h"
 #include "platform.h"
+#include "save_storage.h"
 
 #if !defined(_WIN32)
 extern char** environ;
@@ -114,13 +113,16 @@ std::string auto_empty(const std::string& v) { return v == "auto" ? "" : v; }
 std::string off_empty(const std::string& v) { return v == "off" ? "" : v; }
 std::string game_empty(const std::string& v) { return v == "game" ? "" : v; }
 
-// pt-BR is not a console language: the fan translation replaces the European Spanish files, so the console
-// language becomes "es" and the translation's files are layered over the RomFS (hle_fs.cpp, game.mods).
+// pt-BR / vi are not console languages: pt-BR layers over European Spanish ("es") and Vietnamese layers over
+// European Dutch ("nl"); the selected translation's files are layered over the RomFS (hle_fs.cpp, game.mods).
 std::string game_language(const std::string& v) {
     if (v.empty() || v == "auto") return "";
     if (v == "pt-BR") return "es";
+    if (v == "vi") return "nl";
     return v;
 }
+// Discord joins (discord.join invite or public): our online flows are served at the next start (online_flows.cpp)
+std::string joins_on(const std::string& v) { return v == "invite" || v == "public" ? "1" : ""; }
 std::string handheld(const std::string& v) { return v == "handheld" ? "1" : "0"; }
 std::string fsr(const std::string& v) { return v == "fsr" ? "1" : "0"; }
 std::string fps_cap(const std::string& v) { return v == "30" ? "30" : ""; }
@@ -148,13 +150,16 @@ std::string fsr_sharpness(const std::string& v) {
 // video.aspect and video.resolution are read live (nvn_ultrawide.cpp); NX_ULTRAWIDE / NX_RENDER_HEIGHT override them.
 const Mapping kMappings[] = {
     {"game.language", "NX_LANGUAGE", game_language, true},
+    {"game.river_jump", "NX_RIVER_JUMP", on_off, true},  // read when the RomFS mounts (nookkit.cpp, install_river_jump)
+    {"discord.join", "NX_DISCORD_JOINS", joins_on, true},  // read when the RomFS mounts (online_flows.cpp)
+    {"online.auto_open", "NX_AUTO_OPEN", on_off, true},    // the same
     {"video.fullscreen", "NX_FULLSCREEN", on_off, false},
     {"video.show_fps", "NX_SHOW_FPS", on_off, false},
     {"video.window", "NX_RESOLUTION", auto_empty, true},
     {"video.mode", "NX_HANDHELD", handheld, true},
     {"video.upscaler", "NX_FSR", fsr, true},
     {"video.fsr_sharpness_pct", "NX_FSR_SHARP", fsr_sharpness, true},
-    {"video.antialiasing", "NX_AA", off_empty, true},  // fxaa (nvn_present.cpp), ssaa15 / ssaa2 (nvn_ultrawide.cpp)
+    {"video.antialiasing", "NX_AA", off_empty, true},  // fxaa (nvn_present.cpp), smaa (acnh/smaa.cpp), ssaa15 / ssaa2 (nvn_ultrawide.cpp)
     {"video.temporal", "NX_TEMPORAL", off_empty, false},  // fsr / dlaa (nvn_temporal.cpp): read live
     {"video.anisotropy", "NX_ANISOTROPY", game_empty, true},  // 2 .. 16 (nvn_sampler.cpp)
     {"video.gpu", "NX_GPU", auto_empty, true},
@@ -202,8 +207,8 @@ const Preset* preset_named(const std::string& name) {
     return nullptr;
 }
 
-// "auto" (or no setting): the system's locale picks among the game's languages; Portuguese gets the pt-BR fan
-// translation when it is installed (the game itself has no Portuguese), else English.
+// "auto" (or no setting): the system's locale picks among the game's languages; Portuguese / Vietnamese get their
+// fan translation when installed (the game itself has neither), else English.
 std::string system_game_language() {
     // Android keeps the phone's language in the Java locale, not in LANG. Desktop builds report "" here and use the
     // variables below.
@@ -237,6 +242,11 @@ std::string system_game_language() {
         std::error_code ec;
         bool ptbr = std::filesystem::is_directory(std::filesystem::u8path(plat::data_root() + "/mods/ptbr/romfs"), ec);
         return ptbr ? "pt-BR" : "en-US";
+    }
+    if (lang == "vi") {
+        std::error_code ec;
+        bool vi = std::filesystem::is_directory(std::filesystem::u8path(plat::data_root() + "/mods/vi/romfs"), ec);
+        return vi ? "vi" : "en-US";
     }
     if (lang == "en") return region == "us" || region.empty() ? "en-US" : "en-GB";
     if (lang == "fr") return region == "ca" ? "fr-CA" : "fr";
@@ -354,11 +364,40 @@ void config_apply() {
             set_env_default(m.env, v);
         }
     }
-    // The pt-BR translation is a mod: enable it with the language (game.mods can list more, comma separated).
+    // The fan translations are mods that go with their language, and only with it: pt-BR's replaces both Spanish
+    // languages' texts and the Vietnamese one the Dutch texts, so left in game.mods (by an older setup or by hand) the
+    // game showed Portuguese with Spanish chosen (#147). game.mods can list more, comma separated.
+    struct Translation {
+        const char* mod;
+        const char* language;
+    };
+    static constexpr Translation kTranslations[] = {{"ptbr", "pt-BR"}, {"vi", "vi"}};
     std::string mods;
-    if (ConfigEntry* e = find("game.mods")) mods = e->value;
-    if (game_lang == "pt-BR")
-        mods = mods.empty() ? "ptbr" : (mods.find("ptbr") == std::string::npos ? mods + ",ptbr" : mods);
+    {
+        std::string listed;
+        bool seen[std::size(kTranslations)] = {};
+        if (ConfigEntry* e = find("game.mods")) listed = e->value;
+        for (size_t at = 0; at <= listed.size();) {
+            const size_t comma = std::min(listed.find(',', at), listed.size());
+            std::string name = listed.substr(at, comma - at);
+            name.erase(0, name.find_first_not_of(" \t"));
+            name.erase(name.find_last_not_of(" \t") + 1);
+            size_t t = 0;
+            while (t < std::size(kTranslations) && name != kTranslations[t].mod) t++;
+            const bool translation = t < std::size(kTranslations);
+            const bool keep = !name.empty() && (!translation || game_lang == kTranslations[t].language);  // where listed
+            if (keep && (!translation || !seen[t])) mods += (mods.empty() ? "" : ",") + name;
+            if (translation) seen[t] = true;
+            at = comma + 1;
+        }
+        for (size_t t = 0; t < std::size(kTranslations); t++) {
+            const Translation& tr = kTranslations[t];
+            if (game_lang == tr.language && !seen[t]) mods += (mods.empty() ? "" : ",") + std::string(tr.mod);
+            if (seen[t] && game_lang != tr.language)
+                log("config: the %s translation is listed in game.mods, but the game language is %s: not used",
+                    tr.language, game_lang.c_str());
+        }
+    }
     if (const char* sf = std::getenv("NX_SPEEDFIX"); sf && sf[0] == '1')  // its parameter files go with its code
         mods = mods.empty() ? "speedfix60" : mods + ",speedfix60";
     if (!mods.empty()) set_env_default("NX_MODS", mods);
@@ -390,38 +429,18 @@ bool config_save() {
         std::string s = e.key.substr(0, e.key.find('.'));
         if (std::find(sections.begin(), sections.end(), s) == sections.end()) sections.push_back(s);
     }
-    std::string tmp = path() + ".tmp";
-    FILE* f = plat::fopen_utf8(tmp, "wb");
-    if (!f) {  // logged once per reason: settings that "don't stay" (a folder that can't be written) show up in nx.log
-        static int logged = 0;
-        if (logged != errno) logged = errno, log("config: cannot write %s (%s): settings are not saved", tmp.c_str(), std::strerror(errno));
-        return false;
-    }
-    std::fprintf(f, "# Project Dodo settings (edited by the settings screen; F1 or Minus+Plus in game)\n");
+    std::string text = "# Project Dodo settings (edited by the settings screen; F1 or Minus+Plus in game)\n";
     for (const auto& s : sections) {
-        std::fprintf(f, "\n[%s]\n", s.c_str());
+        text += "\n[" + s + "]\n";
         for (const auto& e : g_entries)
-            if (e.key.compare(0, s.size() + 1, s + ".") == 0)
-                std::fprintf(f, "%s = %s\n", e.key.substr(s.size() + 1).c_str(), e.value.c_str());
+            if (e.key.compare(0, s.size() + 1, s + ".") == 0) text += e.key.substr(s.size() + 1) + " = " + e.value + "\n";
     }
-    // A full disk can show in an earlier write only, and not in fclose.
-    bool ok = std::fflush(f) == 0 && !std::ferror(f);
-    ok = std::fclose(f) == 0 && ok;
-    if (!ok) {
-        std::error_code ec;
-        std::filesystem::remove(std::filesystem::u8path(tmp), ec);
-        static bool logged_write = false;
-        if (!logged_write) logged_write = true, log("config: cannot write all of %s: settings are not saved", tmp.c_str());
-    }
-    if (ok) {  // std::filesystem::rename replaces the old file on Windows too (std::rename fails there if it exists)
-        std::error_code ec;
-        std::filesystem::rename(std::filesystem::u8path(tmp), std::filesystem::u8path(path()), ec);
-        ok = !ec;
-        static int logged_rename = 0;  // once per reason: the faster clock saves every 10 s
-        if (ec && logged_rename != ec.value())
-            logged_rename = ec.value(), log("config: cannot replace %s (%s): settings are not saved", path().c_str(), ec.message().c_str());
-    }
-    return ok;
+    std::string why;
+    if (save_storage::write_whole(std::filesystem::u8path(path()), text, &why)) return true;
+    // Logged once per reason (the faster clock saves every 10 s): settings that "don't stay" show up in nx.log.
+    static std::string logged;
+    if (logged != why) logged = why, log("config: %s: settings are not saved", why.c_str());
+    return false;
 }
 
 std::string config_get(const std::string& key, const std::string& fallback) {
@@ -500,15 +519,10 @@ void config_set(const std::string& key, const std::string& value) {
         g_entries.push_back({key, value});
 }
 
-std::vector<ConfigEntry> config_all() {
-    std::lock_guard lk(g_lock);
-    return g_entries;
-}
-
 bool config_needs_restart(const std::string& key) {
     for (const Mapping& m : kMappings)
         if (key == m.key) return m.restart;
-    return key == "game.mods" || key == "video.gpu_driver" || key == "controls.glyphs" || key == "input.layout" || key == "video.preset";  // icons: read at boot
+    return key == "game.mods" || key == "video.gpu_driver" || key == "video.preset";
 }
 
 }  // namespace nx

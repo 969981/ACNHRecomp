@@ -5,7 +5,7 @@
 // when the screen is narrow or portrait), each setting a row with its name and a short explanation on the left and
 // the control on the right (under them when narrow). Sizes are in design pixels times `scale` (ui.cpp).
 #include "../hle_ldn.h"
-#include "../nextendo.h"
+#include "../rustendo.h"
 #include "../online_diag.h"
 #include "../save_unlink.h"
 #include "ui/settings.h"
@@ -24,6 +24,7 @@
 #include <ctime>
 #include <filesystem>
 #include <functional>
+#include <iterator>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -40,11 +41,14 @@
 #include "config.h"
 #include "touch_layout.h"
 #include "game_clock.h"
+#include "mods.h"
 #include "platform.h"
 #include "saves.h"
+#include "users.h"
 #include "ui/amiibo_importer.h"
 #include "ui/i18n.h"
 #include "ui/theme.h"
+#include "ui/ui.h"
 #include "ui/ui_internal.h"
 
 namespace nx {
@@ -76,8 +80,10 @@ const Page kPages[] = {
     {"tab.controls", rgb(166, 138, 214), kIconController}, {"tab.saves", kThemeCoral, kIconHouse},
     {"tab.online", kThemeLagoon, kIconGlobe}, {"tab.amiibo", rgb(246, 190, 80), kIconKey},
     {"tab.discord", rgb(110, 122, 240), kIconText}, {"tab.about", rgb(176, 140, 100), kIconInfo},
+    {"tab.mods", kThemeLeaf, kIconBox},  // only when there are any
 };
-constexpr int kPageCount = int(sizeof(kPages) / sizeof(kPages[0]));
+
+int page_count() { return int(std::size(kPages)) - (mods_loaded() ? 0 : 1); }
 
 int g_page = 0;
 constexpr int kOnlinePage = 5;
@@ -152,6 +158,8 @@ void page_nav_item() {
 }
 std::string g_toast;
 double g_toast_until = 0;
+bool g_slider_held = false;  // a slider under the finger this frame: it takes the drag, the page does not scroll
+
 bool g_restart_note = false;
 void drag_scroll(bool horizontal = false);  // below: a finger dragged over a list scrolls it
 void section(const char* key);
@@ -174,19 +182,30 @@ void save_settings() {
 // desktop's present pass is chosen at start).
 bool needs_restart(const std::string& key) {
     if (key.rfind("online.", 0) == 0) {
-        if (key == "online.mode")
-            ::nx::nextendo::presence_start();  // starts once, when signed in and in Nextendo mode; idles while not online
-        return false;  // LDN reads online.enabled at session start; Nextendo reads mode live
+        if (key == "online.mode" || key == "online.rustendo_api" || key == "online.rustendo.custom") {
+            ::nx::rustendo::load_account();    // each server keeps its own sign-in
+            ::nx::rustendo::presence_start();  // starts once, when signed in and online; idles while not online
+        }
+        if (key == "online.auto_open") return config_needs_restart(key);  // our flows are served at start
+        return false;  // LDN reads online.enabled at session start; Rustendo reads mode live
     }
 #if defined(__ANDROID__)
-    for (const char* k : {"video.upscaler", "video.fsr_sharpness_pct", "video.antialiasing", "video.frame_gen"})
+    for (const char* k : {"video.upscaler", "video.fsr_sharpness_pct", "video.frame_gen"})
         if (key == k) return false;
+    constexpr bool fxaa_live = true;  // the present pass is always on
+#else
+    constexpr bool fxaa_live = false;
 #endif
-    // Supersampling (ssaa15 / ssaa2) is the screen scale, taken live (nvn_ultrawide.cpp); FXAA is the present pass's,
-    // chosen at start: only a change to or from it waits.
+    // Supersampling (ssaa15 / ssaa2) is the screen scale, taken live (nvn_ultrawide.cpp); FXAA is the present pass's
+    // and SMAA the game's (games/acnh/smaa.cpp, lookup textures made at boot), chosen at start: only a change to or from
+    // them waits.
     if (key == "video.antialiasing") {
-        static const bool fxaa_at_start = config_get("video.antialiasing", "off") == "fxaa";
-        return fxaa_at_start != (config_get("video.antialiasing", "off") == "fxaa");
+        auto at_boot = [&] {
+            const std::string v = config_get("video.antialiasing", "off");
+            return (v == "fxaa" && !fxaa_live) || v == "smaa" ? v : std::string();
+        };
+        static const std::string at_start = at_boot();
+        return at_start != at_boot();
     }
     return config_needs_restart(key);
 }
@@ -222,7 +241,9 @@ void apply_live(const std::string& key, const std::string& value) {
 #if !defined(__ANDROID__)  // SDL reads the hint again
     else if (key == "input.background") SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, value == "1" ? "1" : "0");
 #endif
-    else if (key == "audio.volume") plat::set_master_volume(std::clamp(std::atoi(value.c_str()), 0, 100) / 100.0f);
+    else if (key == "audio.volume" || key == "audio.mute")
+        plat::set_master_volume(config_get_bool("audio.mute", false)
+                                    ? 0 : std::clamp(config_get_int("audio.volume", 100), 0, 100) / 100.0f);
     else if (key == "ui.language") ui_set_language(value);
     else if (key == "game.time_travel_enabled" || key == "game.clock_speed") game_clock_apply_config();
     if (needs_restart(key)) g_restart_note = true;
@@ -245,11 +266,20 @@ void store(const std::string& key, const std::string& value) {
 }
 
 // A setting row: name and explanation on the left, the control on the right (below when narrow).
+// Hovered, or holding the focus while a keyboard or controller drives, the focus bar lies under it (Project Dodo's
+// screen, docs/UI_DESIGN.md: based on the Horizons fork's rows, ProjectHorizons/Horizons 6799542 by Rafa, MIT).
 void row(const char* label, const char* desc, const std::function<void(float width)>& control) {
     float avail = ImGui::GetContentRegionAvail().x;
     bool narrow = avail < 560.0f * g_scale;
     float ctrl_w = narrow ? avail : std::min(360.0f * g_scale, avail * 0.45f);
     ImGui::PushID(label);
+    const ImGuiID scope = ImGui::GetID("##row");
+    const ImVec2 row_min = ImGui::GetCursorScreenPos();
+    ImDrawList* row_dl = ImGui::GetWindowDrawList();
+    ImDrawListSplitter split;  // the bar under the row, drawn once its height is known
+    split.Split(row_dl, 2);
+    split.SetCurrentChannel(row_dl, 1);
+    ImGui::PushFocusScope(scope);
     ImGui::BeginGroup();
     float text_w = narrow ? avail : avail - ctrl_w - 16.0f * g_scale;
     ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + text_w);
@@ -285,9 +315,20 @@ void row(const char* label, const char* desc, const std::function<void(float wid
         ImGui::SetWindowFontScale(1.0f);
         ImGui::PopStyleColor();
     }
+    ImGui::PopFocusScope();
+    {
+        const ImGuiContext& ctx = *ImGui::GetCurrentContext();
+        const float pad = 6.0f * g_scale;
+        const ImVec2 a(row_min.x - 10.0f * g_scale, row_min.y - pad);
+        const ImVec2 b(row_min.x + avail + 6.0f * g_scale, std::max(ImGui::GetItemRectMax().y, ImGui::GetCursorScreenPos().y) + pad);
+        const bool focused = ctx.NavCursorVisible && ctx.NavFocusScopeId == scope && ctx.NavWindow == ImGui::GetCurrentWindow();
+        const bool hovered = ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(a, b, false) && !g_slider_held;
+        split.SetCurrentChannel(row_dl, 0);
+        if (theme_nav_driving() ? focused : hovered) theme_focus_bar(row_dl, a, b, g_scale);
+        split.Merge(row_dl);
+    }
     ImGui::PopID();
-    ImGui::Dummy(ImVec2(0, 2.0f * g_scale));
-    dashes();
+    ImGui::Dummy(ImVec2(0, 10.0f * g_scale));
 }
 
 using Choices = std::vector<std::pair<std::string, std::string>>;  // value, shown text (already translated)
@@ -311,9 +352,8 @@ void choice(const std::string& restart_key, const std::string& cur, const Choice
     }
 }
 
-void combo(const std::string& key, const std::string& fallback, const Choices& choices, float width) {
-    g_row_key = key;
-    std::string cur = config_get(key, fallback);
+void combo_control(const std::string& cur, const Choices& choices, float width,
+                   const std::function<void(const std::string&)>& pick) {
     std::string shown = cur;
     int cur_idx = -1;
     for (size_t i = 0; i < choices.size(); i++) {
@@ -341,7 +381,7 @@ void combo(const std::string& key, const std::string& fallback, const Choices& c
     if (combo_open) {
         for (auto& [v, t] : choices) {
             bool sel = v == cur;
-            if (ImGui::Selectable(t.c_str(), sel)) store(key, v);
+            if (ImGui::Selectable(t.c_str(), sel)) pick(v);
             if (sel) ImGui::SetItemDefaultFocus();
         }
         drag_scroll();  // a long list (the resolutions) scrolls under the finger too
@@ -359,66 +399,50 @@ void combo(const std::string& key, const std::string& fallback, const Choices& c
         if (cur_idx >= 0 && choices.size() > 1) {
             if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow, true)) {
                 int next_idx = (cur_idx - 1 + int(choices.size())) % int(choices.size());
-                store(key, choices[next_idx].first);
+                pick(choices[next_idx].first);
             } else if (ImGui::IsKeyPressed(ImGuiKey_RightArrow, true)) {
                 int next_idx = (cur_idx + 1) % int(choices.size());
-                store(key, choices[next_idx].first);
+                pick(choices[next_idx].first);
             }
         }
     }
+}
+
+void combo(const std::string& key, const std::string& fallback, const Choices& choices, float width) {
+    g_row_key = key;
+    combo_control(config_get(key, fallback), choices, width, [&](const std::string& value) { store(key, value); });
 }
 
 // On/off as the Importer's toggle chip: pale leaf with a leaf edge and a filled check when on, paper with a sand edge
 // and an empty ring when off, the change fading over 0.16 s; "On" / "Off" in it. Left / right set it from the keyboard
 // or a controller. Returns whether the value flipped this frame.
 bool draw_toggle_pill(bool& on, float width = 0) {
-    float h = ImGui::GetFrameHeight(), ir = h * 0.24f;
-    const char* label = tr(on ? "common.on" : "common.off");
-    ImVec2 ts = ImGui::CalcTextSize(label);
-    float chip_w = 10.0f * g_scale + 2 * ir + 7.0f * g_scale + std::max(ts.x, std::max(ImGui::CalcTextSize(tr("common.on")).x,
-                                                                         ImGui::CalcTextSize(tr("common.off")).x)) +
-                   16.0f * g_scale;
-    float hit_w = width > 0 ? std::max(width, chip_w) : chip_w;
+    const float h = ImGui::GetFrameHeight(), sw = theme_switch_width(g_scale);
+    const float hit_w = width > 0 ? std::max(width, sw) : sw;
     ImVec2 p = ImGui::GetCursorScreenPos();
     ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(0, 0, 0, 0));
     bool clicked = ImGui::InvisibleButton("##t", ImVec2(hit_w, h), ImGuiButtonFlags_EnableNav);
     ImGui::PopStyleColor();
     page_nav_item();
-    bool focused = ImGui::IsItemFocused();
-    const float hover = theme_hover();
+    const bool focused = ImGui::IsItemFocused();
+    theme_hover();
     bool changed = false;
-
     if (clicked) {
         on = !on;
         changed = true;
     } else if (focused) {
-        if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow, true)) {
-            if (on) {
-                on = false;
-                changed = true;
-            }
-        } else if (ImGui::IsKeyPressed(ImGuiKey_RightArrow, true)) {
-            if (!on) {
-                on = true;
-                changed = true;
-            }
-        }
+        if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow, true) && on) on = false, changed = true;
+        else if (ImGui::IsKeyPressed(ImGuiKey_RightArrow, true) && !on) on = true, changed = true;
     }
-    float* anim = ImGui::GetStateStorage()->GetFloatRef(ImGui::GetItemID() ^ 0x70661eu, on ? 1.0f : 0.0f);
-    *anim += ((on ? 1.0f : 0.0f) - *anim) * std::min(1.0f, ImGui::GetIO().DeltaTime / 0.16f * 3);
-    if (std::fabs((on ? 1.0f : 0.0f) - *anim) < 0.01f) *anim = on ? 1.0f : 0.0f;
-    const float t = *anim;
-
+    // Project Dodo's switch (theme_switch) at the control's right; a teal ring under keyboard or controller focus.
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    ImVec2 q(p.x + chip_w, p.y + h);
-    dl->AddRectFilled(p, q, theme_mix(kThemeBoard, kThemeLeafPale, t), h * 0.5f);
-    ImU32 edge = theme_mix(theme_mix(kThemeSandDeep, kThemeLeaf, t), kThemeLagoon, hover * (1 - t));
-    dl->AddRect(p, q, focused ? kThemeLagoonDeep : edge, h * 0.5f, 0, (focused ? 3.0f : 1.5f) * g_scale);
-    ImVec2 c(p.x + 10.0f * g_scale + ir, p.y + h * 0.5f);
-    if (t > 0) dl->AddCircleFilled(c, ir * t, kThemeLeafDeep);
-    if (t < 1) dl->AddCircle(c, ir - 1.0f * g_scale, theme_mix(kThemeInkSoft, kThemeLeafDeep, t), 0, 1.8f * g_scale);
-    if (t > 0.5f) theme_icon(dl, kIconCheck, c, ir * 0.75f, IM_COL32(255, 255, 255, 255));
-    dl->AddText(ImVec2(c.x + ir + 7.0f * g_scale, p.y + (h - ts.y) * 0.5f), kThemeInk, label);
+    const ImVec2 q(p.x + hit_w, p.y + h);
+    theme_switch(dl, p, q, on, g_scale);
+    if (focused && ImGui::GetCurrentContext()->NavCursorVisible) {
+        const float th = 30.0f * g_scale, cy = std::round(p.y + h * 0.5f);
+        dl->AddRect(ImVec2(q.x - sw - 3 * g_scale, cy - th * 0.5f - 3 * g_scale), ImVec2(q.x + 3 * g_scale, cy + th * 0.5f + 3 * g_scale),
+                    kThemeLagoonDeep, th * 0.5f + 3 * g_scale, 0, 2.5f * g_scale);
+    }
     return changed;
 }
 
@@ -435,12 +459,9 @@ void toggle(const std::string& key, bool fallback, float width = 0) {
     }
 }
 
-bool g_slider_held = false;  // a slider under the finger this frame: it takes the drag, the page does not scroll
 
 
-void slider(const std::string& key, int lo, int hi, int fallback, const char* fmt, float width) {
-    g_row_key = key;
-    int v = config_get_int(key, fallback);
+bool slider_control(int& v, int lo, int hi, const char* fmt, float width) {
     ImGui::SetNextItemWidth(width);
     ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(0, 0, 0, 0));
     const bool changed = ImGui::SliderInt("##s", &v, lo, hi, fmt);
@@ -448,17 +469,42 @@ void slider(const std::string& key, int lo, int hi, int fallback, const char* fm
     page_nav_item();
     frame_hover();
     g_slider_held |= ImGui::IsItemActive();
-    if (changed) {
-        config_set(key, std::to_string(v));
-        apply_live(key, std::to_string(v));
-    }
     if (ImGui::IsItemFocused()) {
         ImDrawList* dl = ImGui::GetWindowDrawList();
         ImVec2 rmin = ImGui::GetItemRectMin();
         ImVec2 rmax = ImGui::GetItemRectMax();
         dl->AddRect(rmin, rmax, kThemeLagoonDeep, ImGui::GetStyle().FrameRounding, 0, 2.5f * g_scale);
     }
+    return changed;
+}
+
+void slider(const std::string& key, int lo, int hi, int fallback, const char* fmt, float width) {
+    g_row_key = key;
+    int v = config_get_int(key, fallback);
+    if (slider_control(v, lo, hi, fmt, width)) {
+        config_set(key, std::to_string(v));
+        apply_live(key, std::to_string(v));
+    }
     if (ImGui::IsItemDeactivatedAfterEdit()) save_settings();
+}
+
+// A volume with a speaker before it: a click on the speaker, or A on the slider, mutes it (mute_key) and keeps the
+// slider's value. The speaker is not a stop of the page's navigation: left / right stay the slider's.
+void volume_slider(const std::string& mute_key, const std::string& key, float width) {
+    const float h = ImGui::GetFrameHeight(), gap = ImGui::GetStyle().ItemInnerSpacing.x;
+    const bool muted = config_get_bool(mute_key, false);
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const bool clicked = ImGui::InvisibleButton("##mute", ImVec2(h, h));
+    const float hover = theme_hover();
+    theme_icon(ImGui::GetWindowDrawList(), muted ? kIconSpeakerOff : kIconSpeaker, ImVec2(p.x + h * 0.5f, p.y + h * 0.5f),
+               h * 0.32f, theme_mix(muted ? kThemeBell : kThemeInk, kThemeLagoonDeep, hover));
+    ImGui::SameLine(0, gap);
+    if (muted) ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * 0.5f);
+    slider(key, 0, 100, 100, "%d%%", width - h - gap);
+    if (muted) ImGui::PopStyleVar();
+    if (clicked || (ImGui::IsItemFocused() && (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false) ||
+                                               ImGui::IsKeyPressed(ImGuiKey_Enter, false))))
+        store(mute_key, muted ? "0" : "1");
 }
 
 bool button(const char* text, float width = 0) {
@@ -546,6 +592,11 @@ bool ptbr_installed() {
     return fs::is_directory(fs::u8path(plat::data_root() + "/mods/ptbr/romfs"), ec);
 }
 
+bool vi_installed() {
+    std::error_code ec;
+    return fs::is_directory(fs::u8path(plat::data_root() + "/mods/vi/romfs"), ec);
+}
+
 std::tm local_tm_from_unix(int64_t t) {
     time_t tt = time_t(t);
     std::tm tm{};
@@ -625,7 +676,8 @@ void page_game() {
                      {"es-419", "Español (Latinoamérica)"}, {"fr", "Français"},   {"fr-CA", "Français (Canada)"},
                      {"de", "Deutsch"},             {"it", "Italiano"},         {"nl", "Nederlands"},
                      {"ru", "Русский"},             {"ja", "日本語"},            {"ko", "한국어"},
-                     {"zh-CN", "简体中文"},          {"zh-TW", "繁體中文"},       {"pt-BR", tr("game.language.ptbr")}};
+                     {"zh-CN", "简体中文"},          {"zh-TW", "繁體中文"},       {"pt-BR", tr("game.language.ptbr")},
+                     {"vi", "Tiếng Việt"}};
     row("game.language", "game.language.desc", [&](float w) { combo("game.language", "auto", langs, w); });
     if (config_get("game.language") == "pt-BR") {
         ImGui::PushTextWrapPos(0);
@@ -634,10 +686,18 @@ void page_game() {
         ImGui::PopTextWrapPos();
         ImGui::Dummy(ImVec2(0, 6 * g_scale));
     }
+    if (config_get("game.language") == "vi") {
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextColored(ImVec4(0.35f, 0.55f, 0.35f, 1), "%s",
+                           tr(vi_installed() ? "game.language.vi_note" : "game.language.vi_missing"));
+        ImGui::PopTextWrapPos();
+        ImGui::Dummy(ImVec2(0, 6 * g_scale));
+    }
     Choices ui_langs = {{"auto", tr("common.auto")}};
     for (const UiLanguage& l : ui_languages()) ui_langs.push_back({l.code, l.native_name});
     row("ui.language", "ui.language.desc", [&](float w) { combo("ui.language", "auto", ui_langs, w); });
     row("video.show_fps", "video.show_fps.desc", [&](float w) { toggle("video.show_fps", config_show_fps(), w); });
+    row("game.river_jump", "game.river_jump.desc", [&](float w) { toggle("game.river_jump", false, w); });
 
     section("game.section.time");
     row("game.time_travel.sync", "game.time_travel.sync.desc", [&](float w) { toggle("game.time_travel_enabled", true, w); });
@@ -712,41 +772,40 @@ bool lsfg_available() {
 // A heading over a group of rows.
 void section(const char* key) {
     ImGui::Dummy(ImVec2(0, 8 * g_scale));
-    // A leaf, then the heading in the title font.
+    // The heading in the title font, the coral rule under it (theme_rule).
     ImDrawList* dl = ImGui::GetWindowDrawList();
     ImVec2 p = ImGui::GetCursorScreenPos();
     ImFont* f = g_title_font ? g_title_font : ImGui::GetFont();
     const float fs = (g_title_font ? f->FontSize * ImGui::GetIO().FontGlobalScale * 0.78f : ImGui::GetFontSize() * 1.18f);
-    const ImVec2 ts = f->CalcTextSizeA(fs, FLT_MAX, 0, tr(key));
-    const float leaf = fs * 0.95f;
-    theme_leaf(dl, ImVec2(p.x + leaf * 0.5f, p.y + ts.y * 0.5f), leaf, -0.5f);
-    dl->AddText(f, fs, ImVec2(p.x + leaf + 8 * g_scale, p.y), kThemeInk, tr(key));
-    ImGui::Dummy(ImVec2(ImGui::GetContentRegionAvail().x, ts.y));
-    dashes();
-    ImGui::Dummy(ImVec2(0, 4 * g_scale));
+    const float w = ImGui::GetContentRegionAvail().x;
+    const ImVec2 ts = f->CalcTextSizeA(fs, FLT_MAX, w, tr(key));
+    dl->AddText(f, fs, ImVec2(p.x + 4 * g_scale, p.y), kThemeInk, tr(key), nullptr, w);
+    ImGui::Dummy(ImVec2(w, ts.y + 4 * g_scale));
+    theme_rule(dl, ImGui::GetCursorScreenPos(), w, g_scale);
+    ImGui::Dummy(ImVec2(0, 8 * g_scale));
 }
 
 // The choice that matches the console, tagged as such ("1080p (TV mode) · console original").
 std::string console(const char* key) { return std::string(tr(key)) + " · " + tr("common.console_tag"); }
 
-// ---- Nextendo: server status and the Friends view of the Online page ------------------------------------------
+// ---- Rustendo: server status and the Friends view of the Online page ------------------------------------------
 
-namespace nxo = ::nx::nextendo;
+namespace nxo = ::nx::rustendo;
 
 // The status check runs on a worker thread (its HTTP requests take a moment); the page shows the last result.
 struct StatusCheck {
     std::mutex mu;
     std::atomic<bool> running{false};
     bool done = false;
-    nxo::ServiceStatus result;
+    ::nx::rustendo::ServerStatus result;
 } g_status;
 
 void status_check_start() {
     if (g_status.running.exchange(true)) return;
     std::thread([] {
-        const nxo::ServiceStatus s = nxo::check_service_status();
+        const ::nx::rustendo::ServerStatus rs = ::nx::rustendo::check_status();
         std::lock_guard lk(g_status.mu);
-        g_status.result = s;
+        g_status.result = rs;
         g_status.done = true;
         g_status.running = false;
     }).detach();
@@ -765,18 +824,32 @@ std::string status_line(const char* name_key, int http, bool any_answer, int& ok
     return s + tr("online.server.down");
 }
 
+// Rustendo: each service as its status page shows it, then the game servers as seen from here.
+std::string rustendo_status_text(const ::nx::rustendo::ServerStatus& s) {
+    int ok = 0, total = 0;
+    std::string lines;
+    if (s.http != 200) {
+        lines = status_line("online.server.rustendo", s.http, false, ok, total) + "\n";
+    } else {
+        for (const auto& svc : s.services) {
+            total++;
+            ok += svc.state == "operational";
+            const char* key = svc.state == "operational" ? "online.server.ok"
+                            : svc.state == "degraded"    ? "online.server.state.degraded"
+                                                         : "online.server.state.outage";
+            lines += svc.name + ": " + tr(key) + "\n";
+        }
+    }
+    lines += status_line("online.server.game.here", s.game, true, ok, total);
+    const char* overall = ok == total ? "online.server.operational" : ok ? "online.server.partial" : "online.server.offline";
+    return std::string(tr(overall)) + "\n" + lines;
+}
+
 std::string status_text() {
     if (g_status.running) return tr("online.server.checking");
     std::lock_guard lk(g_status.mu);
     if (!g_status.done) return tr("online.server.desc");
-    const nxo::ServiceStatus& s = g_status.result;
-    int ok = 0, total = 0;
-    std::string lines = status_line("online.server.health", s.health, false, ok, total) + "\n";
-    if (s.account) lines += status_line("online.server.account", s.account, false, ok, total) + "\n";
-    lines += status_line("online.server.game", s.game, true, ok, total);
-    if (s.players >= 0) lines += "\n" + trf("online.server.players", std::to_string(s.players));
-    const char* overall = ok == total ? "online.server.operational" : ok ? "online.server.partial" : "online.server.offline";
-    return std::string(tr(overall)) + "\n" + lines;
+    return rustendo_status_text(g_status.result);
 }
 
 // Friend actions (send a request, accept, decline) run on a worker thread too; their outcome shows on the Friends view.
@@ -927,38 +1000,88 @@ void page_fix_link() {
 }
 #endif
 
-// Network mode: Local Only (no Nextendo at all) or Nextendo (account, server status, friends). Local Play peer visits
-// (docs/LOCAL_PLAY.md) follow their own switch in both.
+// The live Rustendo server, or with "Custom server" on: the website (browser sign-in) and the game servers' address.
+void rustendo_server_rows() {
+    row("online.rustendo.custom", tr("online.rustendo.custom.desc"), [&](float w) {
+        toggle("online.rustendo.custom", false, w);
+    });
+    if (config_get("online.rustendo.custom", "0") != "1") return;
+    row("online.rustendo.api", tr("online.rustendo.api.desc"), [&](float w) {
+        static char api[160] = {};
+        static bool loaded = false;
+        if (!loaded) {
+            loaded = true;
+            std::snprintf(api, sizeof api, "%s", ::nx::rustendo::api().c_str());
+        }
+        ImGui::SetNextItemWidth(w);
+        ImGui::InputText("##rustendo_api", api, sizeof api);
+        page_nav_item();
+        if (ImGui::IsItemDeactivatedAfterEdit()) store("online.rustendo_api", api);
+    });
+    row("online.rustendo.server", tr("online.rustendo.server.desc"), [&](float w) {
+        static char ip[96] = {};
+        static bool loaded = false;
+        if (!loaded) {
+            loaded = true;
+            std::snprintf(ip, sizeof ip, "%s", config_get("online.rustendo.server", "").c_str());
+        }
+        ImGui::SetNextItemWidth(w);
+        ImGui::InputText("##rustendo_server", ip, sizeof ip);
+        page_nav_item();
+        if (ImGui::IsItemDeactivatedAfterEdit()) store("online.rustendo.server", ip);
+    });
+    row("online.rustendo.nat", tr("online.rustendo.nat.desc"), [&](float w) {
+        static char ip[96] = {};
+        static bool loaded = false;
+        if (!loaded) {
+            loaded = true;
+            std::snprintf(ip, sizeof ip, "%s", config_get("online.rustendo.nat", "").c_str());
+        }
+        ImGui::SetNextItemWidth(w);
+        ImGui::InputText("##rustendo_nat", ip, sizeof ip);
+        page_nav_item();
+        if (ImGui::IsItemDeactivatedAfterEdit()) store("online.rustendo.nat", ip);
+    });
+}
+
+// Network mode: Local Only (no online server) or Rustendo (account, friends, server status).
+// Local Play peer visits (docs/LOCAL_PLAY.md) follow their own switch in all of them.
 void page_online() {
-    const bool nextendo = config_get("online.mode", "nextendo") == "nextendo";
+    const std::string mode = config_get("online.mode", "rustendo");
+    const bool rustendo = mode != "local";  // a former "nextendo" too (rustendo_client.cpp mode())
     const nxo::Account acc = nxo::account();
-    if (g_friends_view && nextendo && acc.signed_in) return page_friends();
+    if (g_friends_view && rustendo && acc.signed_in) return page_friends();
     g_friends_view = false;
 #if !defined(__ANDROID__)
     if (g_fix_link_view) return page_fix_link();
 #endif
     row("online.mode", tr("online.mode.desc"), [&](float w) {
         [[maybe_unused]] const float x = ImGui::GetCursorPosX();  // the control column, on the right
-        combo("online.mode", "nextendo", {{"local", tr("online.mode.local")}, {"nextendo", tr("online.mode.nextendo")}}, w);
+        const Choices modes = {{"rustendo", tr("online.mode.rustendo")}, {"local", tr("online.mode.local")}};
+        g_row_key = "online.mode";  // as combo(), showing a former "nextendo" as Rustendo
+        combo_control(rustendo ? "rustendo" : "local", modes, w, [](const std::string& v) { store("online.mode", v); });
 #if !defined(__ANDROID__)
         // A save linked on another network (Rustendo, Pretendo, a console) refuses to load here: the red button,
-        // under the dropdown in either mode, opens the page that explains the fix and runs it (save_unlink.h).
+        // under the dropdown in any mode, opens the page that explains the fix and runs it (save_unlink.h).
         ImGui::SetCursorPosX(x);
         if (red_button(tr("online.fix_link"), w)) g_fix_link_view = true;
         page_nav_item();
 #endif
     });
-    if (nextendo) {
-        section("online.section.nextendo");
-        if (!nxo::version_ok_for_nextendo()) {
-            ImGui::TextWrapped("%s", tr("online.nextendo.need_303"));
+    row("online.show_ping", tr("online.show_ping.desc"), [&](float w) { toggle("online.show_ping", false, w); });
+    if (rustendo) {
+        section("online.section.rustendo");
+        if (!nxo::version_ok_for_online()) {
+            ImGui::TextWrapped("%s", tr("online.rustendo.need_303"));
         } else if (acc.signed_in) {
-            std::string desc = trf("online.nextendo.signed_in", acc.username);
-            if (!acc.friend_code.empty()) desc += "\n" + trf("online.nextendo.friend_code", acc.friend_code);
-            desc += std::string("\n") + tr("online.nextendo.requirements");  // the game's only sign is a generic error
-            if (!nxo::last_error().empty()) desc += "\n" + nxo::last_error();  // a refused game token says why
-            row("online.nextendo.account", desc.c_str(), [&](float w) {
-                if (theme_button(tr("online.nextendo.sign_out"), ImVec2(w, 0))) nxo::sign_out();
+            std::string desc = trf("online.rustendo.signed_in", acc.username);
+            if (!acc.friend_code.empty()) desc += "\n" + trf("online.rustendo.friend_code", acc.friend_code);
+            // the game's only sign is a generic error
+            desc += std::string("\n") + tr("online.rustendo.requirements");
+            if (!nxo::last_error().empty()) desc += "\n" + nxo::last_error();  // e.g. a refused game token
+            if (!::nx::rustendo::cloud_error().empty()) desc += "\n" + ::nx::rustendo::cloud_error();
+            row("online.rustendo.account", desc.c_str(), [&](float w) {
+                if (theme_button(tr("online.rustendo.sign_out"), ImVec2(w, 0))) nxo::sign_out();
                 page_nav_item();
             });
             const nxo::FriendLists lists = nxo::friend_lists_cached();
@@ -966,33 +1089,35 @@ void page_online() {
             for (const auto& f : lists.friends) online += f.status != 0;
             std::string fdesc = trf("online.friends.desc", std::to_string(online));
             if (!lists.incoming.empty()) fdesc += "\n" + trf("online.friends.desc.requests", std::to_string(lists.incoming.size()));
+            row("online.rustendo.backup_upload", tr("online.rustendo.backup_upload.desc"),
+                [&](float w) { toggle("online.rustendo.backup_upload", false, w); });
             row("online.friends", fdesc.c_str(), [&](float w) {
                 if (theme_button(tr("online.friends.open"), ImVec2(w, 0))) g_friends_view = true;
                 page_nav_item();
             });
         } else {
-            std::string desc = std::string(tr("online.nextendo.desc")) + "\n" + tr("online.nextendo.requirements");
-            if (nxo::client_id().empty()) desc += std::string("\n") + tr("online.nextendo.need_client_id");
+            std::string desc = std::string(tr("online.rustendo.desc")) + "\n" + tr("online.rustendo.requirements");
             if (!nxo::last_error().empty()) desc += "\n" + nxo::last_error();
-            row("online.nextendo.account", desc.c_str(), [&](float w) {
+            row("online.rustendo.account", desc.c_str(), [&](float w) {
                 const bool busy = nxo::sign_in_busy();
-                if (theme_button(tr(busy ? "online.nextendo.signing_in" : "online.nextendo.sign_in"), ImVec2(w, 0)) &&
+                if (theme_button(tr(busy ? "online.rustendo.signing_in" : "online.rustendo.sign_in"), ImVec2(w, 0)) &&
                     !busy)
                     nxo::sign_in_start();
                 page_nav_item();
             });
+            rustendo_server_rows();
         }
         if (const std::string code = online_last_error(); !code.empty()) {
             const OnlineProblem p = online_problem(code);
             ImGui::TextWrapped("%s", trf("online.error.last", code).c_str());
-            ImGui::TextWrapped("%s", tr(p == OnlineProblem::Login  ? "online.error.login"
+            ImGui::TextWrapped("%s", tr(p == OnlineProblem::Login  ? "online.error.login.rustendo"
                                         : p == OnlineProblem::Peer ? "online.error.peer"
                                                                    : "online.error.other"));
         }
-        const std::string sdesc = status_text();
+        row("online.auto_open", "online.auto_open.desc", [&](float w) { toggle("online.auto_open", false, w); });
+        const std::string sdesc = status_text();  // asks whichever server is chosen
         row("online.server", sdesc.c_str(), [&](float w) {
-            if (theme_button(tr(g_status.running ? "online.server.checking_button" : "online.server.check"),
-                              ImVec2(w, 0)))
+            if (theme_button(tr(g_status.running ? "online.server.checking_button" : "online.server.check"), ImVec2(w, 0)))
                 status_check_start();
             page_nav_item();
         });
@@ -1144,10 +1269,10 @@ void page_video() {
     const std::string temporal = config_get("video.temporal", "off"), aa = config_get("video.antialiasing", "off");
 #if defined(_WIN32)
     const bool nvidia = nvn::gpu_is_nvidia();
-    const std::string method = temporal != "off" ? temporal : aa == "fxaa" ? "fxaa" : "off";
+    const std::string method = temporal != "off" ? temporal : aa == "fxaa" || aa == "smaa" ? aa : "off";
 #else
     const bool nvidia = false;
-    const std::string method = aa == "fxaa" ? "fxaa" : "off";
+    const std::string method = aa == "fxaa" || aa == "smaa" ? aa : "off";
 #endif
     row("video.aa", "video.aa.desc", [&](float w) {
         Choices methods;
@@ -1155,13 +1280,14 @@ void page_video() {
         if (nvidia || method == "dlaa") methods.push_back({"dlaa", tr("video.aa.dlss")});
         methods.push_back({"fsr", tr("video.aa.fsr")});
 #endif
+        methods.push_back({"smaa", tr("video.aa.smaa")});
         methods.push_back({"fxaa", tr("video.aa.fxaa")});
         methods.push_back({"off", console("video.aa.off")});
         choice("video.temporal", method, methods, w, [&](const std::string& m) {
             const bool temporal_m = m == "dlaa" || m == "fsr";
             store("video.temporal", temporal_m ? m : "off");
-            if (m == "fxaa") store("video.antialiasing", "fxaa");
-            else if (aa == "fxaa") store("video.antialiasing", "off");  // supersampling kept otherwise
+            if (m == "fxaa" || m == "smaa") store("video.antialiasing", m);
+            else if (aa == "fxaa" || aa == "smaa") store("video.antialiasing", "off");  // supersampling kept otherwise
             if (!temporal_m && config_get("video.frame_gen", "off") == "fsr") store("video.frame_gen", "off");
         });
     });
@@ -1190,7 +1316,7 @@ void page_video() {
 
     // Upscaling quality, supersampling, HDR, filtering, legacy FSR 1, GPU / shaders — tweak only if needed.
     section("video.section.aa");
-    if (method != "fxaa")
+    if (method != "fxaa" && method != "smaa")
         row("video.supersample", "video.supersample.desc", [&](float w) {
             combo("video.antialiasing", "off",
                   {{"off", tr("video.supersample.native")}, {"ssaa15", tr("video.supersample.15")}, {"ssaa2", tr("video.supersample.2")}}, w);
@@ -1295,7 +1421,11 @@ void page_video() {
 }
 
 void page_audio() {
-    row("audio.volume", nullptr, [&](float w) { slider("audio.volume", 0, 100, 100, "%d%%", w); });
+    row("audio.volume", nullptr, [&](float w) { volume_slider("audio.mute", "audio.volume", w); });
+    row("audio.music", nullptr, [&](float w) { volume_slider("audio.mute_music", "audio.music_volume", w); });
+    row("audio.effects", nullptr, [&](float w) { volume_slider("audio.mute_effects", "audio.effects_volume", w); });
+    row("audio.dialog", "audio.dialog.desc",
+        [&](float w) { volume_slider("audio.mute_dialog", "audio.dialog_volume", w); });
     row("audio.reverb", "audio.reverb.desc", [&](float w) { toggle("audio.reverb", true, w); });
 #if !defined(__ANDROID__)
     row("audio.surround", "audio.surround.desc", [&](float w) { toggle("audio.surround", false, w); });
@@ -1344,12 +1474,24 @@ void page_controls() {
     row("controls.glyphs", nullptr, [&](float w) {
         combo("controls.glyphs", "auto",
               {{"auto", tr("controls.glyphs.auto")}, {"switch", tr("controls.glyphs.switch")},
-               {"xbox", tr("controls.glyphs.xbox")}, {"playstation", tr("controls.glyphs.playstation")}},
+               {"xbox", tr("controls.glyphs.xbox")}, {"playstation", tr("controls.glyphs.playstation")},
+               {"playstation5", tr("controls.glyphs.playstation5")},
+#if !defined(__ANDROID__)
+               {"keyboard", tr("controls.glyphs.keyboard")},
+#endif
+              },
               w);
     });
     row("controls.rumble", nullptr, [&](float w) { toggle("input.rumble", true, w); });
 #if !defined(__ANDROID__)
+    // A DualSense on USB: the game's HD rumble on its voice coils (hd_haptics.h); SDL rumble otherwise.
+    row("controls.hd_haptics", "controls.hd_haptics.desc", [&](float w) { toggle("input.hd_haptics", false, w); });
+    if (config_get_bool("input.hd_haptics", false))
+        row("controls.hd_haptics_strength", nullptr,
+            [&](float w) { slider("input.hd_haptics_strength", 10, 200, 100, "%d%%", w); });
     row("controls.background", "controls.background.desc", [&](float w) { toggle("input.background", false, w); });
+    row("controls.hide_mouse", "controls.hide_mouse.desc", [&](float w) { toggle("input.hide_mouse", true, w); });
+    row("controls.party_play", "controls.party_play.desc", [&](float w) { toggle("input.party_play", true, w); });
 #endif
     row("controls.deadzone", nullptr, [&](float w) { slider("input.deadzone", 5, 50, 24, "%d%%", w); });
 #if defined(__ANDROID__)
@@ -1362,6 +1504,9 @@ void page_controls() {
     row("controls.touch_run", "controls.touch_run.desc", [&](float w) { toggle("input.touch_run", true, w); });
     row("controls.touch_stick_hide", "controls.touch_stick_hide.desc",
         [&](float w) { toggle("input.touch_stick_hide", false, w); });
+    // Dual-screen handhelds: the game's shortcuts on the other screen (SecondScreen.java), off by default.
+    row("controls.second_screen", "controls.second_screen.desc",
+        [&](float w) { toggle("input.second_screen", false, w); });
     if (plat::touch_group(0)) {
         row("controls.touch_rstick", "controls.touch_rstick.desc", [&](float w) {
             const ImVec2 d = ImGui::GetIO().DisplaySize;
@@ -1460,13 +1605,95 @@ void do_import(const std::string& from) {
     if (!ok) toast(trf("saves.import.fail", err));
 }
 
-double g_backups_listed = -100;  // when the Saves page last read the backups (-100: at once)
+double g_backups_listed = -100;  // when the Saves page last read the save and the backups (-100: at once)
+
+// What the Saves page shows, read on threads of their own: the render thread draws it under the GPU lock, and these
+// wait for the saves' lock (a backup being copied, 10-40 MB, holds it) or walk every drive (a drive waking up takes
+// seconds). Never destroyed: a detached read may outlive exit.
+struct SavesPageData {
+    std::mutex lock;
+    bool read = false, has = false;  // under lock, as the rest: a first read done; the save there
+    std::string modified;
+    std::vector<std::string> backups;
+    bool scanned = false;  // a first scan done
+    std::vector<saves::Found> found;
+    std::atomic<bool> reading{false}, scanning{false};
+};
+SavesPageData& g_saves_page = *new SavesPageData;
+
+// The island's players: the Switch users (users.cpp), one resident each. The game takes its user before its window
+// opens (svc_account.cpp, preselected_user_storage), so a pick counts from the next start, as on the console.
+void players_section(float bw) {
+    static UserInfo next = user_boot();
+    const UserInfo now = user_last_opened();
+    auto pick = [&](const UserInfo& u) {
+        user_set_next(u.lo, u.hi);
+        next = u;
+        if (u.lo != now.lo || u.hi != now.hi) toast(trf("saves.players.picked", u.nickname));
+    };
+    ImGui::Dummy(ImVec2(0, 6 * g_scale));
+    ImGui::TextUnformatted(tr("saves.players"));
+    ImGui::TextWrapped("%s", tr("saves.players.desc"));
+    ImGui::TextWrapped("%s", tr("saves.players.islands"));  // the launcher's save profiles swap islands, not players
+    const auto all = users_all();
+    for (const UserInfo& u : all) {
+        const bool is_now = u.lo == now.lo && u.hi == now.hi, is_next = u.lo == next.lo && u.hi == next.hi;
+        ImGui::PushID(int(u.lo));
+        ImGui::BulletText("%s", u.nickname.c_str());
+        if (is_now || is_next) {
+            ImGui::SameLine();
+            ImGui::TextDisabled("%s", tr(is_now ? "saves.players.now" : "saves.players.next"));
+        }
+        if (!is_next) {
+            ImGui::SameLine();
+            if (ImGui::SmallButton(tr("saves.players.pick"))) pick(u);
+            page_nav_item();
+        }
+        ImGui::PopID();
+    }
+    ImGui::BeginDisabled(all.size() >= kMaxUsers);
+    if (button(tr("saves.players.add"), bw))
+        if (UserInfo u = user_create(); u.valid()) pick(u);
+    ImGui::EndDisabled();
+}
 
 void page_saves() {
-    bool has = saves::has_save();
+    SavesPageData& d = g_saves_page;
+    if (!d.reading && ImGui::GetTime() - g_backups_listed > 2) {
+        d.reading = true, g_backups_listed = ImGui::GetTime();
+        std::thread([&d] {
+            const bool has = saves::has_save();
+            std::string modified = has ? saves::last_modified() : std::string();
+            std::vector<std::string> backups = saves::list_backups();
+            std::lock_guard lk(d.lock);
+            d.read = true, d.has = has, d.modified = std::move(modified), d.backups = std::move(backups);
+            d.reading = false;
+        }).detach();
+    }
+    static double scanned = -100;
+    if (!d.scanning && ImGui::GetTime() - scanned > 5) {
+        d.scanning = true, scanned = ImGui::GetTime();
+        std::thread([&d] {
+            std::vector<saves::Found> found = saves::detect_emulator_saves();
+            std::lock_guard lk(d.lock);
+            d.scanned = true, d.found = std::move(found);
+            d.scanning = false;
+        }).detach();
+    }
+    bool read, has, scanned_once;
+    std::string modified;
+    std::vector<std::string> backups;
+    std::vector<saves::Found> found;
+    {
+        std::lock_guard lk(d.lock);
+        read = d.read, has = d.has, modified = d.modified, backups = d.backups;
+        scanned_once = d.scanned, found = d.found;
+    }
     row("saves.current", nullptr, [&](float) {
-        if (has)
-            ImGui::TextWrapped("%s", trf("saves.last_modified", saves::last_modified()).c_str());
+        if (!read)
+            ImGui::TextWrapped("%s", tr("saves.detected.scanning"));
+        else if (has)
+            ImGui::TextWrapped("%s", trf("saves.last_modified", modified).c_str());
         else
             ImGui::TextWrapped("%s", tr("saves.none"));
     });
@@ -1484,6 +1711,7 @@ void page_saves() {
         g_backups_listed = -100;  // the new one in the list now, not up to 2 s later
     }
     ImGui::EndDisabled();
+    players_section(bw);
     ImGui::Dummy(ImVec2(0, 4 * g_scale));
     ImGui::TextWrapped("%s", tr("saves.import.desc"));
     ImGui::TextColored(ImVec4(0.75f, 0.35f, 0.3f, 1), "%s", tr("saves.import.warning"));
@@ -1518,10 +1746,7 @@ void page_saves() {
     }
     ImGui::Dummy(ImVec2(0, 6 * g_scale));
     ImGui::TextUnformatted(tr("saves.detected"));
-    static std::vector<saves::Found> found;
-    static double scanned = -100;
-    if (ImGui::GetTime() - scanned > 5) found = saves::detect_emulator_saves(), scanned = ImGui::GetTime();
-    if (found.empty()) ImGui::TextDisabled("%s", tr("saves.detected.none"));
+    if (found.empty()) ImGui::TextDisabled("%s", tr(scanned_once ? "saves.detected.none" : "saves.detected.scanning"));
     for (size_t k = 0; k < found.size(); k++) {
         ImGui::PushID(int(k));
         ImGui::BulletText("%s", found[k].label.c_str());
@@ -1533,10 +1758,6 @@ void page_saves() {
     ImGui::Dummy(ImVec2(0, 6 * g_scale));
     ImGui::TextUnformatted(tr("saves.backups"));
     std::string island;  // list_backups gives "<island folder>/<backup>", grouped by island
-    // Read again every 2 s, not every frame: it walks every island's folder under the saves' lock, which a backup
-    // being copied (10-40 MB, at boot) holds.
-    static std::vector<std::string> backups;
-    if (ImGui::GetTime() - g_backups_listed > 2) backups = saves::list_backups(), g_backups_listed = ImGui::GetTime();
     for (const std::string& b : backups) {
         const size_t slash = b.find('/');
         if (b.compare(0, slash, island) != 0) {
@@ -1640,6 +1861,12 @@ const char* const kDiscordUrl = "https://discord.gg/VJW9Dtdu7a";
 void page_discord() {
 #if !defined(__ANDROID__)  // Rich Presence talks to the Discord desktop app (discord_presence.cpp)
     row("discord.presence", "discord.presence.desc", [&](float w) { toggle("discord.enabled", true, w); });
+    row("discord.join", "discord.join.desc", [&](float w) {
+        combo("discord.join", "private",
+              {{"private", tr("discord.join.private")}, {"invite", tr("discord.join.invite")},
+               {"public", tr("discord.join.public")}},
+              w);
+    });
     ImGui::Dummy(ImVec2(0, 6 * g_scale));
 #endif
     ImGui::TextWrapped("%s", tr("discord.server.desc"));
@@ -1687,6 +1914,58 @@ void page_about() {
     report_section();
 }
 
+// The settings of the running Luau mods (modkit's game.settings): they apply as they change
+void page_mods() {
+    const size_t count = mods_setting_count();
+    std::string mod;
+    for (size_t k = 0; k < count; k++) {
+        const mk_setting s = mods_setting(k);
+        if (mod != s.mod) {
+            mod = s.mod;
+            if (s.kind != MK_HEADING) section(s.mod);
+        }
+        if (s.kind == MK_HEADING) {
+            section(s.name);
+            continue;
+        }
+        ImGui::PushID(int(k));
+        row(s.name, s.info, [&](float w) {
+            if (s.kind == MK_TOGGLE) {
+                bool on = s.value != 0;
+                if (draw_toggle_pill(on, w)) mods_set_setting(k, on), save_settings();
+            } else if (s.kind == MK_NUMBER) {
+                // Counts steps, and shows the value they make
+                int v = int(std::lround((s.value - s.min) / s.step));
+                char text[32];
+                std::snprintf(text, sizeof text, "%.6g", s.value);
+                if (slider_control(v, 0, int(std::lround((s.max - s.min) / s.step)), text, w)) mods_set_setting(k, s.min + v * s.step);
+                if (ImGui::IsItemDeactivatedAfterEdit()) save_settings();
+            } else {
+                Choices choices;
+                for (size_t o = 0; o < s.option_count; o++) choices.emplace_back(std::to_string(o), s.options[o]);
+                combo_control(std::to_string(int(s.value)), choices, w, [&](const std::string& v) {
+                    mods_set_setting(k, std::atoi(v.c_str()));
+                    save_settings();
+                });
+            }
+        });
+        ImGui::PopID();
+    }
+    mk_time times[32];
+    std::string spent;
+    for (size_t k = 0, n = std::min(std::size(times), mods_times(times, std::size(times))); k < n; k++) {
+        char text[96];
+        std::snprintf(text, sizeof text, "%s%s %.2f ms", k ? "  ·  " : "", times[k].mod, times[k].ms);
+        spent += text;
+    }
+    ImGui::TextDisabled("%s", spent.c_str());
+    section("mods.making");
+    row("mods.reload", "mods.reload.desc", [&](float w) { toggle("mods.reload", false, w); });
+    if (!button(tr("common.reset"))) return;
+    for (size_t k = 0; k < count; k++) mods_set_setting(k, mods_setting(k).initial);
+    save_settings();
+}
+
 // Android without a controller: the screen is used by touch, so no keyboard keys are shown (the footer's hints, the
 // PgUp / PgDn page buttons, "(Esc)" on the resume button); with a controller its buttons are.
 // A finger dragged over a list scrolls it, as on any phone (ImGui alone scrolls with a wheel or the bar, so on a touch
@@ -1725,22 +2004,11 @@ NavNames nav_names() {
     if (kind.empty()) return {"PgUp / PgDn", tr("nav.arrows"), "Enter", "Esc"};
     std::string k = style == "auto" ? kind : style;
     if (k == "playstation") return {"L1 / R1", "D-Pad", "X", "O"};
+    if (k == "playstation5") return {"L1 / R1", "D-Pad", "X", "O"};
     if (k == "xbox") return {"LB / RB", "D-Pad", "A", "B"};
     return {"L / R", "D-Pad", "A", "B"};
 }
 
-// nav.hint with its button names ("L / R", "D-Pad", "A", "B" in every language) replaced by n's.
-std::string nav_hint(const NavNames& n) {
-    std::string h = tr("nav.hint");
-    auto sub = [&](const std::string& from, const std::string& to) {
-        if (size_t at = h.find(from); at != std::string::npos) h.replace(at, from.size(), to);
-    };
-    sub("L / R  ", n.tabs + "  ");
-    sub("D-Pad  ", n.move + "  ");
-    sub("    A  ", "    " + n.ok + "  ");
-    sub("    B  ", "    " + n.back + "  ");
-    return h;
-}
 
 // A shoulder button's label with a drawn arrow: "◀ L1" or "R1 ▶", centred in the button at p of the given size.
 void bumper_label(ImDrawList* dl, ImVec2 p, ImVec2 size, const std::string& label, bool left, ImU32 col) {
@@ -1773,10 +2041,10 @@ bool settings_draw(float scale, ImFont* title, float opening) {
     g_scale = scale, g_title_font = title;
     if (g_show_online.exchange(false)) g_page = kOnlinePage;
     static const bool cycle = std::getenv("NX_UI_CYCLE") != nullptr;  // tests: every page in turn, 10 s each
-    if (cycle) g_page = int(double(plat::monotonic_ns()) / 1e10) % kPageCount;
+    if (cycle) g_page = int(double(plat::monotonic_ns()) / 1e10) % page_count();
     static const char* page = std::getenv("NX_UI_PAGE");  // tests: that page (0 game, 1 video, ...) when opened
     static bool paged = false;
-    if (page && !paged) g_page = std::clamp(std::atoi(page), 0, kPageCount - 1), paged = true;
+    if (page && !paged) g_page = std::clamp(std::atoi(page), 0, page_count() - 1), paged = true;
     ImGuiIO& io = ImGui::GetIO();
     ImVec2 ds = io.DisplaySize;
     static int last_page = -1;
@@ -1811,7 +2079,7 @@ bool settings_draw(float scale, ImFont* title, float opening) {
         const bool editing = ctx.ActiveId && ctx.ActiveId == ctx.NavId;
         if (direction && g_nav_sidebar) {
             int next = g_sidebar_index + direction;
-            if (next < 0 || next >= kPageCount) {
+            if (next < 0 || next >= page_count()) {
                 g_nav_sidebar = false;
                 g_nav_target = next < 0 ? kResumeFocus : kQuitFocus;
             } else {
@@ -1859,8 +2127,8 @@ bool settings_draw(float scale, ImFont* title, float opening) {
     }
     bool portrait = ds.x < ds.y * 1.2f;
     g_slider_held = false;  // set again by a slider still held (slider)
-    // Dim the game, in bark.
-    ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), ds, rgb(60, 45, 30, 130));
+    // Dim the game, in dodo green.
+    ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), ds, rgb(10, 36, 32, 140));
     ImVec2 size = portrait ? ImVec2(ds.x * 0.96f, ds.y * 0.94f)
                            : ImVec2(std::min(ds.x * 0.92f, 1180.0f * scale), std::min(ds.y * 0.9f, 680.0f * scale));
     const float remaining = 1.0f - opening;
@@ -1871,45 +2139,54 @@ bool settings_draw(float scale, ImFont* title, float opening) {
         const ImVec2 at(std::floor(ds.x * 0.5f - size.x * 0.5f), std::floor(ds.y * 0.5f + slide - size.y * 0.5f));
         ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(at.x, at.y + 6 * scale),
                                                       ImVec2(at.x + size.x, at.y + size.y + 6 * scale),
-                                                      rgb(138, 106, 58, 60), ImGui::GetStyle().WindowRounding);
+                                                      rgb(6, 24, 21, 70), ImGui::GetStyle().WindowRounding);
     }
     bool open = true;
     ImGui::Begin("##settings", nullptr,
                  ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
                      ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar);
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    {  // the board's stitched edge
-        const ImVec2 wp = ImGui::GetWindowPos(), ws = ImGui::GetWindowSize();
-        theme_stitch(dl, ImVec2(wp.x + 8 * scale, wp.y + 8 * scale), ImVec2(wp.x + ws.x - 8 * scale, wp.y + ws.y - 8 * scale),
-                     std::max(0.0f, ImGui::GetStyle().WindowRounding - 7 * scale), scale);
-    }
-    // Header: the emblem and the title in bark, Resume at the right, the dashes under them.
+    // Header: the dodo-green band across the card's top (docs/UI_DESIGN.md) with the emblem, "Project Dodo" and the
+    // page's name, Resume at the right.
     {
         ImVec2 p = ImGui::GetCursorScreenPos();
         float h = 56.0f * scale, w = ImGui::GetContentRegionAvail().x;
-        theme_emblem(dl, ImVec2(p.x + 22 * scale, p.y + h * 0.5f), 42 * scale);
-        ImGui::PushFont(title);
-        ImVec2 ts = ImGui::CalcTextSize(tr("app.title"));
-        dl->AddText(ImVec2(p.x + 52 * scale, p.y + (h - ts.y) * 0.5f), kThemeInk, tr("app.title"));
-        ImGui::PopFont();
+        const ImVec2 wp = ImGui::GetWindowPos(), ws = ImGui::GetWindowSize();
+        const float band = p.y - wp.y + h + 10 * scale;
+        dl->AddRectFilled(wp, ImVec2(wp.x + ws.x, wp.y + band), kThemeHeader, ImGui::GetStyle().WindowRounding,
+                          ImDrawFlags_RoundCornersTop);
+        dl->AddRectFilled(ImVec2(wp.x, wp.y + band - 3 * scale), ImVec2(wp.x + ws.x, wp.y + band), kThemeAccent);
+        ImFont* body = ImGui::GetFont();
+        const float bw_brand = theme_brand(dl, ImVec2(p.x, p.y + h * 0.5f), scale, title, body, false);
+        {  // the page's name after the brand, as the launcher's open tab (where it fits beside Resume)
+            const char* name = tr(kPages[std::clamp(g_page, 0, page_count() - 1)].key);
+            const ImVec2 ns = ImGui::CalcTextSize(name);
+            const float x = p.x + bw_brand + 18 * scale, ph = ns.y + 14 * scale;
+            if (!portrait && x + ns.x + 60 * scale < p.x + w - 260 * scale) {
+                const ImVec2 a(x, p.y + (h - ph) * 0.5f), b(x + ns.x + 28 * scale + 22 * scale, a.y + ph);
+                dl->AddRectFilled(a, b, kThemeCream, ph * 0.5f);
+                theme_icon(dl, kPages[std::clamp(g_page, 0, page_count() - 1)].icon, ImVec2(a.x + 14 * scale + 8 * scale, a.y + ph * 0.5f),
+                           9 * scale, kThemeHeader);
+                dl->AddText(ImVec2(a.x + 14 * scale + 22 * scale, a.y + 7 * scale), kThemeHeader, name);
+            }
+        }
         std::string resume_text = touch_only() ? std::string(tr("common.resume"))
                                                : std::string(tr("common.resume")) + " (" + nav_names().back + ")";
         float bw = std::max(130.0f * scale, ImGui::CalcTextSize(resume_text.c_str()).x + 36 * scale);
         ImGui::SetCursorScreenPos(ImVec2(p.x + w - bw - 4 * scale, p.y + (h - ImGui::GetFrameHeight()) * 0.5f - 2 * scale));
         if (theme_button(resume_text.c_str(), ImVec2(bw, 0), kThemeSun)) open = false;
         action_nav_item(kResumeFocus);
-        theme_dashes(dl, ImVec2(p.x, p.y + h + 8 * scale), w, scale);
-        ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + h + 20 * scale));
+        ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + h + 24 * scale));
     }
     // Gamepad shoulder buttons (L/R/ZL/ZR) & PageUp/PageDown to switch tabs from anywhere
     if (g_capturing < 0 && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) {
         const int previous_page = g_page;
         if (ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadL2, false) ||
             ImGui::IsKeyPressed(ImGuiKey_PageUp, false)) {
-            g_page = (g_page - 1 + kPageCount) % kPageCount;
+            g_page = (g_page - 1 + page_count()) % page_count();
         } else if (ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadR2, false) ||
                    ImGui::IsKeyPressed(ImGuiKey_PageDown, false)) {
-            g_page = (g_page + 1) % kPageCount;
+            g_page = (g_page + 1) % page_count();
         }
         if (g_page != previous_page && g_nav_sidebar) {
             g_sidebar_index = g_page;
@@ -1929,7 +2206,8 @@ bool settings_draw(float scale, ImFont* title, float opening) {
     std::string glyph_style = config_get("controls.glyphs", "auto");
     std::string kind = plat::controller_kind();
     std::string l_label = "L / LB", r_label = "R / RB";
-    if (glyph_style == "playstation" || (glyph_style == "auto" && kind == "playstation")) {
+    if (glyph_style == "playstation" || glyph_style == "playstation5" ||
+        (glyph_style == "auto" && kind == "playstation")) {
         l_label = "L1";
         r_label = "R1";
     } else if (glyph_style == "xbox" || (glyph_style == "auto" && kind == "xbox")) {
@@ -1958,10 +2236,10 @@ bool settings_draw(float scale, ImFont* title, float opening) {
 
         ImVec2 p_l = ImGui::GetCursorScreenPos();
         ImGui::PushID("bumper_l");
-        if (ImGui::InvisibleButton("##l", ImVec2(bw, bh))) g_page = (g_page - 1 + kPageCount) % kPageCount;
+        if (ImGui::InvisibleButton("##l", ImVec2(bw, bh))) g_page = (g_page - 1 + page_count()) % page_count();
         const float l_t = std::max(theme_hover(), l_down ? 1.0f : 0.0f);
-        ImU32 l_bg = theme_mix(kThemeBoard, kThemeSun, l_t);
-        ImU32 l_border = theme_mix(kThemeSandDeep, kThemeSunDeep, l_t);
+        ImU32 l_bg = theme_mix(kThemeBoard, kThemeAccentPale, l_t);
+        ImU32 l_border = theme_mix(kThemeSandDeep, kThemeAccent, l_t);
         ImU32 l_text_col = kThemeInk;
         dl->AddRectFilled(p_l, ImVec2(p_l.x + bw, p_l.y + bh), l_bg, bh * 0.5f);
         dl->AddRect(p_l, ImVec2(p_l.x + bw, p_l.y + bh), l_border, bh * 0.5f, 0, 1.5f * scale);
@@ -1972,10 +2250,10 @@ bool settings_draw(float scale, ImFont* title, float opening) {
 
         ImVec2 p_r = ImGui::GetCursorScreenPos();
         ImGui::PushID("bumper_r");
-        if (ImGui::InvisibleButton("##r", ImVec2(bw, bh))) g_page = (g_page + 1) % kPageCount;
+        if (ImGui::InvisibleButton("##r", ImVec2(bw, bh))) g_page = (g_page + 1) % page_count();
         const float r_t = std::max(theme_hover(), r_down ? 1.0f : 0.0f);
-        ImU32 r_bg = theme_mix(kThemeBoard, kThemeSun, r_t);
-        ImU32 r_border = theme_mix(kThemeSandDeep, kThemeSunDeep, r_t);
+        ImU32 r_bg = theme_mix(kThemeBoard, kThemeAccentPale, r_t);
+        ImU32 r_border = theme_mix(kThemeSandDeep, kThemeAccent, r_t);
         ImU32 r_text_col = kThemeInk;
         dl->AddRectFilled(p_r, ImVec2(p_r.x + bw, p_r.y + bh), r_bg, bh * 0.5f);
         dl->AddRect(p_r, ImVec2(p_r.x + bw, p_r.y + bh), r_border, bh * 0.5f, 0, 1.5f * scale);
@@ -1990,10 +2268,10 @@ bool settings_draw(float scale, ImFont* title, float opening) {
 
         ImVec2 p_l = ImGui::GetCursorScreenPos();
         ImGui::PushID("bumper_l");
-        if (ImGui::InvisibleButton("##l", ImVec2(bw, bh))) g_page = (g_page - 1 + kPageCount) % kPageCount;
+        if (ImGui::InvisibleButton("##l", ImVec2(bw, bh))) g_page = (g_page - 1 + page_count()) % page_count();
         const float l_t = std::max(theme_hover(), l_down ? 1.0f : 0.0f);
-        ImU32 l_bg = theme_mix(kThemeBoard, kThemeSun, l_t);
-        ImU32 l_border = theme_mix(kThemeSandDeep, kThemeSunDeep, l_t);
+        ImU32 l_bg = theme_mix(kThemeBoard, kThemeAccentPale, l_t);
+        ImU32 l_border = theme_mix(kThemeSandDeep, kThemeAccent, l_t);
         ImU32 l_text_col = kThemeInk;
         dl->AddRectFilled(p_l, ImVec2(p_l.x + bw, p_l.y + bh), l_bg, bh * 0.5f);
         dl->AddRect(p_l, ImVec2(p_l.x + bw, p_l.y + bh), l_border, bh * 0.5f, 0, 1.5f * scale);
@@ -2002,7 +2280,7 @@ bool settings_draw(float scale, ImFont* title, float opening) {
         ImGui::SameLine();
     }
 
-    for (int k = 0; k < kPageCount; k++) {
+    for (int k = 0; k < page_count(); k++) {
         if (portrait && k) ImGui::SameLine();
         ImGui::PushID(k);
         const char* label = tr(kPages[k].key);
@@ -2043,16 +2321,15 @@ bool settings_draw(float scale, ImFont* title, float opening) {
         ImVec2 q = ImGui::GetItemRectMax();
         ImDrawList* cl = ImGui::GetWindowDrawList();
         const float lip = 4.0f * scale;
-        if (sel) theme_lip(cl, p, ImVec2(q.x - p.x, bh - lip), lip, (bh - lip) * 0.5f, kThemeSun, kThemeSunDeep, kThemeSunDeep, 1.5f * scale, false);
-        else if (t > 0) cl->AddRectFilled(p, ImVec2(q.x, q.y - lip), theme_mix(kThemeBoard, kThemeSand, t), (bh - lip) * 0.5f);
-        if (focus) cl->AddRect(p, ImVec2(q.x, q.y - lip), kThemeLagoonDeep, (bh - lip) * 0.5f, 0, 3.0f * scale);
+        if (sel) cl->AddRectFilled(p, ImVec2(q.x, q.y - lip), kThemeHeader, (bh - lip) * 0.5f);
+        else if (t > 0) cl->AddRectFilled(p, ImVec2(q.x, q.y - lip), theme_mix(kThemeSand, kThemeAccentPale, t), (bh - lip) * 0.5f);
+        if (focus) cl->AddRect(p, ImVec2(q.x, q.y - lip), sel ? kThemeAccent : kThemeLagoonDeep, (bh - lip) * 0.5f, 0, 3.0f * scale);
         const ImVec2 c(p.x + (bh - lip) * 0.5f, p.y + (bh - lip) * 0.5f);
         const float r = (bh - lip) * 0.36f;
-        cl->AddCircleFilled(c, r, theme_shade(kPages[k].color, 1.62f));
-        cl->AddCircle(c, r - 1.0f * scale, theme_shade(kPages[k].color, 1.25f), 0, 2.0f * scale);
-        theme_icon(cl, kPages[k].icon, c, r * 0.62f, theme_shade(kPages[k].color, 0.68f));
+        cl->AddCircleFilled(c, r, sel ? kThemeCream : theme_shade(kPages[k].color, 1.62f));
+        theme_icon(cl, kPages[k].icon, c, r * 0.62f, sel ? kThemeHeader : theme_shade(kPages[k].color, 0.62f));
         ImVec2 ts = ImGui::CalcTextSize(label);
-        cl->AddText(ImVec2(p.x + bh + 2 * scale, p.y + (bh - lip - ts.y) * 0.5f), kThemeInk, label);
+        cl->AddText(ImVec2(p.x + bh + 2 * scale, p.y + (bh - lip - ts.y) * 0.5f), sel ? kThemeCream : kThemeInk, label);
         ImGui::PopID();
     }
 
@@ -2064,10 +2341,10 @@ bool settings_draw(float scale, ImFont* title, float opening) {
 
         ImVec2 p_r = ImGui::GetCursorScreenPos();
         ImGui::PushID("bumper_r");
-        if (ImGui::InvisibleButton("##r", ImVec2(bw, bh))) g_page = (g_page + 1) % kPageCount;
+        if (ImGui::InvisibleButton("##r", ImVec2(bw, bh))) g_page = (g_page + 1) % page_count();
         const float r_t = std::max(theme_hover(), r_down ? 1.0f : 0.0f);
-        ImU32 r_bg = theme_mix(kThemeBoard, kThemeSun, r_t);
-        ImU32 r_border = theme_mix(kThemeSandDeep, kThemeSunDeep, r_t);
+        ImU32 r_bg = theme_mix(kThemeBoard, kThemeAccentPale, r_t);
+        ImU32 r_border = theme_mix(kThemeSandDeep, kThemeAccent, r_t);
         ImU32 r_text_col = kThemeInk;
         dl->AddRectFilled(p_r, ImVec2(p_r.x + bw, p_r.y + bh), r_bg, bh * 0.5f);
         dl->AddRect(p_r, ImVec2(p_r.x + bw, p_r.y + bh), r_border, bh * 0.5f, 0, 1.5f * scale);
@@ -2081,12 +2358,12 @@ bool settings_draw(float scale, ImFont* title, float opening) {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f * scale, 14.0f * scale));
     ImGui::BeginChild("##page_panel", ImVec2(0, -footer), ImGuiChildFlags_AlwaysUseWindowPadding,
                       ImGuiWindowFlags_NavFlattened | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-    {
+    {  // the page: paper with a sand edge
         const ImVec2 wp = ImGui::GetWindowPos(), ws = ImGui::GetWindowSize();
         ImDrawList* pl = ImGui::GetWindowDrawList();
         pl->PushClipRect(wp, ImVec2(wp.x + ws.x, wp.y + ws.y), false);
-        theme_stitch(pl, ImVec2(wp.x + 6 * scale, wp.y + 6 * scale), ImVec2(wp.x + ws.x - 6 * scale, wp.y + ws.y - 6 * scale),
-                     std::max(0.0f, ImGui::GetStyle().ChildRounding - 5 * scale), scale);
+        pl->AddRect(ImVec2(wp.x + 1, wp.y + 1), ImVec2(wp.x + ws.x - 1, wp.y + ws.y - 1), kThemeSandDeep,
+                    ImGui::GetStyle().ChildRounding, 0, 1.5f * scale);
         pl->PopClipRect();
     }
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(4.0f * scale, 0.0f));
@@ -2113,6 +2390,7 @@ bool settings_draw(float scale, ImFont* title, float opening) {
         case 5: page_online(); break;
         case 6: settings_page_amiibo(g_scale); break;
         case 7: page_discord(); break;
+        case 9: page_mods(); break;
         default: page_about(); break;
     }
     g_page_navigation = false;
@@ -2144,14 +2422,32 @@ bool settings_draw(float scale, ImFont* title, float opening) {
                 ImGui::SameLine();
             }
 #endif
-        } else {
-            ImGui::AlignTextToFramePadding();
-            if (!touch_only()) {
-                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kThemeInkSoft), "%s", nav_hint(nav_names()).c_str());
-                ImGui::SameLine();
-            }
         }
         float qw = ImGui::CalcTextSize(tr("common.quit_game")).x + 30 * scale;
+        if (!msg && !touch_only()) {
+            // The key guides (theme_key_guide): what B, A and the shoulder keys do, from the right, before Quit; what
+            // does not fit beside the left edge is left out, the first ones (Back, Select) kept.
+            const NavNames n = nav_names();
+            const std::string h = tr("nav.hint");
+            auto word = [&](const char* after) {  // nav.hint's words after a key ("A  Select")
+                const size_t at = h.find(after);
+                if (at == std::string::npos) return std::string();
+                const size_t from = at + std::strlen(after), to = h.find("    ", from);
+                return h.substr(from, to == std::string::npos ? std::string::npos : to - from);
+            };
+            const std::string back = word("    B  "), ok = word("    A  "), tabs = word("L / R  ");
+            const ImVec2 at = ImGui::GetCursorScreenPos();
+            const float cy = at.y + ImGui::GetFrameHeight() * 0.5f, left = at.x;
+            float right = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x - qw - 14 * scale, gw = 0;
+            const std::pair<std::string, std::string> guides[] = {{n.back, back}, {n.ok, ok}, {n.tabs, tabs}};
+            for (const auto& [key, label] : guides) {
+                if (label.empty() || right - theme_key_guide_width(key.c_str(), label.c_str(), scale) < left) break;
+                if (theme_key_guide(key.c_str(), label.c_str(), ImVec2(right, cy), scale, &gw) && &key == &guides[0].first)
+                    open = false;
+                right -= gw + 6 * scale;
+            }
+            ImGui::SetCursorScreenPos(at);
+        }
         ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - qw);
         if (theme_button(tr("common.quit_game"), ImVec2(qw, 0), kThemeCoral)) g_quit_confirm = true;
         action_nav_item(kQuitFocus);
@@ -2227,12 +2523,11 @@ void settings_hint(float scale, float t) {
         dl->AddRectFilled(ImVec2(p.x - s * 0.5f, p.y + s), ImVec2(q.x + s * 0.5f, q.y + s * 1.2f), fade(40, 30, 20, 18),
                           h * 0.5f + s);
     }
-    dl->AddRectFilled(p, q, fade(255, 252, 240, 248), h * 0.5f);
-    dl->AddRect(p, q, fade(241, 230, 194, 255), h * 0.5f, 0, 1.5f * scale);
+    dl->AddRectFilled(p, q, fade(20, 69, 61, 248), h * 0.5f);  // dodo green, a cream disc, cream text (theme.h)
     ImVec2 c(p.x + 5.0f * scale + ir, p.y + h * 0.5f);
-    dl->AddCircleFilled(c, ir, fade(78, 195, 179, 255));
-    theme_icon(dl, kIconGear, c, ir * 0.62f, fade(255, 255, 255, 255));
-    dl->AddText(ImVec2(c.x + ir + gap, p.y + (h - ts.y) * 0.5f), fade(107, 84, 68, 255), text);
+    dl->AddCircleFilled(c, ir, fade(255, 243, 220, 255));
+    theme_icon(dl, kIconGear, c, ir * 0.62f, fade(20, 69, 61, 255));
+    dl->AddText(ImVec2(c.x + ir + gap, p.y + (h - ts.y) * 0.5f), fade(255, 243, 220, 255), text);
 }
 
 void hdr_panel_draw(float scale) {

@@ -191,4 +191,119 @@ struct ClearContext {
     uint32_t buffer_index;  // from ClearTarget::base_index
 };
 
+// The play report thread (a sead::Thread, vtable main+4aa8798). Reports queue in a ring; its 'save' message
+// (main+3e29e74) hands each one to nn::prepo, then clears flags 0x1 (main+3e29d40).
+struct PlayReportThread {
+    uint8_t _unk_0[0x118];
+    int32_t written;  // ring index of the next report queued
+    int32_t taken;    // and of the next one handed on
+    uint32_t flags;   // 0x1 reports queued
+};
+static_assert(offsetof(PlayReportThread, written) == 0x118);
+static_assert(offsetof(PlayReportThread, taken) == 0x11c);
+static_assert(offsetof(PlayReportThread, flags) == 0x120);
+
+// Owns the play report thread (sInstance at main+5a05628)
+struct PlayReportMgr {
+    uint8_t _unk_0[8];
+    PlayReportThread* thread;
+    uint8_t _unk_10[8];
+    int64_t wait_from;  // system tick the last wait for the thread started (main+3e26e50)
+    uint8_t _unk_20[0x90];
+    uint32_t flags;  // 0x4 reports kept (main+3e29d40), 0x10 a wait is on (main+3e26e50)
+};
+static_assert(offsetof(PlayReportMgr, thread) == 0x8);
+static_assert(offsetof(PlayReportMgr, wait_from) == 0x18);
+static_assert(offsetof(PlayReportMgr, flags) == 0xb0);
+
+// What the camp's amiibo scan asks before it scans (main+3365d00)
+struct AmiiboReader {
+    uint8_t _unk_0[0xc28];
+    bool ready;  // set once a request went through; then the gate (main+33f5208) returns 1 without asking again
+};
+static_assert(offsetof(AmiiboReader, ready) == 0xc28);
+
+// The camp scene's state that runs the amiibo gate (main+33f5208, from State_71033EF3D8)
+struct CampAmiiboScene {
+    uint8_t _unk_0[0x1c1d8];
+    AmiiboReader reader;
+};
+static_assert(offsetof(CampAmiiboScene, reader) == 0x1c1d8);
+
+// What ActorMgr's spawn (main+6402e0: manager, params, 0, 1) takes to start a system flow, the launcher actor; it
+// copies them. Filled as the GrowUp selector (main+61b680) fills them for System_GrowUp/<entry>.
+struct SystemFlowLauncherParams {
+    uint8_t _unk_0[4];
+    uint32_t profile;  // 0x37, the system flow launcher
+    uint8_t _unk_8[0xc];
+    float _unk_14;     // 1.0
+    uint8_t _unk_18[4];
+    uint32_t _unk_1c;  // 1
+    uint8_t _unk_20[0x10];
+    sead::FixedSafeString<char, 128> flow;  // "<file>/<entry>"
+    uint32_t _unk_c8;  // 7
+    uint8_t _unk_cc[0xc];
+};
+static_assert(offsetof(SystemFlowLauncherParams, profile) == 0x4);
+static_assert(offsetof(SystemFlowLauncherParams, _unk_14) == 0x14);
+static_assert(offsetof(SystemFlowLauncherParams, _unk_1c) == 0x1c);
+static_assert(offsetof(SystemFlowLauncherParams, flow) == 0x30);
+static_assert(offsetof(SystemFlowLauncherParams, _unk_c8) == 0xc8);
+static_assert(sizeof(SystemFlowLauncherParams) == 0xd8);
+
+// The software keyboard's results, [main+5639190]->data
+struct SoftwareKeyboardData {
+    uint8_t _unk_0[0x940];
+    // What was typed: NetFindSessionVillage('cPassword') searches with it as the Dodo Code (main+c73428, main+1c4c4e0)
+    sead::WBufferedSafeString text;
+};
+static_assert(offsetof(SoftwareKeyboardData, text) == 0x940);
+
+struct SoftwareKeyboardMgr {
+    uint8_t _unk_0[0x28];
+    SoftwareKeyboardData* data;
+};
+static_assert(offsetof(SoftwareKeyboardMgr, data) == 0x28);
+
+// The online session (State_7101C41828). The values below were read on a host and a visitor (two instances, 3.0.3).
+struct NetSessionManager {
+    uint8_t _unk_0[0x380];
+    uint32_t state;  // its state machine's; 3: ready to create or search a session (main+1c4c290)
+    uint8_t _unk_384[0x5c];
+    uint32_t phase;    // 7 hosting, 0x10 on someone else's island (main+1cbecb8 sets it once joined)
+    uint32_t hosting;  // 1 while the player's gate takes visitors
+    uint8_t _unk_3e8[0x6c0];
+    uint32_t gate;  // what kind of gate (main+4851cd8 names them): 4 anyone with the Dodo Code, 5 friends, 6 best friends
+};
+static_assert(offsetof(NetSessionManager, state) == 0x380);
+static_assert(offsetof(NetSessionManager, phase) == 0x3e0);
+static_assert(offsetof(NetSessionManager, hosting) == 0x3e4);
+static_assert(offsetof(NetSessionManager, gate) == 0xaa8);
+
+struct NetSession {
+    uint8_t _unk_0[0x476];
+    uint8_t player_count;  // the host included: NetHasVisitor (main+f6eca4) is player_count > 1
+};
+static_assert(offsetof(NetSession, player_count) == 0x476);
+
+// [main+527d558]
+struct NetSingleton {
+    NetSession* session;
+    uint8_t _unk_8[8];
+    NetSessionManager* manager;
+    uint8_t _unk_18[0x68];
+    uint32_t online;  // & ~1 is 2 while connected (main+f6eca4)
+};
+static_assert(offsetof(NetSingleton, manager) == 0x10);
+static_assert(offsetof(NetSingleton, online) == 0x80);
+
+// [main+4ca7238], the island's weather (modkit's types.Env), in the save as it is in memory (+0x651f0 is its
+// SaveWeather). There from the first frame with the game's defaults: hemisphere 0, and UpdateTime and UniqId filled, so
+// neither tells; the save replaces them in Boot, before the title (as seen in a runtime dump)
+struct Env {
+    uint8_t _unk_0[0x65204];
+    uint32_t hemisphere;  // SaveWeather.WeatherArea: 0 north, 1 south (snow in July, by the SeasonCalendar's Snow_S)
+};
+static_assert(offsetof(Env, hemisphere) == 0x65204);
+
 }  // namespace acnh

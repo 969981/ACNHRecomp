@@ -1,7 +1,8 @@
 // A stand-in for the shader tool (tools/maxwell/spirv_harness) in the preparation's tests: it takes the arguments the
 // Shaders stage gives the real one and writes what the real one leaves, with no game in it:
 //   fake_shader_tool --prepare <romfs dir> <main.bin> --out <work dir> --spirv <dir> --jobs N --no-val
-// writes <dir>/0123456789abcdef.spv and fedcba9876543210.spv (a SPIR-V header each), results.tsv and summary.txt.
+// writes <dir>/0123456789abcdef.spv and fedcba9876543210.spv (a SPIR-V header each), results.tsv, summary.txt,
+// programs.tsv and compute.tsv.
 // NX_FAKE_SHADER_SLEEP=<seconds>: takes that long, a line every 100 ms (the cancel test). A RomFS holding
 // Shader/fake_fail: fails (exit 3).
 #include <chrono>
@@ -52,6 +53,8 @@ int main(int argc, char** argv) {
         f << key;
     }
     std::ofstream(spirv / "results.tsv") << "0123456789abcdef\tok\nfedcba9876543210\tok\n";
+    std::ofstream(spirv / "programs.tsv") << "vertex\tfragment\n0123456789abcdef\tfedcba9876543210\n";
+    std::ofstream(spirv / "compute.tsv") << "compute\tlocal_x\tlocal_y\tlocal_z\tshared_size\n";
     std::ofstream(spirv / "summary.txt") << "2 shaders, 2 translated, 0 failed (fake_shader_tool)\n";
     std::puts("translated 2/2");
     return 0;

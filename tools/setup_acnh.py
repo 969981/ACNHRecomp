@@ -7,8 +7,7 @@ usage: python3 tools/setup_acnh.py --game <game folder> [--mod <name>=<zip>]... 
        python3 tools/setup_acnh.py [--out <folder>]          (later runs: the game folder is linked, the rest is checked)
   The game folder holds the game's executables and files as your own console dump gives them: exefs/ (main, sdk,
   subsdk0, main.npdm) and romfs/ (the update applied; extract/romfs/ is accepted too), and aoc/<index>/ for add-on
-  content. It is linked into the data folder, not copied: keep it where it is. Any version of the game builds
-  (games/acnh/versions.txt, docs/VERSIONS.md); one version per --out folder.
+  content. It is linked into the data folder, not copied: keep it where it is. The game must have update 3.0.3.
   env: JOBS=<compile jobs> (default: free RAM / 700 MB, at most the core count)   FORCE=<stage> to redo one stage
        (game, recomp, shaders, harness, glyphs)
 
@@ -134,13 +133,14 @@ def fetch(url, dest_dir, strip=True, py=None):
 
 
 def recomp_hash():
-    """sha256 over "name\0content\0" of recomp/*.py in name order: the recompiler's version, as ACNHRecomp-Importer
-    records it next to the code it generated (its C++ port gives the same text for the same recompiler)."""
+    """sha256 over "name\0content\0" of recomp/*.py in name order, without CRs (a checkout may have CRLF): the
+    recompiler's version, as ACNHRecomp-Importer records it next to the code it generated (its C++ port gives the same
+    text for the same recompiler)."""
     h = hashlib.sha256()
     for f in sorted(os.listdir(os.path.join(ROOT, "recomp"))):
         if f.endswith(".py"):
             with open(os.path.join(ROOT, "recomp", f), "rb") as fh:
-                h.update(f.encode() + b"\0" + fh.read() + b"\0")
+                h.update(f.encode() + b"\0" + fh.read().replace(b"\r", b"") + b"\0")
     return h.hexdigest()
 
 
@@ -585,11 +585,13 @@ def main():
 
     # ---- version ------------------------------------------------------------------------------------------------
     say("version")
-    # Main's build id picks the profile (games/acnh/versions.txt): the hooks file of a known build, none for the others.
+    # Main must be 3.0.3's (games/acnh/versions.txt): its hooks are games/acnh/hooks.txt.
     run([py, "-I", "tools/acnh_version.py", G])
     get = lambda k: subprocess.run([py, "-I", "tools/acnh_version.py", G, "--get", k], capture_output=True,
                                    text=True, cwd=ROOT).stdout.strip()
     hooks, version = get("hooks"), get("version")
+    if hooks == "-":
+        fail(f"the game's main is version {version}, not 3.0.3: install update 3.0.3 and dump the game again")
 
     # ---- recompile ----------------------------------------------------------------------------------------------
     say("recompile (main, sdk, subsdk0)")
@@ -601,7 +603,7 @@ def main():
         if mod == "main" and hooks != "-":
             h = ["--hooks", hooks]  # instructions that call the runtime first, at the addresses of this build only
         pch = os.path.join(G, "speedfix_main.pchtxt")
-        if mod == "main" and version in ("3.0.2", "3.0.3") and os.path.exists(pch):
+        if mod == "main" and version == "3.0.3" and os.path.exists(pch):
             h += ["--variant", pch]  # the native 60 FPS variant (tools/setup_60fps.sh; tmouh's patch has both builds)
         profile = " ".join(h) or "none"
         gen = os.path.join(G, "gen", mod)
@@ -635,8 +637,23 @@ def main():
         run([py, "tools/extract_shaders.py", G, "--jobs", str(cores)])
         val = ["--spirv-val", shutil.which("spirv-val")] if shutil.which("spirv-val") else ["--no-val"]
         ensure_harness(False)  # still there (it was, at the tools stage)
-        run([dotnet, harness, "--batch", os.path.join(G, "shaders_extracted"), "--out", os.path.join(G, "spirv"),
-             "--jobs", str(cores)] + val, log=os.path.join(logs, "spirv.log"), env=env)
+        # This translator runs on the .NET JIT (the packages' is NativeAOT, prepare.cpp). On macOS 27 the .NET 10
+        # runtime segfaulted a few hundred shaders into the batch, in its tiering paths (JIT_Patchpoint,
+        # JIT_ClassProfile32) and, with tiering off, in the garbage collector's allocation wait; with tiered
+        # compilation and W^X both off the batch ran to the end. A run killed by a signal all the same is a crash of
+        # the runtime, not a bad shader (the same batch passed when run again): it is run once more.
+        tenv = dict(env, DOTNET_TieredCompilation="0", DOTNET_EnableWriteXorExecute="0")
+        cmd = [dotnet, harness, "--batch", os.path.join(G, "shaders_extracted"), "--out", os.path.join(G, "spirv"),
+               "--jobs", str(cores)] + val
+        slog = os.path.join(logs, "spirv.log")
+        rc = run(cmd, log=slog, env=tenv, check=False)
+        if rc < 0:
+            print(f"the shader translator was killed by signal {-rc}: running it once more", flush=True)
+            rc = run(cmd, log=slog, env=tenv, check=False)
+        if rc:
+            with open(slog, encoding="utf-8", errors="replace") as f:
+                print("".join(f.readlines()[-20:]))
+            fail(f"failed: {' '.join(cmd[:3])} ... (exit {rc}; log: {slog})")
     first = open(summary, encoding="utf-8", errors="replace").readline().strip()
     print(first)
     if first.startswith("blocks 0 "):  # nothing was extracted: the game would draw nothing
@@ -655,14 +672,9 @@ def main():
                   "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf",
                   "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf"):
             if os.path.exists(f):
-                run([py, "tools/fonts/make_button_font.py", "--base", f, "--out", os.path.join(fonts, "shared_5.ttf")],
+                run([py, "tools/make_button_glyphs.py", "--shared-font", f, "--out", fonts],
                     log=os.path.join(logs, "button_font.log"))
                 break
-    # ACNH draws its button prompts with its own ParkExt font (Font/ScalableFont.sarc.zs): a copy per controller
-    # style and face-button layout, chosen at boot by controls.glyphs (runtime/src/glyphs.cpp). About 13 MB each.
-    if not os.path.exists(os.path.join(fonts, "glyphs_xbox", "console", "romfs", "Font", "ScalableFont.sarc.zs")) or force("glyphs"):
-        run([py, "tools/make_button_glyphs.py", "--romfs", os.path.join(G, "extract", "romfs"), "--out", fonts],
-            log=os.path.join(logs, "glyphs.log"))
 
     # ---- build --------------------------------------------------------------------------------------------------
     if a.no_build:

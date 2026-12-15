@@ -1,5 +1,6 @@
 // The launcher's settings files (launcher/ini.cpp), and reading one that another program replaces (ini_file.h).
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -104,7 +105,9 @@ int main() {
         }
     });
     int whole = 0, cut = 0;
-    for (int i = 0; i < 100000; i++) {
+    // At most 2 s: a read is ~0.3 ms on Windows (100000 took 27 s), where a rename can't replace an open file anyway.
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    for (int i = 0; i < 100000 && std::chrono::steady_clock::now() < until; i++) {
         std::string text;
         if (nx::read_ini(shared, text) != nx::IniRead::Ok) continue;  // Windows: not now
         text == texts[0] || text == texts[1] ? whole++ : cut++;

@@ -35,5 +35,10 @@ struct GamepadInfo {
 // platform_android_input.cpp, every 2 s from android_main: the controllers connected. One hides the touch controls;
 // the first names controller_name / controller_kind (the settings screen, the button icons).
 void set_gamepads(std::vector<GamepadInfo> pads);
+// platform_android_second_screen.cpp: the panel of shortcuts on another display (SecondScreen.java), shown or put away
+// on the UI thread; the pad buttons held on it now (read_pad); nothing held there any more (input_lost).
+void second_screen_ui(JNIEnv* env, jobject activity, bool on);
+uint64_t second_screen_buttons();
+void second_screen_release();
 
 }  // namespace nx::plat

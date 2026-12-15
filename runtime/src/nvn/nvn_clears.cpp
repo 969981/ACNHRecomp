@@ -9,7 +9,6 @@
 // with some channels masked off, is never a loadOp; it runs in the pass, with vkCmdClearAttachments on the scissor
 // rectangle, or, masked, a fullscreen draw with that write mask (nvn_mask_clear.cpp). NX_CLEARS_SCISSOR=1 (off: it broke the course) and
 // NX_CLEARS_NO_MASK=1: whole-target and all-channel clears, the old way (bisecting).
-#include <unordered_set>
 #include <algorithm>
 #include <cstdlib>
 #include <cstdio>
@@ -202,29 +201,17 @@ void clears_log() {
 // next one (above). A transfer clear between passes was a Metal encoder of its own and made the next pass reload its
 // targets: most of the ~25 ms per frame of GPU time "outside passes" (docs/nvn/DEBUG.md #31). Depth and stencil
 // clears honour the call's masks.
-// Whether this clear-on-bind repeats one of this frame (and counts it as done). The replay thread's.
-bool clear_once_repeat(const GpuImage* img, bool color) {
-    static std::unordered_map<const GpuImage*, uint64_t> cleared[2];  // image -> 1 + the present count then
-    static uint64_t kept = 0, skipped = 0;
-    uint64_t& at = cleared[color][img];
-    bool repeat = at == g_replay_presents + 1;
-    if ((repeat ? ++skipped : ++kept) % 20000 == 0)
-        log("nvn: clear-on-bind: %llu replayed, %llu repeats in a frame skipped", (unsigned long long)kept,
-            (unsigned long long)skipped);
-    if (!repeat) at = g_replay_presents + 1;
-    return repeat;
-}
+PerThread<PlannedRender> t_planned_render;
 
-PerThread<const std::unordered_set<const Cmd*>*> t_clear_once_skip;
-
-// For the parallel replay's plan: the clear-on-bind's decision, taken in order (true: skipped).
-bool clear_once_plan(const Targets& t, const Cmd& c) {
-    bool color = c.op == Cmd::ClearColor;
-    uint64_t guest = color ? (c.n < 8 ? t.colors[c.n] : 0) : t.depth;
-    GpuImage* img = guest ? image_of(guest) : nullptr;
-    if (!img || color != (img->aspect == VK_IMAGE_ASPECT_COLOR_BIT)) return false;
-    if (color && !(c.mask & 0xF)) return false;
-    return clear_once_repeat(img, color);
+// A conditional SetRenderEnable (nvn_binds.cpp) read where the replay is. A parallel replay worker takes the decision
+// the plan made in order (walk_state): the reports after it may be written already.
+bool render_condition(const Cmd& c) {
+    if (PlannedRender& p = *t_planned_render; p.on) return p.next < p.on->size() ? (*p.on)[p.next++] : true;
+    const uint8_t* p = replay::guest_bytes(c.a[0]);
+    if (!p) return true;
+    uint64_t v[3];
+    std::memcpy(v, p, sizeof v);
+    return (v[0] == v[2]) == (c.n == 0);
 }
 
 void draw_clear(VkCommandBuffer cb, const Targets& t, const Cmd& c) {
@@ -234,11 +221,7 @@ void draw_clear(VkCommandBuffer cb, const Targets& t, const Cmd& c) {
     GpuImage* img = guest ? image_of(guest) : nullptr;
     if (!img || color != (img->aspect == VK_IMAGE_ASPECT_COLOR_BIT)) return;
     if (color && !(c.mask & 0xF)) return;  // no channel enabled
-    if (c.mask & kClearOnce) {  // a clear-on-bind: the first of this image (and aspect) in the frame only
-        // A parallel replay worker: decided in order by the replay thread when it planned the chunk.
-        // (and its own replay of a chunk a worker gave up: the same decisions)
-        if ((*t_clear_once_skip) ? (*t_clear_once_skip)->count(&c) != 0 : clear_once_repeat(img, color)) return;
-    }
+    if (!(*replay::g_state).render_enable) return;  // SetRenderEnable gates clears as it does draws
     VkClearAttachment a{};
     if (color) {
         a.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, a.colorAttachment = c.n;

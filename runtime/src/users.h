@@ -21,10 +21,12 @@ std::vector<UserInfo> users_all();
 bool user_find(uint64_t lo, uint64_t hi, UserInfo* out = nullptr);
 // A new user ("Player 2", "Player 3", ...) saved to users.txt; an invalid UserInfo when 8 users exist already.
 UserInfo user_create();
-// The user the game boots into: NX_USER=<n> (1 = the first), else the last one opened, else the first.
+// The user the game boots into: NX_USER=<n> (1 = the first), else the one chosen in the settings screen
+// (user/next_user.txt), else the first.
 UserInfo user_boot();
-void user_opened(uint64_t lo, uint64_t hi);  // remember it as the last opened user
-UserInfo user_last_opened();
+void user_set_next(uint64_t lo, uint64_t hi);  // the user the next start boots into
+void user_opened(uint64_t lo, uint64_t hi);    // remember it as the last opened user
+UserInfo user_last_opened();                   // else the boot user
 // The save folder of a user, relative to the data root's "user" folder: "save" for the first user (the one every
 // earlier version used), "save_<uid hex>" for the others.
 std::string user_save_dir(uint64_t lo, uint64_t hi);

@@ -1,6 +1,6 @@
 // nn::ngc (the profanity filter) at the API level: a filter with an empty word list. First needed by ACNH before 3.0.2
 // (1.0.0, 2.0.7), whose ProfanityFilter::Initialize mounts the console's NgWord system data (0100000000000806)
-// through fsp-srv at boot; there is no such archive here and the SDK read a null storage (docs/VERSIONS.md). Names,
+// through fsp-srv at boot; there is no such archive here and the SDK read a null storage. Names,
 // messages and designs are passed through unchanged, as on a console whose filter found nothing.
 #include <cstring>
 

@@ -25,9 +25,19 @@ for m in $MODS; do
   fi
   [ "$(sha "$CACHE/$zip")" = "$sum" ] || { echo "$zip: not the expected file (SHA-256 $(sha "$CACHE/$zip"))"; exit 1; }
   rm -rf "${DEST:?}/mods/$name"
-  unzip -q -o "$CACHE/$zip" -d "$DEST/mods"
+  if command -v unzip >/dev/null; then unzip -q -o "$CACHE/$zip" -d "$DEST/mods"
+  else 7z x -y -bso0 -o"$DEST/mods" "$CACHE/$zip"; fi  # Git for Windows 2.56 no longer ships unzip
   [ -d "$DEST/mods/$name/romfs" ] || { echo "$zip: no $name/romfs inside"; exit 1; }
   VERSION="$VERSION${sum:0:8}"
+done
+# Only the mods above go in a package: anything else in its mods/ (a translation a player installs, such as mods/vi,
+# left in a reused folder) is removed, never shipped.
+for d in "$DEST/mods"/*/; do
+  [ -d "$d" ] || continue
+  n=$(basename "$d")
+  for m in $MODS; do [ "${m%%:*}" = "$n" ] && continue 2; done
+  echo "mods: $n is not a bundled mod: not in the package"
+  rm -rf "${DEST:?}/mods/$n"
 done
 find "$DEST/mods" -name .DS_Store -delete
 {

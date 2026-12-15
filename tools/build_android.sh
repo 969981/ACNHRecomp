@@ -14,6 +14,7 @@
 #   --no-game: the app only, without the game set up here (what a release carries)
 #   the Vulkan headers: private/third_party/Vulkan-Headers-1.4.357 (tools/setup_acnh.sh; the NDK's are older than
 #   what the runtime calls)
+#   Rust (rustup, cargo): optional; the app's Rust library (README "Rust"), its phone target added here
 #   needs: Android SDK with ndk;28.2.13676358, build-tools;35.0.0, platforms;android-35 (ANDROID_SDK_ROOT, default
 #   ~/Library/Android/sdk on macOS, ~/Android/Sdk on Linux) and a JDK 17 (JAVA_HOME; Homebrew's openjdk@17 found by
 #   itself)
@@ -105,6 +106,18 @@ VPX=private/third_party/libvpx-android
 [ -f "$VPX/lib/libvpx.a" ] ||
   echo "WARNING: no libvpx in $VPX: the game's movies will be BLACK in this app (tools/build_libvpx_android.sh builds it)"
 
+# The Rust library (rust/, README "Rust") for the phone, when cargo is here: its aarch64-linux-android target added
+# once (rustup). Without cargo the app uses the C++ code only.
+export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+if command -v cargo >/dev/null; then
+  if command -v rustup >/dev/null && ! rustup target list --installed | grep -qx aarch64-linux-android; then
+    echo "== rustup target add aarch64-linux-android"
+    rustup target add aarch64-linux-android
+  fi
+else
+  echo "(no cargo: the app is built without its Rust library, https://rustup.rs)"
+fi
+
 echo "== configure ($BUILD)"
 cmake -S . -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a -DANDROID_STL=c++_shared \
@@ -157,7 +170,7 @@ echo "APK version $VNAME ($VCODE)"
 # The pt-BR translation and the SpeedFix files as assets, which the app copies into the game folder (mod_fetch.cpp).
 rm -rf "${OUT:?}/assets"
 tools/bundle_mods.sh "$OUT/assets"
-# Mbed TLS is linked into the game library (Nextendo Online): Apache 2.0 asks for its licence text in the package.
+# Mbed TLS is linked into the game library (online play): Apache 2.0 asks for its licence text in the package.
 mkdir -p "$OUT/assets/licenses" && cp "$BUILD/_deps/mbedtls-src/LICENSE" "$OUT/assets/licenses/LICENSE-mbedtls.txt"
 # libvpx (BSD 3-clause) and its patent grant, when it is linked in
 if [ -f "$VPX/lib/libvpx.a" ]; then
@@ -169,18 +182,22 @@ fi
 cp third_party/capstone/LICENSE.TXT "$OUT/assets/licenses/LICENSE-capstone.txt"
 cp third_party/capstone/LICENSE_LLVM.TXT "$OUT/assets/licenses/LICENSE-capstone-llvm.txt"
 cp prepare/recomp/acnh/SPEEDFIX.md "$OUT/assets/licenses/SPEEDFIX.txt"
+# The Rust library's crates and Rust's standard library (MIT / Apache 2.0), when the app links them
+if [ -d "$BUILD/rust" ]; then tools/rust_notices.sh "$OUT/assets/licenses" >/dev/null; fi
 # zig's licence (MIT; LLVM's and the libraries' own are in its lib folder) and that folder, unpacked on the phone
 cp "$TOOLS/zig/LICENSE" "$OUT/assets/licenses/LICENSE-zig.txt"
 cp "$TOOLS/zig-lib.zip" "$OUT/assets/zig-lib.zip"
 # The fonts built into libacnh.so (the menus'): their licences ask for their text in the package
 cp assets/fonts/*.txt "$OUT/assets/licenses/"
 # This project's and SuperMarioWonderRecomp's; the shader tool's (and a part of libacnh.so); what is linked into
-# libacnh.so (Dear ImGui, when it is, and zstd); libadrenotools' and its linkernsbypass'; the NDK's (libc++_shared.so)
+# libacnh.so (Dear ImGui, when it is, zstd and Luau); libadrenotools' and its linkernsbypass'; the NDK's (libc++_shared.so)
 cp LICENSE "$OUT/assets/licenses/LICENSE.txt"
 cp third_party/licenses/*.txt "$OUT/assets/licenses/"
 IMGUI=private/third_party/imgui
 [ ! -f "$IMGUI/imgui.cpp" ] || cp "$IMGUI/LICENSE.txt" "$OUT/assets/licenses/LICENSE-imgui.txt"
 cp "$BUILD/_deps/zstd-src/LICENSE" "$OUT/assets/licenses/LICENSE-zstd.txt"
+cp "$BUILD/_deps/luau-src/LICENSE.txt" "$OUT/assets/licenses/LICENSE-luau.txt"
+cp "$BUILD/_deps/luau-src/lua_LICENSE.txt" "$OUT/assets/licenses/LICENSE-lua.txt"
 cp "$BUILD/_deps/adrenotools-src/LICENSE" "$OUT/assets/licenses/LICENSE-adrenotools.txt"
 cp "$BUILD/_deps/adrenotools-src/lib/linkernsbypass/LICENSE" "$OUT/assets/licenses/LICENSE-linkernsbypass.txt"
 cp "$NDK/NOTICE.toolchain" "$OUT/assets/licenses/NOTICE-ndk-toolchain.txt"

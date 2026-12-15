@@ -86,15 +86,20 @@ cp private/third_party/ffx/LICENSE.md "$R/licenses/FidelityFX-LICENSE.md"
 cp private/third_party/dlss/LICENSE.txt "$R/licenses/DLSS-LICENSE.txt"
 # libvpx, libvorbis and libogg (BSD, linked into acnh.exe): their licences, where vcpkg installs each port's
 for p in libvpx libvorbis libogg; do tools/copy_notice.sh "$R" $p optional "$MOVIE/share/$p/copyright"; done
+if [ -d "$BUILD/rust" ]; then tools/rust_notices.sh "$R" || exit 1; fi  # the Rust in the player (README "Rust")
 # The Visual C++ runtime the executables import (app-local: no installer needed).
 CRT=$(ls -d "$(cygpath -u "$VCToolsRedistDir")"/x64/Microsoft.VC*.CRT | head -1)
 cp "$CRT"/vcruntime140*.dll "$CRT"/msvcp140*.dll "$R/"  # msvcp140_1 too (the player's <memory_resource>)
 # Each DLL the executables import is a system one or beside them.
 for exe in "$R/acnh.exe" "$R/acnh_compat.exe" "$R/ACNHRecomp Launcher.exe" "$R/acnh_prepare.exe"; do
-    for dll in $(MSYS_NO_PATHCONV=1 dumpbin /nologo /dependents "$(cygpath -w "$exe")" | tr -d '\r' |
-                 awk '/^ +[^ ]+\.(dll|DLL)$/ {print $1}'); do
+    deps=$(MSYS_NO_PATHCONV=1 dumpbin /nologo /dependents "$(cygpath -w "$exe")" | tr -d '\r')
+    # Every executable imports kernel32: without it dumpbin failed, and an empty list would pass the check below.
+    grep -qix ' *kernel32\.dll' <<<"$deps" || { echo "dumpbin listed no imports of $exe"; exit 1; }
+    for dll in $(awk '/^ +[^ ]+\.(dll|DLL)$/ {print $1}' <<<"$deps"); do
         case "${dll,,}" in api-ms-win-*|kernel32.dll|user32.dll|shell32.dll|imm32.dll|winmm.dll|dxgi.dll|ole32.dll|\
-                           psapi.dll|advapi32.dll|gdi32.dll|setupapi.dll|version.dll|oleaut32.dll|ws2_32.dll|bcrypt.dll) continue ;; esac
+                           psapi.dll|advapi32.dll|gdi32.dll|setupapi.dll|version.dll|oleaut32.dll|ws2_32.dll|bcrypt.dll|\
+                           iphlpapi.dll|ntdll.dll|bcryptprimitives.dll|userenv.dll|dbghelp.dll) continue ;; esac
+        # (ntdll, bcryptprimitives, userenv, dbghelp: the Rust standard library's, dodo_rs)
         ls "$R" | grep -qix "$dll" || { echo "$exe imports $dll, which is not in the package"; exit 1; }
     done
 done

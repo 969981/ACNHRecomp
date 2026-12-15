@@ -346,7 +346,7 @@ void read_pad(PadState& p) {
     // deleted the name being typed, a letter each time the thumb crossed that line (Discord, 0.8 and 0.9). So it runs
     // only past the ring (kRunOn) and after a moment there (kRunDelayNs): a push across a menu or the keyboard is
     // over before that. It stops back inside the ring (kRunOff), not at the same line, so a thumb resting near it does
-    // not press B again and again. Never while the game says its text entry is open (2.0.7: games/acnh/v2_0_7.cpp);
+    // not press B again and again. Never while the game says its text entry is open (plat::keyboard_text_entry);
     // input.touch_run = 0 (Settings > Controls) turns it off.
     constexpr float kRunOn = 1.3f, kRunOff = 1.1f;
     constexpr uint64_t kRunDelayNs = 250'000'000;
@@ -375,6 +375,8 @@ void read_pad(PadState& p) {
             p.buttons |= t.button;
         }
     }
+    // The second screen's panel (SecondScreen.java): its shortcuts, and its gear as the drawn controls' one.
+    p.buttons |= second_screen_buttons();
     input_script(p);  // NX_INPUT_SCRIPT (config.txt): scripted runs on the phone, as on the Mac
     // The gear opens and closes the settings screen; it is not a pad button.
     static bool gear_held = false;
@@ -394,23 +396,24 @@ void input_lost() {
     std::lock_guard lk(g_in);
     drop_touches();
     g_pad_buttons = PadState{};  // its sticks too
+    second_screen_release();
 }
 
 namespace {
 // What kind of controller, for the button icons and the settings screen's hints (controller_kind): by its maker's USB
 // id, else by its name; "generic" for the rest, which glyphs.cpp shows with Xbox icons, as on the desktop.
 std::string kind_of(const GamepadInfo& pad) {
+    std::string n = pad.name;
+    for (char& c : n) c = char(std::tolower(static_cast<unsigned char>(c)));
+    auto has = [&](const char* w) { return n.find(w) != std::string::npos; };
+    if (has("dualsense") || has("ps5")) return "playstation5";  // a DualSense names itself; Sony's id is shared
     switch (pad.vendor) {
         case 0x045e: return "xbox";         // Microsoft
         case 0x054c: return "playstation";  // Sony
         case 0x057e: return "switch";       // Nintendo
     }
-    std::string n = pad.name;
-    for (char& c : n) c = char(std::tolower(static_cast<unsigned char>(c)));
-    auto has = [&](const char* w) { return n.find(w) != std::string::npos; };
     if (has("xbox")) return "xbox";
-    if (has("dualsense") || has("dualshock") || has("playstation") || has("ps4") || has("ps5") ||
-        n == "wireless controller")
+    if (has("dualshock") || has("playstation") || has("ps4") || n == "wireless controller")
         return "playstation";
     if (has("pro controller") || has("joy-con") || has("nintendo") || has("switch")) return "switch";
     return "generic";
@@ -445,6 +448,8 @@ std::string controller_name() {
     std::lock_guard lk(g_in);
     return g_pad_name;
 }
+
+InputDevice last_input_device() { return InputDevice::None; }  // no keyboard bindings here: the controller's icons
 
 std::string controller_kind() {
     std::lock_guard lk(g_in);

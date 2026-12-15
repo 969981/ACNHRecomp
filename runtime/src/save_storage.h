@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace nx::save_storage {
@@ -19,7 +20,6 @@ std::filesystem::path device_size_file(const std::string& data_root);
 bool flat_save(const std::filesystem::path& d, std::string* why = nullptr);
 // The save folder in `path` itself, or the only one one or two levels below (JKSV / Checkpoint layouts).
 bool find_acnh_save_root(const std::filesystem::path& path, std::filesystem::path* root, std::string* why = nullptr);
-bool non_empty_dir(const std::filesystem::path& d);
 
 // What a save folder holds. Unknown: it can't be listed, so it must not be taken for an empty one.
 enum class Holds { Nothing, Files, Unknown };
@@ -33,6 +33,10 @@ bool same_tree(const std::filesystem::path& a, const std::filesystem::path& b);
 // folder's own list of names (a rename).
 bool sync_tree(const std::filesystem::path& d, std::string* error);
 bool sync_dir(const std::filesystem::path& d, std::string* error);
+// `data` as the file `to`, whole or not at all: written beside it as <to><suffix>, then renamed over it. `sync`: on the
+// disk too (sync_dir) before the rename. On failure the old file stays and the temporary one is removed.
+bool write_whole(const std::filesystem::path& to, std::string_view data, std::string* error = nullptr, bool sync = false,
+                 const char* suffix = ".tmp");
 
 // Moves profile_dir's device_save (and its .size) to user/replaced/<profile>-<time>-<n>/ before something takes its
 // place. The program never deletes what is there: nothing in a save tells two islands of the same name apart, nor
@@ -71,7 +75,6 @@ enum class Swap {
 Swap swap_in(const std::string& data_root, const std::filesystem::path& staging, std::string* error);
 
 bool copy_tree(const std::filesystem::path& src, const std::filesystem::path& dst, std::string* error);
-bool copy_file_if_exists(const std::filesystem::path& src, const std::filesystem::path& dst, std::string* error);
 
 std::string island_display_name(const std::filesystem::path& device_save);
 std::string last_modified(const std::filesystem::path& device_save);

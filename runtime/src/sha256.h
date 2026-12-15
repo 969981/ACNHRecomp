@@ -1,6 +1,6 @@
-// SHA-256 (FIPS 180-4), streamed: the PKCE challenge (nextendo.cpp) and a release package's checksum (the launcher's
-// update, launcher/desktop.cpp). Plain code on every platform: the launcher links no crypto library, and a system
-// tool (openssl, certutil) may be missing.
+// SHA-256 (FIPS 180-4), streamed: the PKCE challenge (rustendo_client.cpp) and a release package's checksum (the
+// launcher's update, launcher/desktop.cpp). Plain code on every platform: the launcher links no crypto library, and a
+// system tool (openssl, certutil) may be missing.
 #pragma once
 
 #include <cstddef>

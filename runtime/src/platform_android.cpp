@@ -70,6 +70,9 @@
 namespace nx {
 void boot();
 }
+namespace nx::nvn {
+void pipeline_cache_save();
+}
 
 namespace nx::plat {
 
@@ -85,11 +88,12 @@ std::string g_root;
 std::atomic<ANativeWindow*> g_window{nullptr};
 std::atomic<uint64_t> g_window_gen{0};  // bumped for every new window
 std::atomic<bool> g_visible{false};
+std::atomic<bool> g_resumed{true};  // between APP_CMD_RESUME and APP_CMD_PAUSE (the second screen's panel)
 std::atomic<uint64_t> g_shown_count{0};  // window_shown_count
 
 // This thread's JNIEnv: attached for the scope when it was not already, and detached again at its end. A thread that
 // ends while attached aborts the app (ART: "Native thread exited without calling DetachCurrentThread"), which is what
-// the short-lived threads of Nextendo's sign-in and requests are.
+// the short-lived threads of Rustendo's sign-in and requests are.
 struct JniScope {
     JNIEnv* env = nullptr;
     bool attached = false;
@@ -186,7 +190,7 @@ void restart_app() {
 }
 
 bool open_url_in_app(const std::string& url, const char* package) {
-    JniScope jni;  // Nextendo's sign-in thread opens the browser and then ends
+    JniScope jni;  // Rustendo's sign-in thread opens the browser and then ends
     JNIEnv* env = jni.env;
     if (!env) return false;
     jobject act = g_app->activity->clazz;
@@ -219,7 +223,7 @@ bool open_url_in_app(const std::string& url, const char* package) {
 
 bool open_sign_in(const std::string& url) {
     {
-        JniScope jni;  // Nextendo's sign-in thread, which then waits for the redirect
+        JniScope jni;  // Rustendo's sign-in thread, which then waits for the redirect
         JNIEnv* env = jni.env;
         if (!env) return false;
         jobject act = g_app->activity->clazz;
@@ -236,7 +240,7 @@ bool open_sign_in(const std::string& url) {
             if (!env->ExceptionCheck())
                 env->CallVoidMethod(act, env->GetMethodID(actc, "startActivity", "(Landroid/content/Intent;)V"), intent);
             if (!env->ExceptionCheck()) {
-                nx::log("app: Nextendo's sign-in page opened in the app");
+                nx::log("app: Rustendo's sign-in page opened in the app");
                 return true;
             }
         }
@@ -246,8 +250,8 @@ bool open_sign_in(const std::string& url) {
     return open_url_in_app(url, nullptr);
 }
 
-// nextendo_http.cpp on Android, where there is no curl: java.net.HttpURLConnection, so Android's own TLS and its
-// certificate store check nextendo.network. Redirects are followed (same protocol); errors read the error stream.
+// rustendo_http.cpp on Android, where there is no curl: java.net.HttpURLConnection, so Android's own TLS and its
+// certificate store check rustendo.network. Redirects are followed (same protocol); errors read the error stream.
 bool https_request(const std::string& method, const std::string& url,
                    const std::vector<std::pair<std::string, std::string>>& headers, const std::string& body,
                    int& status, std::string& out, std::string& error) {
@@ -1252,7 +1256,7 @@ struct sigaction g_previous[32];  // the handlers before ours (debuggerd's)
 
 void crash(int sig, siginfo_t* info, void* uc);
 
-// Something else in the process that sets its own fault handler (the WebView of Nextendo's sign-in may, as Chromium
+// Something else in the process that sets its own fault handler (the WebView of Rustendo's sign-in may, as Chromium
 // does) takes the faults the game needs (write_watch_fault). Ours is put back on top when the game is in front again.
 // The newcomer is not chained: it likely saved ours as its previous one, and chaining back would loop on a real crash.
 void keep_signal_handlers() {
@@ -1375,11 +1379,20 @@ std::vector<nx::plat::GamepadInfo> gamepads_connected(android_app* app) {
     return pads;
 }
 
+// A vote for 60 Hz (ANativeWindow_setFrameRate, Android 11+): the game shows 30 or 60 fps (video.frame_rate), which a
+// 120 Hz panel would otherwise get as 4 or 2 presents of each frame (nvn_vk.cpp's repeats), each a whole present pass.
+void vote_frame_rate(ANativeWindow* w) {
+    using SetFrameRate = int32_t (*)(ANativeWindow*, float, int8_t);
+    static const auto set = reinterpret_cast<SetFrameRate>(dlsym(RTLD_DEFAULT, "ANativeWindow_setFrameRate"));
+    if (set && w) set(w, 60.0f, ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
+}
+
 void on_cmd(android_app* app, int32_t cmd) {
     using namespace nx::plat;
     switch (cmd) {
         case APP_CMD_INIT_WINDOW:
             g_window = app->window;
+            vote_frame_rate(app->window);
             g_window_gen++;
             g_visible = true;
             g_shown_count++;
@@ -1406,13 +1419,16 @@ void on_cmd(android_app* app, int32_t cmd) {
             input_lost();
             thermal_pause(true);  // and the phone gets the system's clock caps back
             nx::game_clock_save();  // a faster clock's gained time: Android may end the app from the background
+            g_resumed = false;  // the second screen's panel goes away with the game (android_main)
+            nx::nvn::pipeline_cache_save();  // and the shaders this session compiled
             break;
         case APP_CMD_RESUME:
             nx::plat::driver_trial_paused(false);
-            keep_signal_handlers();  // back from Nextendo's sign-in screen, whose WebView may have set its own
+            keep_signal_handlers();  // back from Rustendo's sign-in screen, whose WebView may have set its own
             audio_pause(false);
             rumble_resumed(true);
             thermal_pause(false);
+            g_resumed = true;
             break;
     }
 }
@@ -1464,7 +1480,8 @@ void hide_system_bars(JNIEnv* env, jobject activity) {
 // into the settings screen's input queue (ui.cpp).
 jobject g_text_view = nullptr;  // UI thread only: a global reference, dropped with its activity
 jmethodID g_text_show = nullptr, g_text_hide = nullptr;
-enum : char { kUiBars = 1, kUiKeyboardShow = 2, kUiKeyboardHide = 3 };  // the bytes of the UI thread's pipe
+// The bytes of the UI thread's pipe
+enum : char { kUiBars = 1, kUiKeyboardShow = 2, kUiKeyboardHide = 3, kUiSecondScreenOn = 4, kUiSecondScreenOff = 5 };
 
 void JNICALL text_typed(JNIEnv* env, jclass, jbyteArray utf8) {
     const jsize n = utf8 ? env->GetArrayLength(utf8) : 0;
@@ -1547,13 +1564,16 @@ int on_ui_request(int fd, int, void*) {
     ssize_t n;
     bool bars = false;
     char keyboard = 0;  // the last keyboard request read: show or hide
+    char second = 0;    // the last second screen request read: on or off
     while ((n = read(fd, buf, sizeof buf)) > 0)
         for (ssize_t i = 0; i < n; i++) {
             if (buf[i] == kUiKeyboardShow || buf[i] == kUiKeyboardHide) keyboard = buf[i];
+            else if (buf[i] == kUiSecondScreenOn || buf[i] == kUiSecondScreenOff) second = buf[i];
             else bars = true;
         }
     if (!g_activity) return 1;
     if (keyboard) soft_keyboard(g_activity->env, g_activity->clazz, keyboard == kUiKeyboardShow);
+    if (second) nx::plat::second_screen_ui(g_activity->env, g_activity->clazz, second == kUiSecondScreenOn);
     // The keyboard can bring the navigation bar up with it: hidden again once it has gone.
     if (bars || keyboard == kUiKeyboardHide) hide_system_bars(g_activity->env, g_activity->clazz);
     return 1;
@@ -1566,11 +1586,6 @@ void ui_thread_request(char what) {
 void request_immersive() { ui_thread_request(kUiBars); }
 
 }  // namespace
-
-// Frames presented so far, for the launcher's FPS counter (GameActivity.nativeFrames, in the game's own process).
-extern "C" JNIEXPORT jlong JNICALL Java_io_github_belmantegu_wonderrecomp_GameActivity_nativeFrames(JNIEnv*, jclass) {
-    return jlong(nx::g_frame.load());
-}
 
 // The home screen (android/java/.../Home.java) checks the game folder the player picked with this before starting
 // the game: "" when lib<game>_game.so loads from it, else why not.
@@ -1705,6 +1720,12 @@ extern "C" void android_main(android_app* app) {
     // The folder picked on the home screen (games/<game>/java Home.java writes <files>/data_root.txt) comes first.
     g_native_lib_dir = native_library_dir(app);
     g_cache_dir = app->activity->internalDataPath ? app->activity->internalDataPath : "";
+    // hle_fs serves virtual files (the online flows, mods' patches) through temporary files in $TMPDIR (temp_file):
+    // our own folder, made here so it exists, over what the system set.
+    const char* old_tmpdir = getenv("TMPDIR");
+    const std::string tmpdir_was = old_tmpdir ? old_tmpdir : "unset";
+    const std::string tmpdir = g_cache_dir + "/tmp";
+    if (!g_cache_dir.empty() && (mkdir(tmpdir.c_str(), 0700) == 0 || errno == EEXIST)) setenv("TMPDIR", tmpdir.c_str(), 1);
     std::string chosen;
     if (app->activity->internalDataPath) {
         std::ifstream f(std::string(app->activity->internalDataPath) + "/data_root.txt");
@@ -1795,6 +1816,8 @@ extern "C" void android_main(android_app* app) {
 
     nx::log("%s (Switch recomp) on Android, data at %s (own folder %s: %s)", nx::game::kInfo.title, g_root.c_str(),
             own.c_str(), has_data(own) ? "has the data" : "no analysis/main.bin");
+    nx::log("app: temporary files in %s (TMPDIR was %s)", getenv("TMPDIR") ? getenv("TMPDIR") : "unset",
+            tmpdir_was.c_str());
     if (!passed_over.empty())
         nx::log("app: the folder the home screen loaded, not %s (data_root.txt or its access disagreed)", passed_over.c_str());
     if (std::string why = load_game(g_root, g_cache_dir); !why.empty()) {
@@ -1867,6 +1890,20 @@ extern "C" void android_main(android_app* app) {
                 nx::log("display: %d Hz", hz);
                 nx::plat::g_refresh_hz.store(hz, std::memory_order_relaxed);
                 nx::plat::g_shown_count++;
+            }
+        }
+        // Twice a second: the second screen's panel (SecondScreen.java), shown while its setting is on and the game is in
+        // front, put away otherwise. With the setting off (the default) nothing is ever asked of Java.
+        {
+            static bool second = false;
+            static uint64_t next_second_poll = 0;
+            if (const uint64_t now = monotonic_ns(); now >= next_second_poll) {
+                next_second_poll = now + 500'000'000;
+                const bool want = started && g_resumed && nx::config_get_bool("input.second_screen", false);
+                if (want != second) {
+                    second = want;
+                    ui_thread_request(want ? kUiSecondScreenOn : kUiSecondScreenOff);
+                }
             }
         }
         // Every 2 s: whether a game controller is connected (the touch controls hide while one is).

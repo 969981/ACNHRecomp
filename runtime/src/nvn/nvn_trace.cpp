@@ -224,7 +224,13 @@ std::vector<std::pair<uint64_t, std::unique_ptr<Object>>>& deferred_objects() { 
     return v;
 }
 
-void defer_object(std::unique_ptr<Object> o) { deferred_objects().push_back({current_epoch(), std::move(o)}); }
+std::atomic<uint64_t> g_deferred_count{0};
+uint64_t deferred_count() { return g_deferred_count.load(std::memory_order_acquire); }
+
+void defer_object(std::unique_ptr<Object> o) {
+    deferred_objects().push_back({current_epoch(), std::move(o)});
+    g_deferred_count.fetch_add(1, std::memory_order_acq_rel);
+}
 
 void drain_objects() {
     // Only what no replay can name any more: retired at or before the last replay's mark (nvn_incarnation.cpp). A

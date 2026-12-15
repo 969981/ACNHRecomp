@@ -3,10 +3,8 @@
 #pragma once
 
 #include <atomic>
-#include <ctime>
 #include "nvn_per_thread.h"
 
-#include <unordered_set>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -35,6 +33,7 @@ namespace nx::nvn {
 struct GpuImage {
     VkImage image = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
+    VkDeviceSize block_offset = 0, block_size = 0;  // a range of a shared block (image_of); size 0: its own memory
     VkImageView view = VK_NULL_HANDLE;  // every level and layer
     VkFormat format = VK_FORMAT_UNDEFINED;
     VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT;
@@ -68,6 +67,9 @@ struct GpuImage {
 VkDevice vk_device();
 bool vk_depth_clip_control();
 bool vk_fragment_interlock();
+bool vk_pipeline_libraries();  // VK_EXT_graphics_pipeline_library with fast linking, enabled (nvn_pipeline.cpp)
+bool vk_cache_control();       // pipelineCreationCacheControl: a create can fail instead of compiling
+bool vk_object_motion();  // the GPU has what nvn_spirv_motion.cpp's patch needs
 // The core features the device was created with (all the GPU has): depthClamp, depthBiasClamp, depthBounds, ...
 const VkPhysicalDeviceFeatures& vk_features();
 // Reads past a uniform/storage binding (Maxwell: 0). robustBufferAccess2 enabled (Intel's Windows driver, NX_ROBUST2):
@@ -77,7 +79,6 @@ bool vk_robust_buffer_access2();
 uint64_t vk_robust_buffer_align();
 bool vk_oob_reads_not_zero();
 bool gpu_require_subgroup32();  // compute pipelines pin the subgroup size to 32 (nvn_pipeline.cpp)
-bool gpu_is_integrated();  // the device in use is an integrated GPU (set when the device is made)
 VkPhysicalDevice vk_physical();
 // nvn_gpu_pick.cpp: logs every device and returns the one NX_GPU asks for (default: the first discrete GPU).
 VkPhysicalDevice pick_physical_device(const std::vector<VkPhysicalDevice>& devices);
@@ -125,6 +126,8 @@ void temporal_projection(uint64_t object, float base_x, float base_y, float (&ou
 std::shared_ptr<const TemporalFrame> temporal_submit();        // game thread, nvnQueueSubmit
 void temporal_allow(std::shared_ptr<const TemporalFrame> frame);  // replay thread, before gpu_submit
 void temporal_note_depth(GpuImage* depth);                     // a draw writing depth
+bool temporal_depth_draw(const GpuImage* depth, bool write, bool colour);  // true: temporal_keep_depth now
+void temporal_keep_depth(VkCommandBuffer cb, GpuImage& depth);  // no pass open
 bool temporal_is_tonemap(const std::string& fs_hash);
 // No pass open; `scene` is the tonemap's input, `screen` its target (the picture's size when upscaling).
 void temporal_before_tonemap(VkCommandBuffer cb, GpuImage& scene, const GpuImage* screen);
@@ -133,7 +136,7 @@ void temporal_before_tonemap(VkCommandBuffer cb, GpuImage& scene, const GpuImage
 float temporal_render_ratio();  // the applied one (nvn_ultrawide.cpp's current scale)
 float temporal_wanted_ratio();  // the settings' (nvn_ultrawide.cpp wants it with the screen's scale)
 bool temporal_capable();         // the device and the pipelines are made so temporal AA can be turned on
-bool temporal_object_motion_active();  // object motion kept by the draws now (temporal AA on)
+bool temporal_object_motion_active();  // object motion kept by the submit being replayed (temporal AA on)
 bool temporal_mip_bias_on();     // the modules' texture LOD bias (decided at boot)
 void temporal_update();          // each present: the settings screen's anti-aliasing choice
 // The tonemap reads temporal AA's picture-sized output in place of the smaller scene (sampled_view, nvn_sets.cpp's
@@ -141,9 +144,9 @@ void temporal_update();          // each present: the settings screen's anti-ali
 GpuImage* temporal_sample_redirect(GpuImage* img);
 void temporal_tonemap_done();
 VkInstance vk_instance();
-// Temporal AA's object motion vectors (nvn_temporal.cpp, nvn_spirv_motion.cpp): on with temporal AA; a skinned draw
-// (an integer vertex attribute the vertex shader reads: bone indices) gets the patched pipeline and its push constants
-// (kMotionPushSize bytes; every layout has the range then) set before it is issued.
+// Temporal AA's object motion vectors (nvn_temporal.cpp, nvn_spirv_motion.cpp): with temporal AA on, every draw gets
+// the patched pipeline and its push constants (kMotionPushSize bytes; every layout has the range) set before it is
+// issued.
 constexpr uint32_t kMotionPushSize = 72;
 struct ShaderInfo;
 bool temporal_object_motion_on();
@@ -202,17 +205,25 @@ constexpr VkBufferUsageFlags kUploadUsage =
     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
     VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
 Upload upload_alloc(uint64_t size, uint64_t align);
+bool make_upload_buffer(uint64_t size, VkBuffer& buffer, VkDeviceMemory& memory, uint8_t*& ptr);
 // nvn_frames.cpp: a buffer of its own for one big texture upload, freed when the submit being recorded retires.
 Upload staging_alloc(uint64_t size);
 // nvn_pipeline_cache.cpp: the on-disk pipeline cache, and the cost of what the replay creates (logged per window).
 VkPipelineCache pipeline_cache();
 void pipeline_cache_save();
+void pipeline_cache_save_now();                      // the pipeline builder's: written when it returns
+std::string pipeline_cache_sibling(const char* ext);  // the cache file's path with `ext` in place of .bin
+// The instance, a surface (of a hidden window under NX_HEADLESS) and the device, as the game would get them: the
+// pipeline builder's, which never submits.
+bool vk_open();
+bool vk_pick_gpu();  // the instance and the GPU only, no device (vk_physical): the pipeline builder's stamp check
 void note_pipeline_created(uint64_t ns, bool worker);  // worker: compiled off the replay thread
 void note_pipeline_alias();               // a new raw key that maps to a pipeline already built (canonical_key)
 void note_texture_uploaded(uint64_t ns, uint64_t bytes);  // a texture copied from guest memory (the hitch lines)
 void note_module_created(uint64_t ns);    // a shader module built (SPIR-V patches + vkCreateShaderModule)
 void note_pipeline_waited(uint64_t ns);   // the replay waited this long for a compile in flight
 void note_pipeline_skipped();             // a draw skipped because its pipeline compiles (NX_ASYNC_PIPELINES)
+void note_pipeline_cached(bool linked);   // an async draw's stages looked up in the pipeline cache (link_cached)
 void note_pipeline_prewarmed();           // a pipeline of an earlier session sent to a worker
 void note_astc_decoded(uint64_t ns);
 void creation_log(uint64_t frames);
@@ -221,7 +232,7 @@ Upload upload(const void* data, uint64_t size, uint64_t align);
 
 // Descriptor sets for this submit (freed when it completes).
 VkDescriptorSet descriptor_set(VkDescriptorSetLayout layout);
-VkDescriptorPool make_descriptor_pool();
+VkDescriptorPool make_descriptor_pool(uint32_t scale = 1);  // 4096 sets times that
 bool descriptor_layout_counts(VkDescriptorSetLayout layout, uint32_t (&by_type)[16]);  // descriptors of a layout, by VkDescriptorType (nvn_pipeline.cpp)
 
 // A lost device or a submit running past 2 s: the process ends at once (docs/nvn/DEBUG.md #22).
@@ -294,6 +305,7 @@ FrameTimes& frame_times();
 void frame_log(uint64_t frames);  // the mode's counters, with the timing log
 void free_retired_images(uint64_t completed);
 // A GPU-written image of a destroyed texture with the same memory and shape (nvn_frames.cpp), or null.
+void image_memory_free(GpuImage& img);  // nvn_image.cpp: its block's range, or its own memory
 std::shared_ptr<GpuImage> reuse_image(const Texture& t);  // images of textures destroyed before submit `completed` + 1
 void retire_image(std::shared_ptr<GpuImage> img);  // freed once no submit can use it (a resized screen target)
 
@@ -347,6 +359,7 @@ bool pass_open();  // a render pass is being recorded
 bool render_pass_objects();
 bool vk_dynamic_rendering();
 bool vk_intel_windows_legacy();  // Intel's Windows driver, 101.2xxx branch or older (nvn_vk.cpp)
+bool vk_intel_windows();         // Intel's Windows driver, any version
 void hang_note(const ShaderInfo* vs, const ShaderInfo* fs);  // a draw's program, for the GPU hang report
 // nvn_checkpoints.cpp (NX_GPU_CHECKPOINTS=1): a mark the GPU writes when everything recorded before it has finished,
 // named after the work that follows (outside render passes); a program drawn after the last one; and the report of
@@ -370,6 +383,7 @@ bool pass_open_on(const Targets& t);
 VkExtent2D pass_extent();
 void pass_begin(VkCommandBuffer cb, const Targets& t);
 void pass_mark_written(uint32_t bits);
+void forget_bound_sets();  // something else bound compute sets (nvn_upload.cpp): bind_sets binds again
 void draw_merge_flush();  // the held-back merged draw, before anything else is recorded (nvn_draw.cpp)
 // nvn_mask_clear.cpp: colour target `slot` of the open pass on `t` cleared to `rgba` in `rect`, only the channels in
 // `mask` (bit 0 r .. 3 a) written, by a fullscreen draw. False (nothing recorded) for integer targets or no pipeline.
@@ -449,15 +463,6 @@ void draw_begin_worker(bool fresh);  // nvn_draw.cpp: a worker's own draw state 
 // nvn_replay.cpp: one command as replay_list replays it (not CallList); cb may change (the submit's parts).
 void replay_cmd(VkCommandBuffer& cb, Targets& st, const Cmd& c, const CmdList& list);
 bool parallel_replay_on();  // nvn_parallel.cpp
-inline uint64_t thread_cpu_ns() {  // the calling thread's CPU time; 0 where there is none to read (Windows)
-#if defined(CLOCK_THREAD_CPUTIME_ID)
-    timespec ts{};
-    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
-    return uint64_t(ts.tv_sec) * 1000000000ull + uint64_t(ts.tv_nsec);
-#else
-    return 0;
-#endif
-}
 void parallel_replay(VkCommandBuffer& cb, Targets& st, const std::vector<std::shared_ptr<CmdList>>& lists,
                      size_t split_after);
 inline std::atomic<const char*> g_bail_reason{nullptr};  // the latest worker_bail's, for the log
@@ -467,9 +472,13 @@ inline bool worker_bail(const char* why = "other") {
     g_bail_reason.store(why, std::memory_order_relaxed);
     return true;
 }
-// nvn_clears.cpp: a worker's clear-on-bind decisions (the clears to skip), taken by the replay thread's plan.
-extern PerThread<const std::unordered_set<const Cmd*>*> t_clear_once_skip;
-bool clear_once_plan(const Targets& t, const Cmd& c);
+// nvn_clears.cpp: a worker's conditional render outcomes, decided in order by the replay thread's plan (one per
+// conditional SetRenderEnable of the job, taken in turn: a command list called twice gives its commands twice).
+struct PlannedRender {
+    const std::vector<bool>* on = nullptr;
+    size_t next = 0;
+};
+extern PerThread<PlannedRender> t_planned_render;
 std::recursive_mutex& cache_mutex();  // nvn_pipeline.cpp: views, layouts, samplers, pipelines
 
 namespace replay {

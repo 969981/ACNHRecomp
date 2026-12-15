@@ -35,6 +35,7 @@ struct KThread : KObject {
     uint32_t wait_result = 0;
     uint64_t wait_mutex = 0, wait_key = 0, wait_addr = 0;
     uint32_t wait_tag = 0;
+    const std::vector<std::shared_ptr<KObject>>* sync_objs = nullptr;  // what WaitSynchronization waits for
     std::condition_variable_any cv;  // this thread's own wake-up (with the kernel lock)
     bool signaled() const override { return exited; }
 };
@@ -64,6 +65,7 @@ void handle_close(uint32_t h);
 void notify_all();
 KThread* self_thread();
 void backtrace(CPU& c);
+bool vm_readable(uint64_t addr, uint64_t size);  // memory.cpp: wholly in mapped guest memory with read access
 uint64_t heap_size();  // svcSetHeapSize's current size
 
 // svc_process.cpp

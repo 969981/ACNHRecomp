@@ -1,4 +1,4 @@
-// Host TCP/UDP sockets + GetAddrInfo with Nextendo DNS redirect, used when online_services_active().
+// Host TCP/UDP sockets + GetAddrInfo with the Rustendo DNS redirect, used when online_services_active().
 #pragma once
 
 #include <cstdint>
@@ -33,7 +33,6 @@ void hostnet_GetPeerName(CPU& c);
 void hostnet_GetHostByName(CPU& c);
 void hostnet_Poll(CPU& c);
 
-bool hostnet_is_nonblocking(int guest_fd);
 uint32_t hostnet_local_ip();  // network order; 0 if unknown
 // Local Play starts (once ldn_enabled() is true): no closed socket holds a port any more, nor will until it ends.
 void hostnet_release_kept();

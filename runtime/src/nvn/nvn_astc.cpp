@@ -8,6 +8,10 @@
 #include <thread>
 #include <vector>
 
+#if defined(NX_HAVE_RUST)
+#include "dodo_rs.h"
+#endif
+
 namespace nx::nvn {
 
 namespace {
@@ -402,6 +406,15 @@ uint64_t astc_decode_image(const uint8_t* blocks, uint32_t width, uint32_t heigh
                            uint32_t bh, bool srgb, uint8_t* rgba) {
     const uint32_t bx = (width + bw - 1) / bw, by = (height + bh - 1) / bh;
     const uint64_t rows = uint64_t(slices) * by;  // block rows over all slices
+#if defined(NX_HAVE_RUST)
+    // The Rust twin (rust/dodo_rs/src/astc.rs): the same texels, block rows over the thread pool. NX_RUST=0: the C++.
+    if (dodo_rs_enabled()) {
+        uint64_t bad = 0;
+        if (dodo_astc_decode_image(blocks, size_t(rows * bx * 16), width, height, slices, bw, bh, srgb, rgba,
+                                   size_t(uint64_t(width) * height * slices * 4), &bad) == 0)
+            return bad;
+    }
+#endif
     auto decode_rows = [&](uint64_t first, uint64_t last) {
         uint64_t bad = 0;
         uint8_t texels[12 * 12 * 4];

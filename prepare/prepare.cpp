@@ -28,6 +28,7 @@
 #include "recomp.h"
 #include "romfs_pak.h"
 #include "spirv_pak.h"
+#include "textures.h"
 
 namespace prep {
 
@@ -260,18 +261,14 @@ Tree tree_of(const fs::path& dir) {
 
 // ---- ACNH's data ------------------------------------------------------------------------------------------------
 
-// tmouh's SpeedFix for this build of main (prepare/recomp/acnh/SPEEDFIX.md), "" for a version it was not made for
+// tmouh's SpeedFix for main 3.0.3 (prepare/recomp/acnh/SPEEDFIX.md), "" for any other build
 std::string speedfix_for(const std::string& build_id) {
-    const char* file = build_id == "FCD2BB238ABE99E925B4E452DF1F41F1"   ? "speedfix-3.0.2.pchtxt"
-                       : build_id == "FF1D1C05670DB6021C85B624A710B963" ? "speedfix-3.0.3.pchtxt"
-                                                                        : nullptr;
-    if (!file) return "";
-    auto it = rc::acnh_data().find(file);
+    if (build_id != "FF1D1C05670DB6021C85B624A710B963") return "";  // main 3.0.3
+    auto it = rc::acnh_data().find("speedfix-3.0.3.pchtxt");
     return it == rc::acnh_data().end() ? "" : it->second;
 }
 
-// The hooks of main for this build id ("" when the version is not known: recompiled without hooks, as setup_acnh.py
-// does), and the hooks file's name in ACNHRecomp (games/acnh/...).
+// The hooks of main for this build id ("" when it is not 3.0.3's), and the hooks file's name in ACNHRecomp (games/acnh/...).
 void hooks_for(const std::string& build_id, std::string& text, std::string& repo_path) {
     std::istringstream in(rc::acnh_data().at("versions.txt"));
     std::string ln;
@@ -336,7 +333,7 @@ public:
     }
 
 private:
-    // Whether main of this build gets the 60 FPS variant: a version whose hooks and SpeedFix are known (3.0.2, 3.0.3).
+    // Whether main of this build gets the 60 FPS variant: 3.0.3, whose hooks and SpeedFix are known.
     bool variant_applies() const {
         std::string text, path;
         hooks_for(build_id_, text, path);
@@ -457,6 +454,8 @@ private:
                    ". Prepare the game folder somewhere else instead: the RomFS is then packed into its romfs.pak");
         if (here && !o_.in_place) log("the RomFS is in the game folder already: used where it is (in place)");
         in_place_ = here;
+        if (here && o_.smaller_textures)
+            log("smaller textures: not in place (the RomFS's own files are never changed): its textures stay as they are");
         if (romfs_pak_ && !here)
             refuse(r_.romfs.path + " is the romfs.pak of another game folder: pick the extracted RomFS folder instead");
         // the folder's own romfs.pak as the RomFS: only one packed for this main (a change of version cut short leaves
@@ -505,8 +504,11 @@ private:
             if (std::string why = gl::check_toolchain(o_.zig, o_.zig_lib); !why.empty()) refuse(why);
         }
         // The shaders depend on the RomFS and on main (the tool extracts from analysis/main.bin too): kept only when
-        // converted for this main.
-        const bool converted = fs::exists(out_ / "spirv" / "summary.txt", ec) || is_spirv_pak(out_ / "spirv.pak");
+        // converted for this main, and with the program lists the pipeline builder reads (a folder converted before
+        // the tool wrote them is converted again).
+        const bool converted = (fs::exists(out_ / "spirv" / "summary.txt", ec) || is_spirv_pak(out_ / "spirv.pak")) &&
+                               fs::exists(out_ / "spirv" / "programs.tsv", ec) &&
+                               fs::exists(out_ / "spirv" / "compute.tsv", ec);
         const std::string shaders_for = converted ? made_for("shaders") : "";
         shaders_done_ = converted && shaders_for == build_id_;
         if (!shaders_done_) {
@@ -743,20 +745,28 @@ private:
 
     void romfs_pak(double share) {
         std::error_code ec;
-        const fs::path pak = out_ / "romfs.pak";
+        const fs::path pak = out_ / "romfs.pak", smaller = out_ / ".import" / "romfs.pak.textures";
         np::RomfsPakLayout l;
         std::string e;
         if (!np::romfs_pak_layout(r_.romfs.path, l, e, r_.romfs.exclude_root, true)) fail("romfs.pak: " + e);
         const std::string id = made_for("romfs.pak");
-        if (fs::is_regular_file(pak, ec) && fs::file_size(pak, ec) == l.size && pak_count(pak) == l.files.size() &&
-            id == build_id_) {
+        // With smaller textures (textures.h) its size is not the RomFS's: .import/romfs.pak.textures says from which
+        // RomFS it was packed so ("half <the plain pack's size> <files>"); without, there is no such record.
+        const std::string mode = o_.smaller_textures
+                                     ? "half " + std::to_string(l.size) + " " + std::to_string(l.files.size()) : "";
+        std::string had;
+        if (fs::exists(smaller, ec)) std::getline(std::istringstream(read_text(smaller, 200)), had);
+        if (fs::is_regular_file(pak, ec) && pak_count(pak) == l.files.size() && id == build_id_ && had == mode &&
+            (!mode.empty() || fs::file_size(pak, ec) == l.size)) {
             if (!fs::exists(out_ / ".import" / "romfs.pak.build_id", ec)) made("romfs.pak");
-            log("romfs.pak: written before from this RomFS (" + std::to_string(l.files.size()) + " files), kept");
+            log("romfs.pak: written before from this RomFS (" + std::to_string(l.files.size()) + " files" +
+                (mode.empty() ? "" : ", smaller textures") + "), kept");
             return;
         }
         progress(0, "romfs.pak");
         uncomplete("romfs.pak");
         unmade("romfs.pak");
+        fs::remove(smaller, ec);
         np::RomfsPakOptions po;
         po.exclude_root = r_.romfs.exclude_root;
         po.skip_packages = true;
@@ -764,10 +774,33 @@ private:
         po.progress = [&](const np::PakProgress& p) {
             progress(share * (p.bytes_total ? double(p.bytes_done) / double(p.bytes_total) : 1), "romfs.pak");
         };
-        np::PakResult pr = np::write_romfs_pak(r_.romfs.path, str(pak), po);
+        // Smaller textures: the Model files' textures one mip level down, as they go into the pack (the player's own
+        // files are only read). Off by default.
+        np::TextureShrinkStats stats;
+        std::mutex stats_m;
+        np::RomfsPakTransform t;
+        t.want = [](const np::RomfsPakEntry& x) { return np::texture_file_candidate(x.path); };
+        t.apply = [&](const np::RomfsPakEntry&, const std::string& in, std::string& out) {
+            np::TextureShrinkStats one;
+            const bool changed = np::shrink_zs(in, out, {}, one);
+            std::lock_guard<std::mutex> g(stats_m);
+            stats.add(one);
+            return changed;
+        };
+        t.threads = std::max(1u, std::min(4u, std::thread::hardware_concurrency()));
+        t.ahead_bytes = 128ull << 20;
+        if (o_.smaller_textures) log("romfs.pak: smaller textures (each large texture of the models one mip level down)");
+        np::PakResult pr = np::write_romfs_pak(l, str(pak), po, o_.smaller_textures ? &t : nullptr);
         if (pr.cancelled) throw Failure{4, "cancelled"};
         if (!pr.ok) fail("romfs.pak: " + pr.error);
         made("romfs.pak");
+        if (o_.smaller_textures) {
+            write_text_atomic(smaller, mode + "\n");
+            log("romfs.pak: smaller textures: " + std::to_string(stats.textures_changed) + " of " +
+                std::to_string(stats.textures) + " textures in " + std::to_string(stats.files_changed) + " of " +
+                std::to_string(stats.files) + " model files, " + np::detail::human_size(stats.bytes_in) + " -> " +
+                np::detail::human_size(stats.bytes_out));
+        }
         log("romfs.pak: " + std::to_string(pr.files) + " files, " + np::detail::human_size(pr.bytes));
     }
 
@@ -1005,6 +1038,14 @@ private:
         stage(Stage::Compile);
         const bool own_cache = o_.cache.empty();
         const std::string cache = own_cache ? str(out_ / ".import" / "zig-cache") : o_.cache;
+        {  // a preparation that ends removes it: one that is there was left by one that was stopped, and the build
+           // could wait on it for ever at the end (#116: "stuck at 99%", fixed by a clean folder)
+            std::error_code ec;
+            if (own_cache && fs::exists(u8(cache), ec)) {
+                log("zig's cache was left by a preparation that was stopped: emptied");
+                fs::remove_all(u8(cache), ec);
+            }
+        }
         const size_t n = targets_.size();
         for (size_t k = 0; k < n; k++) {
             {
@@ -1030,9 +1071,12 @@ private:
             };
             progress(double(k) / double(n), tag);
             std::string e;
+            const auto t0 = std::chrono::steady_clock::now();
             int rc = gl::build(g, e);
             if (rc) return err_ = (rc == 4 ? std::string("cancelled") : "compile (" + targets_[k] + "): " + e), rc;
-            log(targets_[k] + ": " + gl::find_target(targets_[k])->lib_name + " built");
+            const long long secs =
+                std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - t0).count();
+            log(targets_[k] + ": " + gl::find_target(targets_[k])->lib_name + " built in " + std::to_string(secs) + " s");
             std::error_code ec;
             if (own_cache) fs::remove_all(cache, ec);  // its objects, of no use to the next platform
         }

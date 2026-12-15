@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstring>
+#include <functional>
 #include <vector>
 
 #include "nvn_shaders.h"
@@ -92,12 +93,15 @@ struct PipelineKey {
     uint32_t inst_binding = 0, inst_step = 0;
     // HDR (nvn_spirv_clamp.cpp): bit k, colour target k is an upgraded UNORM target, the fragment module clamps its
     // colour outputs to 0..1 (none for the tonemap replacements).
-    uint32_t clamp_colors = 0;
+    uint16_t clamp_colors = 0;  // 16 bits: the key's size, and so the .keys files of earlier versions, stay as they were
+    uint16_t motion = 0;  // both modules have temporal AA's object motion (nvn_spirv_motion.cpp); 0 in the .keys files
 };
 VkPipeline graphics_pipeline(const PipelineKey& key, const ProgramLayout& layout);
 // Under NX_ASYNC_PIPELINES, whether the next graphics_pipeline may skip its draw while the pipeline compiles: only a
 // draw into a screen target, which the game draws again every frame (nvn_draw.cpp sets it per draw).
-void pipeline_skip_allowed(bool allowed);
+void pipeline_skip_allowed(bool allowed, bool always = false);  // always: skipped without NX_ASYNC_PIPELINES too
+// A program the game binds for the first time (any thread): its stages are built on the workers from here on.
+void pipeline_program_bound(const std::vector<const ShaderInfo*>& shaders);
 // The pipelines an earlier session built (<pipeline cache>.keys): a canonical key with its two shaders by hash
 // (nvn_pipeline_cache.cpp). pipeline_warm_step, once per submit, compiles them on worker threads as the game loads
 // their shaders, and collects finished compiles.
@@ -108,6 +112,13 @@ struct WarmRec {
 bool warm_load(std::vector<WarmRec>& out);
 void warm_record(const PipelineKey& canonical);  // a pipeline this session built; saved with the cache
 void pipeline_warm_step();
+// The pipeline builder (nvn_pipeline_builder.cpp), on every core into the pipeline cache: each program's stage
+// libraries as the game queues them when it binds the program, each compute stage's pipeline as the game queues it
+// when it loads the shader, and each key's whole pipeline and stages. `progress` (phase 0 preparing, 1 compiling;
+// done, total) is called from this thread.
+void build_offline(const std::vector<std::vector<const ShaderInfo*>>& programs,
+                   const std::vector<const ShaderInfo*>& computes, const std::vector<PipelineKey>& keys, bool motion,
+                   const std::function<void(int, size_t, size_t)>& progress);
 bool depth_remap();  // NX_CLIP_Z_PATCH: clip z -w..w mapped in the vertex shaders, not by VK_EXT_depth_clip_control
 bool patch_clip_z(const std::vector<uint32_t>& in, std::vector<uint32_t>& out);  // nvn_spirv_clip.cpp
 void clip_z_module(const ShaderInfo* s, std::vector<uint32_t>& code);
@@ -125,15 +136,18 @@ bool patch_instance_blocks(const std::vector<uint32_t>& in, const uint32_t* bind
 bool instance_patchable(const ShaderInfo* vs, uint32_t binding);  // memoized (nvn_pipeline.cpp)  // its SPIR-V has gl_FragCoord (nvn_pipeline.cpp, memoized)
 bool patch_alpha_test(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, uint32_t func, float ref);  // nvn_spirv_alpha.cpp
 bool patch_nan_coords(const std::vector<uint32_t>& in, std::vector<uint32_t>& out);  // nvn_spirv_nan.cpp
+bool patch_point_size_scale(const std::vector<uint32_t>& in, std::vector<uint32_t>& out);  // nvn_spirv_point.cpp
 void nan_coords_module(std::vector<uint32_t>& code);  // NaN texture coordinates read texel 0, as on Maxwell             // patch_clip_z if depth_remap
 
 // Integer vertex inputs (nvn_spirv_patch.cpp): the kind of an NVN attribute format (0 float, 1 unsigned bits,
 // 2 signed bits), and a copy of a module with those locations declared as integers and bitcast to float on load.
 uint32_t vertex_int_kind(uint32_t nvn_format);
 bool patch_int_inputs(const std::vector<uint32_t>& in, const uint8_t kinds[16], std::vector<uint32_t>& out);
+bool reads_input_as_int(const std::vector<uint32_t>& in, uint32_t location);  // floatBitsToInt on that input
 // Constant buffer reads with a computed index (c[k][index]) are clamped to the 64 KB a bank can hold, and the
-// set 0 bindings read that way are returned: those are bound zero-padded to 64 KB (nvn_spirv_patch.cpp).
-bool clamp_uniform_indices(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, uint64_t* bindings);
+// set 0 bindings read that way are returned: those are bound zero-padded to 64 KB (nvn_spirv_patch.cpp). With no
+// `out`, only the bindings.
+bool clamp_uniform_indices(const std::vector<uint32_t>& in, std::vector<uint32_t>* out, uint64_t* bindings);
 // Storage buffer bindings the shader writes (nvn_spirv_patch.cpp).
 uint64_t written_storage_bindings(const ShaderInfo* s);
 uint64_t dynamic_uniform_bindings(const ShaderInfo* s);

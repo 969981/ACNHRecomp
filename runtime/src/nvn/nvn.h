@@ -11,6 +11,7 @@
 #include "nvn_per_thread.h"
 #include <type_traits>
 #include <cstdint>
+#include <cstring>
 #include <atomic>
 #include <functional>
 #include <map>
@@ -25,6 +26,7 @@
 #include <nx/guest.h>
 #include <nx/runtime.h>
 
+#include "nvn_polygon.h"
 #include "vk_bridge.h"  // Vulkan headers without prototypes; the dispatch table is vk_gen.h
 #include "types/nvn.h"
 
@@ -168,6 +170,7 @@ T* get(uint64_t guest) {
 // Objects the game destroys or re-creates are freed on the replay thread between two jobs (drain_objects), never
 // while a replay may still hold a pointer from get<T>() (nvn_trace.cpp). Under objects_lock.
 void defer_object(std::unique_ptr<Object> o);
+uint64_t deferred_count();  // bumped by every defer_object: no object goes away without it
 void drain_objects();
 enum { kWaitSync, kWaitFinish, kWaitInvalidate, kWaitFinalize, kWaitSites };  // nvn_queue.cpp's wait sites
 void wait_submits_so_far(int site);  // nvn_queue.cpp: until the submits made so far were replayed (DEBUG.md #59)
@@ -381,13 +384,33 @@ struct Cmd {
     int32_t i[4] = {};
     uint32_t blob = 0;  // index into CmdList::blobs (decoded state, inline data)
 };
-// ClearColor / ClearDepthStencil mask bit: from a NX_CLEAR_ONCE_AT site, replayed only for the first such clear of its
-// image since the last present (nvn_cmd.cpp, nvn_clears.cpp).
-constexpr uint32_t kClearOnce = 1u << 31;
+
+// A list's blobs end to end in one buffer, each at a multiple of 16 bytes: a buffer each was an allocation and a free
+// per state object and inline update, a few percent of the game thread recording.
+struct Blobs {
+    struct Blob {
+        const uint8_t* p;
+        size_t n;
+        const uint8_t* data() const { return p; }
+        size_t size() const { return n; }
+    };
+    size_t size() const { return spans.size(); }
+    Blob operator[](size_t k) const { return {bytes.data() + spans[k].first, spans[k].second}; }
+    uint32_t add(const void* p, size_t n) {  // its index
+        const size_t at = (bytes.size() + 15) & ~size_t(15);
+        bytes.resize(at + n);
+        if (n) std::memcpy(bytes.data() + at, p, n);
+        spans.push_back({uint32_t(at), uint32_t(n)});
+        return uint32_t(spans.size() - 1);
+    }
+    std::vector<uint8_t> bytes;  // operator new's alignment (16) at the start
+    std::vector<std::pair<uint32_t, uint32_t>> spans;  // offset, size
+};
 
 struct CmdList {
+    ~CmdList();  // gives cmds to the next recording (nvn_cmd.cpp)
     std::vector<Cmd> cmds;
-    std::vector<std::vector<uint8_t>> blobs;
+    Blobs blobs;
     uint64_t handle = 0;     // its NVNcommandHandle
     uint64_t epoch = 0;      // the texture epoch when its recording ended (nvn_incarnation.cpp): what its draws name
     uint32_t skinned = 0;    // NX_TRACE_SKINLISTS: binds of skinned programs (a vertex input at location 6) in it
@@ -425,11 +448,8 @@ struct DepthStencilInfo {
     uint32_t depth_func = 0;
     uint32_t stencil_func[2] = {}, stencil_fail[2] = {}, depth_fail[2] = {}, depth_pass[2] = {};
 };
-struct PolygonInfo {
-    uint32_t cull = 0, front = 0, mode = 0, offset_enables = 0;
-};
 // nvn_raster.cpp: an EQUAL colour pass after a depth pre-pass (tested, not written), drawn with a small depth bias
-// toward the camera (DEBUG.md #60). NX_EQUAL_SLACK=<units> (default 4, 0: off); the slope term is 1 per unit of it.
+// toward the camera (DEBUG.md #60). NX_EQUAL_SLACK=<units> (default 4, 0: off).
 bool equal_slack_pass(const DepthStencilInfo& d);
 
 struct TargetViews {  // SetRenderTargets' blob: level and layer per color target (0..7) and depth (8)
@@ -443,6 +463,7 @@ std::string explain_handle(uint64_t handle);             // why a handle has no 
 void command_memory_released(uint64_t gpu, uint64_t size);  // a pool finalized: the lists recorded in it go
 // Appends to the command buffer (guest NVNcommandBuffer*) being recorded; `blob` is copied into the list.
 void record(uint64_t cmdbuf, Cmd cmd, const void* blob = nullptr, size_t size = 0);
+uint64_t recorded_texture_pool();  // the last pool a command buffer was given (nvnCommandBufferSetTexturePool)
 
 // ---- the GPU (nvn_vk.cpp) -------------------------------------------------------------------------------------
 
@@ -473,6 +494,7 @@ uint64_t gpu_write_back_serial();  // the last submit that writes guest memory (
 struct ShaderInfo;
 const std::vector<const ShaderInfo*>* program_shaders(uint64_t program);
 uint32_t program_missing_stages(uint64_t program);  // stages bound without a SPIR-V translation (nvn_shaders.cpp)
+void program_bound(uint64_t program);  // BindProgram: the first time, its stages are built ahead of the draws
 
 // A format's block (width, height in texels; bytes), from the SDK driver's format table (nvn_texture_layout.cpp).
 void format_block(uint32_t format, uint32_t& block_w, uint32_t& block_h, uint32_t& bytes);

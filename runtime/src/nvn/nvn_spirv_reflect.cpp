@@ -86,18 +86,20 @@ int stage_slot(ShaderStage s) { return s == ShaderStage::Fragment ? 1 : 0; }
 // 0x110 + 0x100 * i + 0x10 * n (vertex i = 0, fragment i = 4); compute uniform blocks at 0x210 + 0x10 * n and
 // storage buffers at 0x310 + 0x10 * n.
 void set_c0_offset(NvnMeaning& m, ShaderStage stage, int byte_offset) {
+    using D = DriverConstants;
     m.c0_offset = byte_offset;
     m.source = NvnSource::Unknown;
     m.index = -1;
-    auto in = [&](int base, int count) {
-        return byte_offset >= base && byte_offset < base + 0x10 * count && (byte_offset - base) % 0x10 == 0;
+    auto in = [&](size_t base, int count) {  // descriptor n of the 16 at base, or -1
+        size_t at = size_t(byte_offset), step = sizeof(D::Descriptor);
+        return at >= base && at < base + step * count && (at - base) % step == 0 ? int((at - base) / step) : -1;
     };
     if (stage == ShaderStage::Compute) {
-        if (in(0x210, 16)) m.source = NvnSource::UniformAsStorage, m.index = (byte_offset - 0x210) / 0x10;
-        else if (in(0x310, 16)) m.source = NvnSource::StorageBuffer, m.index = (byte_offset - 0x310) / 0x10;
+        if (int n = in(offsetof(D, compute_uniforms), 16); n >= 0) m.source = NvnSource::UniformAsStorage, m.index = n;
+        else if (int k = in(offsetof(D, compute_storage), 16); k >= 0) m.source = NvnSource::StorageBuffer, m.index = k;
     } else if (stage == ShaderStage::Vertex || stage == ShaderStage::Fragment) {
-        int base = 0x110 + 0x100 * (stage == ShaderStage::Vertex ? 0 : 4);
-        if (in(base, 16)) m.source = NvnSource::StorageBuffer, m.index = (byte_offset - base) / 0x10;
+        size_t base = stage == ShaderStage::Vertex ? offsetof(D, vertex_storage) : offsetof(D, fragment_storage);
+        if (int n = in(base, 16); n >= 0) m.source = NvnSource::StorageBuffer, m.index = n;
     }
 }
 

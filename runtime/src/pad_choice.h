@@ -1,8 +1,9 @@
-// Which controller drives player 1 on Windows, where one does (platform_sdl.cpp). No SDL calls here:
-// tests/pad_choice_test.cpp.
+// Which controller drives player 1 on Windows, where one does, and which ones players 2 to 4 (platform_sdl.cpp). No
+// SDL calls here: tests/pad_choice_test.cpp.
 #pragma once
 #include <algorithm>
 #include <cstdint>
+#include <iterator>
 #include <vector>
 
 namespace nx::plat {
@@ -96,6 +97,99 @@ private:
 
     std::vector<Known> known_;
     uint32_t used_ = 0;
+};
+
+// Party Play on Windows: players 2 to 4, one more controller each, joining as on the console (and as on macOS and
+// Linux): a controller that is no one's yet joins as the next free player when one of its buttons is pressed. Player 1
+// is PadChoice's, given only the controllers no other player has. Windows shows some controllers twice or more (a
+// remapper's virtual one beside the real one, Steam Input), and has some that never react (receivers), so:
+// - Nobody joins until player 1's controller has reacted to a press: till then, a press picks player 1 (PadChoice).
+//   Once it has, player 1 keeps it until it disconnects: another controller's press is another player's.
+// - A press within kTogether of one on a player's controller is that controller's copy's: it does not join, and (as
+//   in PadChoice) the copy's next press alone does not count either, up to 5. Two that press together and belong to no
+//   one: the first in SDL's list joins, the other is its copy.
+// - Buttons already down when a controller connects, and the triggers, do not join.
+// A player keeps their controller until it disconnects; the others keep theirs.
+class PartySeats {
+public:
+    static constexpr int kSeats = 4;  // platform.h kMaxPlayers
+
+    // Each sample, before PadChoice: the open controllers in SDL's order and player 1's (0: none).
+    void update(const std::vector<PadChoice::Pad>& pads, uint32_t player1, uint64_t now_ms) {
+        std::vector<Known> known;
+        for (const PadChoice::Pad& p : pads) {
+            const auto old = std::find_if(known_.begin(), known_.end(), [&](const Known& k) { return k.id == p.id; });
+            Known k = old != known_.end() ? *old : Known{p.id, p.buttons};
+            const uint64_t pressed = p.buttons & ~k.down;
+            if (old != known_.end() && pressed) {
+                k.pressed = now_ms, k.any = true;
+                if (!k.waits && !seated(k.id) && k.id != player1) k.waits = true, k.since = now_ms;
+            }
+            k.down = p.buttons;
+            known.push_back(k);
+        }
+        known_ = std::move(known);
+        for (uint32_t& s : seats_)  // disconnected, or player 1's now
+            if (s && (s == player1 || find(s) == known_.end())) s = 0;
+        const auto p1 = find(player1);
+        for (Known& k : known_) {
+            if (!k.waits || now_ms - k.since <= kTogether) continue;
+            k.waits = false;
+            if (k.id == player1 || seated(k.id) || p1 == known_.end() || !p1->any) continue;
+            bool copy = together(*p1, k.since);
+            for (uint32_t s : seats_)
+                if (s) copy |= together(*find(s), k.since);
+            if (copy) {
+                k.together = std::min(k.together + 1, 5);
+                continue;
+            }
+            if (k.together) {
+                k.together--;
+                continue;
+            }
+            for (int seat = 1; seat < kSeats; seat++)
+                if (!seats_[seat]) {
+                    seats_[seat] = k.id;
+                    break;
+                }
+        }
+    }
+
+    // What PadChoice picks player 1 from: the controllers no other player has; only player 1's once it has reacted.
+    std::vector<PadChoice::Pad> for_player1(const std::vector<PadChoice::Pad>& pads, uint32_t player1) {
+        const auto p1 = find(player1);
+        const bool kept = p1 != known_.end() && p1->any;
+        std::vector<PadChoice::Pad> out;
+        for (const PadChoice::Pad& p : pads)
+            if (kept ? p.id == player1 : !seated(p.id)) out.push_back(p);
+        return out;
+    }
+
+    // The controller of player `seat` + 1 (1..3; 0: none) and whether a controller is player 2's to 4's.
+    uint32_t seat(int seat) const { return seat > 0 && seat < kSeats ? seats_[seat] : 0; }
+    bool seated(uint32_t id) const {
+        return id && std::find(std::begin(seats_), std::end(seats_), id) != std::end(seats_);
+    }
+    void clear() { std::fill(std::begin(seats_), std::end(seats_), 0u); }
+
+private:
+    static constexpr uint64_t kTogether = 50;  // ms, as PadChoice
+    struct Known {
+        uint32_t id = 0;
+        uint64_t down = 0;  // what is down (without the triggers)
+        uint64_t pressed = 0, since = 0;
+        bool any = false, waits = false;
+        int together = 0;
+    };
+    static bool together(const Known& k, uint64_t at) {
+        return k.any && (k.pressed > at ? k.pressed - at : at - k.pressed) <= kTogether;
+    }
+    std::vector<Known>::iterator find(uint32_t id) {
+        return std::find_if(known_.begin(), known_.end(), [&](const Known& k) { return k.id == id; });
+    }
+
+    std::vector<Known> known_;
+    uint32_t seats_[kSeats] = {};  // [0] unused: player 1 is PadChoice's
 };
 
 }  // namespace nx::plat

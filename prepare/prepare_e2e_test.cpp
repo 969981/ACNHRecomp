@@ -166,6 +166,12 @@ static std::string text(const fs::path& p) {
     std::ifstream f(p, std::ios::binary);
     return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
 }
+// What a program wrote to a redirected stream: Windows' C runtime ends its lines with \r\n there.
+static std::string said_text(const fs::path& p) {
+    std::string s = text(p);
+    std::erase(s, '\r');
+    return s;
+}
 
 #ifdef __linux__
 // The processes whose command line holds `needle` (/proc/<pid>/cmdline); in *clang, how many of them run clang.
@@ -330,6 +336,22 @@ static int base(const fs::path& src, const fs::path& work, const fs::path& cli, 
     CHECK(r.log.find("spirv.pak: written before, kept") != std::string::npos);
     CHECK(fs::last_write_time(out1 / "romfs.pak") == pak_time);
     check_folder(in, out1, false, 1000, hhp);
+
+    std::puts("smaller textures: packed again with them, then kept, then packed again without them");
+    {
+        prep::Options st = o;
+        st.smaller_textures = true;
+        r = run_prep(st);
+        CHECK(r.last.rc == 0 && r.log.find("romfs.pak: smaller textures: ") != std::string::npos);
+        CHECK(first_line(out1 / ".import" / "romfs.pak.textures").rfind("half ", 0) == 0);
+        check_folder(in, out1, false, 1000, hhp);  // no model file here has a texture: every file as it was
+        r = run_prep(st);
+        CHECK(r.last.rc == 0 && r.log.find("files, smaller textures), kept") != std::string::npos);
+        r = run_prep(o);
+        CHECK(r.last.rc == 0 && r.log.find("romfs.pak: written before") == std::string::npos);
+        CHECK(!fs::exists(out1 / ".import" / "romfs.pak.textures"));
+        check_folder(in, out1, false, 1000, hhp);
+    }
 
     std::puts("a stage replacing what a complete folder holds takes its .import/complete away first");
     // the shaders converted again (spirv.pak gone), cancelled: not complete; then to the end: complete again
@@ -750,9 +772,9 @@ static int base(const fs::path& src, const fs::path& work, const fs::path& cli, 
     CHECK(text(rldata / "user" / "device_save" / "main.dat") == "island" && text(rldata / "config.ini").find("low") != std::string::npos);
     fs::create_directories(work / "rl empty");
     CHECK(sh(q(cli) + " --out " + q(work / "rl empty") + " --progress 2> " + q(said)) == 64);  // nothing prepared there
-    CHECK(text(said) == "This game isn't prepared yet: choose your own extracted copy (a folder with exefs and romfs).\n");
+    CHECK(said_text(said) == "This game isn't prepared yet: choose your own extracted copy (a folder with exefs and romfs).\n");
     CHECK(sh(q(cli) + " --frobnicate 2> " + q(said)) == 64);  // the reason is the last line
-    CHECK(text(said).ends_with("\nacnh_prepare: unknown option --frobnicate\n"));
+    CHECK(said_text(said).ends_with("\nacnh_prepare: unknown option --frobnicate\n"));
     // Settings changed or saves put back before the game is prepared: taken, and left as they are. Anything else: no.
     for (int k = 0; k < 3; k++) {
         const fs::path early = work / ("rl early " + std::to_string(k)) / "game";
@@ -888,14 +910,14 @@ static int base(const fs::path& src, const fs::path& work, const fs::path& cli, 
         write_text(lvd / "new.part", "new" + std::to_string(x86_level));
         return gl::install_library(s(lv), "linux-x64", s(lvd / "new.part"), kId303, x86_level, err);
     };
-    CHECK(install(2) && level() == 2 && text(lvl) == "new2" && first_line(lvd / "rev.txt") == "5 x86-64-v2");
+    CHECK(install(2) && level() == 2 && text(lvl) == "new2" && first_line(lvd / "rev.txt") == "7 x86-64-v2");
     int rev = 0;
     std::ifstream(lvd / "rev.txt") >> rev;  // as ACNHRecomp 0.11 reads it
-    CHECK(rev == 5 && gl::library_current(s(lv), "linux-x64", kId303, 2));
+    CHECK(rev == 7 && gl::library_current(s(lv), "linux-x64", kId303, 2));
     write_text(lvd / "rev.txt", "4\n");  // its own v3 library, built over this one: cpu.txt stays
     CHECK(level() == 3);
     CHECK(install(2) && level() == 2);
-    CHECK(install(3) && level() == 3 && text(lvl) == "new3" && first_line(lvd / "rev.txt") == "5");
+    CHECK(install(3) && level() == 3 && text(lvl) == "new3" && first_line(lvd / "rev.txt") == "7");
     CHECK(first_line(lvd / "cpu.txt") == "x86-64-v3" && gl::library_current(s(lv), "linux-x64", kId303, 3));
     CHECK(install(2) && level() == 2);
     // the library cannot be replaced (the game has it open on Windows; here, what is linked is gone): it stays, as
@@ -921,7 +943,10 @@ static int base(const fs::path& src, const fs::path& work, const fs::path& cli, 
     const fs::path arm = lv / "game" / "android-arm64";  // ARM: no level
     write_text(arm / "new.part", "arm");
     CHECK(gl::install_library(s(lv), "android-arm64", s(arm / "new.part"), kId303, 0, err));
-    CHECK(first_line(arm / "rev.txt") == "5" && !fs::exists(arm / "cpu.txt") && gl::library_x86_level(s(lv), "android-arm64") == 0);
+    CHECK(first_line(arm / "rev.txt") == "7" && !fs::exists(arm / "cpu.txt") && gl::library_x86_level(s(lv), "android-arm64") == 0);
+    // revision 5: built again on every platform (arm64 libraries built with RCPC, and main's new hooks)
+    write_text(arm / "rev.txt", "5"), write_text(lvd / "rev.txt", "5");
+    CHECK(!gl::library_current(s(lv), "android-arm64", kId303) && !gl::library_current(s(lv), "linux-x64", kId303, 3));
 
     std::vector<std::string> p;
     std::string bad;
@@ -960,8 +985,9 @@ static int zig(const fs::path& src, const fs::path& work, const fs::path& tool, 
         return 1;
     }
     // a library of another platform built from another main: removed, its player would crash
-    write_text(out / "game" / "windows-x64" / "acnh_game.dll", "MZ");
-    write_text(out / "game" / "windows-x64" / "build.txt", "00000000000000000000000000000000\n");
+    const gl::Target* stale = gl::find_target(target == "windows-x64" ? "linux-x64" : "windows-x64");
+    write_text(out / "game" / stale->name / stale->lib_name, "MZ");
+    write_text(out / "game" / stale->name / "build.txt", "00000000000000000000000000000000\n");
 
     std::printf("prepare with zig for %s\n", target.c_str());
     prep::Options o = base_options(in, out, tool);
@@ -977,11 +1003,11 @@ static int zig(const fs::path& src, const fs::path& work, const fs::path& tool, 
     CHECK(fs::is_regular_file(lib) && fs::file_size(lib) > 1000);
     CHECK(first_line(dir / "abi.txt") == NX_GAME_ABI && std::string(gl::abi()) == NX_GAME_ABI);
     CHECK(first_line(dir / "build.txt") == kId303);
-    CHECK(first_line(dir / "rev.txt") == (gl::library_x86_level(s(out), target) == 2 ? "5 x86-64-v2" : "5"));
+    CHECK(first_line(dir / "rev.txt") == (gl::library_x86_level(s(out), target) == 2 ? "7 x86-64-v2" : "7"));
     CHECK(gl::library_current(s(out), target, kId303) && !gl::library_current(s(out), target, kId207));
     CHECK(!fs::exists(out / "gen") && !fs::exists(out / ".import" / ("build-" + target)));
-    CHECK(!fs::exists(out / "game" / "windows-x64"));
-    CHECK(r.log.find("windows-x64: its library was built from another version") != std::string::npos);
+    CHECK(!fs::exists(out / "game" / stale->name));
+    CHECK(r.log.find(std::string(stale->name) + ": its library was built from another version") != std::string::npos);
     check_folder(in, out, false, 0, {});
 #ifndef _WIN32
     if (target == gl::host_target()) {  // loaded as the player loads it (game_folder.cpp)
@@ -1111,7 +1137,7 @@ EXPORT int v2_bits(uint64_t v) { return __builtin_popcountll(v) + __builtin_clzl
     CHECK(r.last.rc == 0 && r.last.platforms == 2);
     for (const std::string& p : o2.platforms) {
         CHECK(first_line(out2 / "game" / p / "cpu.txt") == "x86-64-v2" && gl::library_x86_level(s(out2), p) == 2);
-        CHECK(first_line(out2 / "game" / p / "rev.txt") == "5 x86-64-v2");
+        CHECK(first_line(out2 / "game" / p / "rev.txt") == "7 x86-64-v2");
         CHECK(gl::library_current(s(out2), p, kId303, 2) && !gl::library_current(s(out2), p, kId303, 3));
     }
     // one that does not say (every library before cpu.txt) is x86-64-v3

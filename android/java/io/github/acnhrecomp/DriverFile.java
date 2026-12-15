@@ -9,6 +9,8 @@ import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.Locale;
 
 final class DriverFile {
@@ -23,7 +25,15 @@ final class DriverFile {
 
     static final Disk DISK = new Disk() {
         @Override public String[] list(File dir) { return dir.list(); }
-        @Override public boolean rename(File from, File to) { return from.renameTo(to); }
+        // rename(2) as renameTo is on Android; renameTo on Windows (the test) won't replace a file
+        @Override public boolean rename(File from, File to) {
+            try {
+                Files.move(from.toPath(), to.toPath(), StandardCopyOption.ATOMIC_MOVE);
+                return true;
+            } catch (Exception e) {
+                return false;
+            }
+        }
         @Override public boolean delete(File f) { return f.delete(); }
     };
 

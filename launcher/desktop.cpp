@@ -43,6 +43,7 @@ extern char** environ;
 #endif
 
 #include "brand.h"
+#include "discord_url.h"
 #include "launcher.h"
 #include "sha256.h"
 #include "shortcut.h"
@@ -329,6 +330,12 @@ bool updated_elsewhere() {
     return e && std::string(e) == "1";
 }
 
+bool download_https(const std::string& url, const std::string& out, int seconds, uint64_t max_bytes) {
+    if (url.rfind("https://", 0) != 0) return false;
+    return curl_ok({"--connect-timeout", "10", "--max-time", std::to_string(seconds), "--max-filesize",
+                    std::to_string(max_bytes), "-A", "ACNHRecomp-launcher", "-o", out, url});
+}
+
 void update_check_start() {
     if (updated_elsewhere()) return;
     if (settings().get("launcher.update_check", "1") == "0" || g_update_started.exchange(true)) return;
@@ -353,7 +360,11 @@ void update_check_start() {
         g_update.version = tag;
         g_update.url = is_project_url(url) ? url : "https://github.com/Nycolazs/ACNHRecomp/releases/latest";
         // The package for this computer, with GitHub's digest of it ("sha256:<hex>"): without both, no update in place.
-        const size_t at = newer ? json.find("\"" + package_name(tag) + "\"") : std::string::npos;
+        // build.yml names it after the version as typed (v1.1.0's is ACNHRecomp-1.1.0-windows-x64.zip): the tag
+        // with and without its "v".
+        size_t at = newer ? json.find("\"" + package_name(tag) + "\"") : std::string::npos;
+        if (newer && at == std::string::npos && tag[0] == 'v')
+            at = json.find("\"" + package_name(tag.substr(1)) + "\"");
         const std::string asset = json_string_after(json, at, "browser_download_url");
         const std::string digest = json_string_after(json, at, "digest");
         if (is_project_url(asset, "releases/download/") && digest.rfind("sha256:", 0) == 0 && digest.size() == 7 + 64) {
@@ -555,6 +566,44 @@ void install(UpdateInfo u) {
 }
 
 }  // namespace
+
+bool register_discord_url(const std::string& client_id) {
+    const fs::path exe = own_exe();
+    if (exe.empty()) return false;  // macOS: the app bundle's Info.plist, not here (discord_url.h)
+#if defined(_WIN32)
+    const std::wstring key = L"Software\\Classes\\discord-" + std::wstring(client_id.begin(), client_id.end());
+    const std::wstring command = p8(discord_open_command(s8(exe))).wstring();
+    wchar_t have[MAX_PATH * 4 + 32];
+    DWORD size = sizeof have;
+    if (RegGetValueW(HKEY_CURRENT_USER, (key + L"\\shell\\open\\command").c_str(), nullptr, RRF_RT_REG_SZ, nullptr, have,
+                     &size) == ERROR_SUCCESS &&
+        command == have)
+        return true;
+    auto set = [&](const std::wstring& sub, const wchar_t* name, const std::wstring& value) {
+        HKEY k;
+        if (RegCreateKeyExW(HKEY_CURRENT_USER, sub.c_str(), 0, nullptr, 0, KEY_SET_VALUE, nullptr, &k, nullptr)) return false;
+        const bool ok = !RegSetValueExW(k, name, 0, REG_SZ, reinterpret_cast<const BYTE*>(value.c_str()),
+                                        DWORD((value.size() + 1) * sizeof(wchar_t)));
+        RegCloseKey(k);
+        return ok;
+    };
+    return set(key, nullptr, L"URL:Run game " + std::wstring(client_id.begin(), client_id.end()) + L" protocol") &&
+           set(key, L"URL Protocol", L"") && set(key + L"\\DefaultIcon", nullptr, exe.wstring()) &&
+           set(key + L"\\shell\\open\\command", nullptr, command);
+#elif defined(__linux__)
+    const fs::path apps = home() / ".local" / "share" / "applications";
+    const fs::path file = apps / "io.github.acnhrecomp-discord.desktop";
+    const std::string entry = discord_desktop_entry(s8(exe), client_id);
+    if (read_all(file) == entry) return true;
+    std::error_code ec;
+    fs::create_directories(apps, ec);
+    if (!(std::ofstream(file, std::ios::binary) << entry)) return false;
+    run_ok({"update-desktop-database", s8(apps)});
+    return run_ok({"xdg-mime", "default", "io.github.acnhrecomp-discord.desktop", "x-scheme-handler/discord-" + client_id});
+#else
+    return false;
+#endif
+}
 
 bool update_can_install() {
     // Worked out once the check is done (each frame would write a probe file: antivirus scans, a Mac's /Applications)

@@ -35,11 +35,16 @@ bool ui_pad(uint64_t buttons, int32_t lx, int32_t ly, uint64_t own_keys = 0);
 // screen must not get both. Any other button does its own thing there, whichever key it is set to (Tab as A). The
 // arrows are none of these: the screen goes by their D-pad buttons only.
 uint64_t ui_key_buttons(int scancode);
+// A binding's key (an SDL scancode name: "Z") as the player's keyboard layout names it ("Y" on a German keyboard).
+// Desktop only; also for the keyboard's button icons (glyphs.cpp).
+std::string ui_key_label(const std::string& name);
 // Hold Plus/Minus briefly so the settings shortcut can consume them before the game sees them.
 uint64_t ui_filter_game_buttons(uint64_t buttons, bool captured);
 bool ui_visible();
 // A text field has the keyboard: its keys type there and must not drive the pad (Shift is B, which would close the menu).
 bool ui_text_field();
+// The mouse is over a mod's window: not a finger on the console's screen.
+bool ui_wants_mouse();
 void ui_toggle();
 void ui_open_online();  // the settings screen, on its Online page: from any thread
 void ui_must_quit();    // any thread: the save was swapped under the game; the settings screen opens and only offers to quit

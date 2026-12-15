@@ -27,7 +27,7 @@
 </p>
 
 **Project Dodo** (formerly ACNHRecomp) turns the Switch code of *Animal Crossing: New Horizons* (title ID
-`01006F8002326000`; version 3.0.3 recommended, which Nextendo Online needs; 3.0.2, 2.0.7 and 1.0.0 supported) into
+`01006F8002326000`; update 3.0.3 is required) into
 native code for your computer. It is not an emulator: the game's AArch64 machine code is translated ahead of time into C++ and compiled for the host, the system services the game calls are reimplemented
 natively, and the game's NVN graphics calls are translated to **Vulkan**. It is built on the framework of
 [SuperMarioWonderRecomp](https://github.com/BelmanteGu/SuperMarioWonderRecomp).
@@ -88,6 +88,7 @@ starring the repository help just as much. Thank you! 💚
 - [Saves](#saves)
 - [Languages and mods](#languages-and-mods)
 - [Building from source](#building-from-source)
+- [Rust](#rust)
 - [Troubleshooting and FAQ](#troubleshooting-and-faq)
 - [Repository layout](#repository-layout)
 - [How it works](#how-it-works)
@@ -101,12 +102,12 @@ starring the repository help just as much. Thank you! 💚
 - **NVN to Vulkan.** The game's graphics API is implemented over Vulkan; its Maxwell GPU shaders are translated
   offline to SPIR-V with the Ryujinx (Ryubing) shader translator.
 - **In-game settings screen** (F1, or Minus + Plus on a controller) styled after the game, with its menu in
-  12 languages detected from the system.
+  13 languages detected from the system.
 - **Resolution and display options:** 1080p (TV mode) or 720p (handheld mode), AMD FSR 1 upscaling with adjustable
   sharpness, wider aspect ratios (16:10, 21:9, 32:9 and phone ratios), windowed or fullscreen.
 - **Controllers:** any controller SDL3 recognises (Xbox, PlayStation, Switch Pro Controller / Joy-Con, generic
   pads), a Switch or Xbox/PlayStation confirm-button layout, and in-game button icons redrawn for Xbox,
-  PlayStation or Switch. Fully remappable keyboard controls. **Party Play** on macOS and Linux: up to four
+  PlayStation or Switch. Fully remappable keyboard controls. **Party Play** on Windows, macOS and Linux: up to four
   controllers, one per player, joining as on the console (the first to press a button is player 1).
 - **Mouse and keyboard:** the mouse works as the console's touch screen (window buttons, list items and dialogue
   choices take a click; a click while a message waits advances it), and the PC keyboard types names and messages
@@ -116,10 +117,11 @@ starring the repository help just as much. Thank you! 💚
   automatic backups.
 - **Mod management (launcher):** import RomFS LayeredFS mod folders or zips and NookKit JSON patch mods, toggle them
   on or off, reorder priority, rename, open a mod's folder, or delete it (ExeFS / Skyline plugins are not loaded).
+- **Luau mods:** scripts that hook the game and draw windows ([modkit](modkit/README.md)), imported in the launcher.
 - **NookKit JSON patch mods:** Message, Bcsv and Pack patches are applied to the game's files in memory when it
   starts; the files on disk are never changed.
-- **All 14 game languages**, plus Brazilian Portuguese through a fan translation you install yourself, loaded as a
-  RomFS mod (LayeredFS).
+- **All 14 game languages**, plus Brazilian Portuguese and Vietnamese through fan translations you install yourself,
+  loaded as RomFS mods (LayeredFS).
 - **DLC** (add-on content) from your game folder's `aoc/`.
 - **Island clock** follows your computer's date, time and time zone, as on the console.
 - **Performance work for modest hardware:** presets for integrated GPUs, an option to bypass the CPU-heavy audio
@@ -142,7 +144,7 @@ GPU; see [docs/STATUS.md](docs/STATUS.md) for the full, regularly updated log.
 | First save (written at the end of the first day) | Not yet verified in a full playthrough |
 | 60 fps | Native: the launcher's *Native 60 FPS* when preparing (or a folder from ACNHRecomp-Importer 1.0.6+) ([credits](#credits-and-references)) |
 | Online features through Nintendo | Unavailable (never contacted) |
-| Online via Nextendo (Dodo Codes, Search for a friend) | Supported on 3.0.3; [docs/NEXTENDO.md](docs/NEXTENDO.md) |
+| Online via Rustendo (Dodo Codes, Search for a friend) | Supported on 3.0.3; [docs/RUSTENDO.md](docs/RUSTENDO.md) |
 | Visits between PCs and Switches with ldn_mitm (airport, Local Play), over LAN or a virtual LAN | New: PC ↔ Switch (ldn_mitm) tested on Windows; PC ↔ PC, Linux and macOS not yet; [docs/LOCAL_PLAY.md](docs/LOCAL_PLAY.md) |
 
 **Known issues**
@@ -152,8 +154,9 @@ GPU; see [docs/STATUS.md](docs/STATUS.md) for the full, regularly updated log.
 - The first save only happens at the end of the first in-game day, and that path has not been verified end to end
   in a full playthrough. Back up and be prepared for surprises.
 - 60 fps - When shooting down a balloon game will fatal crash, fix is to switch to 30fps for any balloon challenges or DIYs.
-- Nintendo's online services are not available. Use **Nextendo Online** (default) for Dodo Codes / Search for a friend
-  ([docs/NEXTENDO.md](docs/NEXTENDO.md)), or **Local** peer visits ([docs/LOCAL_PLAY.md](docs/LOCAL_PLAY.md)).
+- Nintendo's online services are not available. Use **Rustendo** (default; sign in first) for Dodo Codes / Search for
+  a friend ([docs/RUSTENDO.md](docs/RUSTENDO.md)), or **Local** peer visits ([docs/LOCAL_PLAY.md](docs/LOCAL_PLAY.md)).
+  Nextendo shut down in December 2026: a game set to it plays on Rustendo.
 
 **Platforms**
 
@@ -207,9 +210,8 @@ The folder's layout:
 | `game/<platform>/`, `analysis/`, `spirv.pak` | The game's code compiled for each platform chosen, the executables as the loader maps them, the converted shaders | Yes (a release's player) |
 | `gen/` | The game's code recompiled to C++ (ACNHRecomp-Importer's folders; the launcher removes it once compiled). When it was made by the same recompiler as this repository's `recomp/`, the setup uses it instead of recompiling | Optional |
 
-Version 3.0.3 (or 3.0.2) gets every fix of the port (native 60 FPS, wide screens, the mouse), and 3.0.3 plays online
-with Nextendo; 2.0.7 and 1.0.0 play
-with picture, sound and the mouse; any other version is built as it is ([docs/VERSIONS.md](docs/VERSIONS.md)). The
+The game must have update 3.0.3; earlier versions (3.0.2, 2.0.7, 1.0.0) are no longer supported. With an earlier
+version, install update 3.0.3 in your emulator and extract the ExeFS and RomFS again with it applied. The
 setup links to this folder instead of copying it: keep it where it is.
 
 ### To play
@@ -247,6 +249,7 @@ are examples, not promises:
 | GPU | Vulkan 1.3 (tested: Intel Iris Xe, Mesa ANV) | MoltenVK |
 | RAM | 16 GB (32 GB recommended to compile with more jobs) | 16 GB |
 | Disk | About 30 GB free (10.5 GB RomFS, 1.6 GB generated C++, object files) | Same |
+| Rust | stable, through [rustup](https://rustup.rs) (optional: without cargo the player uses its C++ paths; see [Rust](#rust)) | Same |
 
 Ubuntu / Debian packages:
 
@@ -259,6 +262,12 @@ macOS (Homebrew):
 
 ```sh
 brew install llvm cmake ninja sdl3 molten-vk vulkan-loader libvpx libvorbis
+```
+
+Rust, on every system (Windows: `winget install Rustlang.Rustup`); the Android build adds its phone target itself:
+
+```sh
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- --profile minimal
 ```
 
 `libvpx` and `libvorbis` decode the opening movie (VP9 + Vorbis). Without them the game still runs, but the movie
@@ -364,22 +373,26 @@ XCI) and keys are never asked for.** This has not been tried with RecompLauncher
   have is not in it. Use **Back up now** or **Export** in the old game's *Saves* page, then **Import** it in the new
   one. Keep the old game folder until your island is there.
 - **Saves:** RecompLauncher makes its own copies of your saves and profiles, this computer's list of players
-  (`users.txt`) and `config.ini`, and of the saves in its cloud too when you sign in to it. Your Nextendo account's file
+  (`users.txt`) and `config.ini`, and of the saves in its cloud too when you sign in to it. Your Rustendo account's file
   and keys are not in what it is given to copy. Before you uninstall the game in RecompLauncher, copy
   `recompdata/game/user` somewhere else, and choose to keep your saves: its copies don't include the backups
   (`user/backups`).
 - **Keep your extracted files.** After the preparation, RecompLauncher's *Free Up Space* can move the folders you chose
   for your copy and the add-on **to the trash, whole**. A later version may need them again (to convert the shaders).
 - **Privacy:** `users.txt` can hold the first 10 characters of your account name on this computer. The game's log can
-  hold that name, folder names and your Nextendo user name. A report that you send from RecompLauncher can include the
+  hold that name, folder names and your Rustendo user name. A report that you send from RecompLauncher can include the
   log by itself, and more of it than its window shows. Look at `recompdata/game/nx_play.log` before you send one.
+- **Play** opens Project Dodo's launcher on RecompLauncher's game folder (without making it the launcher's own), for
+  rebuilds, mods and saves; the launcher starts the game from there. With the launcher's **Quick play** setting on
+  (Settings, off by default, in any launcher), the game starts at once instead, unless the game folder needs preparing
+  again, a rebuild is asked after an update, or a new version is out.
 - **Updates:** when RecompLauncher starts Project Dodo's own launcher, that one leaves updates to it.
 
 ### From the repository, with the launcher
 
 The launcher is a small program, built from this repository alone, that does the whole setup with you: it asks
 for your game folder, checks this computer, recompiles the game and then starts it. It uses the same look as the in-game
-settings screen, follows the system language (12 languages, changeable at any time from the top right) and works
+settings screen, follows the system language (13 languages, changeable at any time from the top right) and works
 from small laptop screens to 4K.
 
 ```sh
@@ -506,14 +519,14 @@ Debugging switches are listed in [docs/STATUS.md](docs/STATUS.md).
 Open the settings screen at any time with **F1** on the keyboard or **Minus + Plus** together on a controller. It
 is styled after the game, scales from laptop screens to 4K (with a vertical layout on narrow windows), and its menu
 language follows the system: English, Brazilian Portuguese, Spanish, French, German, Italian, Dutch, Russian,
-Japanese, Korean, Simplified Chinese and Traditional Chinese.
+Japanese, Korean, Simplified Chinese, Traditional Chinese and Vietnamese.
 
 | Page | Options |
 |---|---|
-| Game | Game language (automatic from the system, the game's 14 languages, Brazilian Portuguese fan translation); menu language |
+| Game | Game language (automatic from the system, the game's 14 languages, Brazilian Portuguese and Vietnamese fan translations); menu language; jump over rivers |
 | Video | Quality preset (quality, balanced, low), windowed / fullscreen, window size, game mode (1080p TV mode or 720p handheld mode), internal resolution (360p to 2160p/4K, or the window's), upscaling (bilinear or FSR 1, with sharpness), anti-aliasing (FXAA, supersampling), anisotropic filtering, shadows (on, low at half resolution, or off for slower computers and phones; applied live), aspect ratio (16:9, automatic from the window, 16:10, 4:3, 21:9, 32:9, phone ratios; applied live), frame rate, frame generation (built-in, or lsfg-vk if installed), GPU (automatic, dedicated, integrated), prepare shaders at startup |
 | Audio | Master volume, environmental reverb, mute when the window is in the background |
-| Controls | Connected controller, confirm/cancel layout, button icons, vibration, stick dead zone, keyboard remapping |
+| Controls | Connected controller, confirm/cancel layout, button icons, vibration, Party Play, stick dead zone, keyboard remapping |
 | Saves | Open the save folder, back up now, import, export, saves found on this computer, restore backups |
 | About | Version, credits, license |
 
@@ -550,9 +563,13 @@ restart are marked on the screen. Environment variables set on the command line 
 | `input.swap_xy` | `0`, `1` (Android: a controller whose X and Y arrive swapped) | |
 | `controls.glyphs` | `auto`, `switch`, `xbox`, `playstation` | |
 | `input.rumble` | `0`, `1` | |
+| `input.hd_haptics` | `0`, `1` | DualSense HD haptics: a DualSense on a USB cable plays the game's HD rumble on its voice coils, through its 4-channel audio device (desktop; off by default; SDL rumble otherwise) |
+| `input.hd_haptics_strength` | `10`-`200` (percent) | |
 | `input.background` | `0`, `1` | Controllers work while another window is in front (not on Android; off by default) |
 | `input.deadzone` | `5`-`50` (percent) | |
 | `input.key.<action>` | An SDL key name | |
+| `discord.join` | `private` (default), `invite`, `public` | Who can join your island from Discord |
+| `online.auto_open` | `0` (default), `1` | Open your gate by itself once per start (Rustendo, signed in) |
 
 `video.preset` sets the most expensive settings together. Chosen on the settings screen, it writes them (changing
 one of them afterwards turns the preset to `custom`); written by hand in `config.ini`, it fills in only the keys the
@@ -576,6 +593,23 @@ The game's logic runs once per frame, so `video.frame_rate = 60` also makes it r
 1.5 ms on an Intel Iris Xe at 1080p) and shows it half a frame before the real one, which is the added latency. `lsfg`
 uses [lsfg-vk](https://github.com/PancakeTAS/lsfg-vk) instead, with your own copy of Lossless Scaling's `Lossless.dll`.
 
+### Joining a friend's island from Discord
+
+On update 3.0.3, with Rich Presence on (Settings > Online, Discord), while your gate is open to anyone with the Dodo
+Code your Discord profile can show your island as a party. **Who can join** decides who gets a Join button: nobody
+(**Private**, the default: nothing about your gate is published), friends you invite (**Invite only**) or your friends
+(**Public**). A friend who clicks Join flies to your island: from their own island once nothing else is going on, or
+from the title screen with Continue. If their game is closed, Discord starts it through the launcher (Windows and
+Linux; the launcher registers a `discord-<application id>://` handler for the current user). Joining works only
+through Rustendo, with both of you signed in and on the same server; in Local Only mode, signed out, or with your own
+gate open, the game says why and does nothing. What Discord hands the friend who joins is
+`ph1:<random party id>:rustendo:<Dodo Code>` (`rustendo@custom` on a custom server, whose address is not sent).
+
+**Open my island automatically** (Settings > Online, off by default) opens your gate to anyone with the Dodo Code once
+your island has loaded, once per start of the game, as Orville would; only when you are signed in to Rustendo.
+
+The season shown on Discord follows your save's hemisphere (`discord.hemisphere` is no longer read).
+
 ## Controls
 
 Any controller that SDL3 recognises works: Xbox, PlayStation, Switch Pro Controller and Joy-Con, and generic
@@ -584,11 +618,18 @@ does not react to it. Two copies of one controller (the real one and DS4Windows'
 first of them plays. A button the virtual copy does not have set can still come from the real controller: hide the real
 one from games to use only the copy's settings.
 
+**Party Play** (local co-op on one island, as the game's own Party Play): on Windows, macOS and Linux, each other
+controller joins as the next player, 2 to 4, when one of its buttons is pressed, and keeps that player while it stays
+connected; the keyboard and mouse are player 1's. On Windows, player 1's controller is chosen as above until it has
+been pressed; from then on it stays player 1's, a copy of it (a remapper's virtual controller) never joins as another
+player, and a controller that gives no input joins no one. *Party Play* on the Controls page (`input.party_play = 0`)
+turns it off: only player 1 plays, and on Windows any controller can be player 1's again, as before.
+
 - **Confirm / cancel layout:** Nintendo (A on the right) or Xbox/PlayStation (confirm on the bottom).
 - **Button icons:** the game's own on-screen button prompts are redrawn for Xbox, PlayStation or Switch, or match
   the connected controller automatically. The icons are generated during setup from the game's own icon font
   (`tools/make_button_glyphs.py`), so no game artwork is shipped.
-- **Keyboard:** every key can be remapped on the Controls page. Except on 2.0.7, a letter, digit, Space or punctuation
+- **Keyboard:** every key can be remapped on the Controls page. A letter, digit, Space or punctuation
   key set to a button has to be held for a moment (about 0.12 s, longer at a very low frame rate), so that typing a
   name in the game presses no buttons. One exception: with the text already full, a held key still is one. The keys
   set to the sticks act at once, and so do keys that do not type (Enter, Shift, Ctrl, Tab, the arrows): set one of these
@@ -628,6 +669,18 @@ only delete copies there yourself when you are sure that you don't need them. To
 copy the `device_save` folder inside it somewhere else: the launcher can import that.
 Quit the game before switching profiles.
 
+**Several players on one island.** As on a Switch, each player is a user of the game folder with a resident of their
+own on the island (their house, pockets and progress). In the game's settings (F1) > *Saves* > *Players*, **Add
+player** makes a new one (up to 8) and **Play next** picks who plays from the next start: quit the game and start it
+again. A player who has no resident yet moves in as a new one at that start; the island's representative stays the
+player who made it. To play at the same time, start the game's Party Play with one controller per player (see
+[Controls](#controls)). The players are kept in `users.txt` in the game folder, and the next start's player in
+`user/next_user.txt` (`NX_USER=<n>` in the environment wins for one start). They are the same on every island of
+the game folder: a save profile switch changes the island, not the players, so on another island a player with no
+resident there moves in as a new one. An export or a backup holds the island alone: when you move an island with
+several residents to another game folder, copy `users.txt` with it, or add the players there again in the same order
+(they get the same identities in that order).
+
 From the **Saves** page you can import a save from:
 
 | Source | Notes |
@@ -666,6 +719,17 @@ Then choose "Português (Brasil)" as the game language (or leave it on Automatic
 translation replaces the European Spanish texts, so the console language becomes Spanish and the mod's files are
 layered on top.
 
+**Vietnamese (Tiếng Việt)** can use a community fan translation that **you install yourself**. It is not part of
+this repository, of the release packages or of the Android app, and Project Dodo never downloads it: get its `.zip`
+from wherever its authors publish it. Then, in the launcher, open **Mods** → **Import zip** and pick it. A zip that
+holds a `vi/romfs/` folder is installed as the translation (`mods/vi/`, over an older one), whatever the zip is
+called; one with `romfs/` at its root is imported under its own name: rename that mod to `vi`. Without the launcher
+(on Android, for example), copy its `romfs/` folder to `mods/vi/romfs/` in the game folder. Then choose
+"Tiếng Việt" as the game language (or leave it on Automatic on a Vietnamese system). The translation replaces the
+European Dutch texts, so the console language becomes Dutch and its files are layered on top. It is used only with
+that choice, never through `game.mods`, so Dutch players keep the Dutch texts whether it is installed or not. The
+menus of the launcher and of the settings screen are in Vietnamese too.
+
 **RomFS mods** in general work the same way (LayeredFS): a folder or zip with a `romfs/` tree is copied to
 `mods/<name>/romfs/` under the game data folder. When the game opens a file, the first enabled mod that has a file at
 the same path wins; otherwise the original is used. Mods can only replace files that already exist in the game.
@@ -682,8 +746,32 @@ replacing whole files. The launcher imports them in any of these layouts: an Atm
 out), a bare `NookKit/` folder, a folder or zip of loose `.json` patches, or a single `.json` file. They are stored
 in `mods/<name>/romfs/NookKit/{Message,Bcsv,Pack}/`. When the game mounts its RomFS, Project Dodo reads the patches of
 the enabled mods and applies them in memory (MSBT text, BCSV rows, BYML files in SARC packs, recompressing with
-zstd and raising the ResourceSizeTable as needed); the game files on disk are never modified. Patches from a mod
-higher in the list win over a lower one.
+zstd as needed); the game files on disk are never modified. Patches from a mod higher in the list win over a lower
+one.
+
+**Luau mods** ([modkit](modkit/README.md)) are a folder or zip with a `main.luau`: its `.luau` files and `romfs/` are
+imported. A script can do anything the game can (its saves, files, the internet) and nothing isolates it from the
+computer, so it stays off until you turn it on, which asks first.
+
+**Jump over rivers** (*Game* page of the settings, or the launcher's *Settings*; `game.river_jump = 1` in
+`config.ini`; off by default) does what the river-jump mod does, without its files: it sets the one value that mod
+changes, `mJumpValleyMaxDist_Water` = 100.0 in `Actor/PlayerActor.byml` inside `Pack/StaticParam.pack`, in memory
+when the game starts. It goes on top of the pack in effect, the game's own or the 60 FPS SpeedFix's (which replaces
+that whole pack), so both work together, and nothing is written to disk. The jump works from the start: that value
+is fixed data, so it can't wait for the vaulting pole. When a version of the game has no such value, the log says so
+and nothing changes. It takes effect at the next start.
+
+**No ResourceSizeTable needed** (3.0.3): when the game loads a mod's file, its size is worked out from the file itself
+in memory (`games/acnh/resource_sizes.cpp`). A table that a mod brings is ignored, except in
+versions of the game where this does not work.
+
+The **Mod Store** (Mods → **Mod Store** in the launcher) lists mods the community publishes on GitHub
+([Nycolazs/ProjectDodo-Mods](https://github.com/Nycolazs/ProjectDodo-Mods)): only mods without game files (NookKit
+patches, settings, and later Luau scripts), with their likes and downloads. **Install** downloads a mod's zip, checks
+its size and SHA-256 and every file in it against the store's list, and imports it like **Import zip**, turned on;
+a newer version shows **Update**. Likes and comments are on each mod's GitHub page (a GitHub account is needed). The
+list is cached, so the store still opens offline. `launcher.store = 0` in `launcher.ini` (or the toggle in Settings)
+turns it off; `launcher.store_index_url` points it at another index.
 
 From a **source checkout**, you can still install with setup:
 
@@ -734,6 +822,32 @@ Notes:
   `ln -s ../../tools/check_no_game_data.sh .git/hooks/pre-commit`.
 - The recompiler can be checked against Unicorn with `tests/difftest.py` (differential test of every instruction
   shape).
+
+## Rust
+
+Part of the player is written in Rust (`rust/`): one static library, `dodo_rs`, with a small C interface
+(`rust/include/dodo_rs.h`) that the C++ calls. Each piece has a C++ twin that stays, gives the same bytes (checked by
+`tests/rust_compare.cpp` on millions of synthetic inputs) and takes over whenever the Rust is not there or says no.
+
+| In Rust | Where | What it gains (measured offline, synthetic textures, Core i7-12650H, 16 threads) |
+|---|---|---|
+| BC1-5 and BC7 decoding | GPUs without BC (Mali phones) decode those textures at load | 8-15x faster than the C++, which used one thread (1.4-2.4x on one thread too) |
+| ASTC decoding | GPUs without ASTC (NVIDIA, AMD desktops) decode those textures at load | 2.3x on a scene's mix, 1.5x on big textures, 3.5x on small ones (the C++ used up to 6 threads, and one below 8192 blocks) |
+| Block-linear untiling | every texture upload; off unless `NX_RUST_UNTILE=1` | 1.1-1.3x on big uploads: a copy, bound by memory, hence off; to be tried on phones |
+
+The gains come from spreading the work over a thread pool ([rayon](https://github.com/rayon-rs/rayon); `NX_RUST_THREADS`
+sets its size, one thread per logical CPU by default) and, for BC, from reading BC7's bits and writing texel rows in
+larger pieces; the pool's threads sleep
+when there is nothing to decode. Phones and Windows are still to be measured on real devices.
+
+- **Build:** nothing to do when `cargo` is installed: CMake builds the crate for the C++ target (`rust/rust.cmake`:
+  x86-64-v3, or x86-64-v2 for `acnh_compat`; Windows x64 MSVC; macOS arm64; Android arm64) and links it into the
+  player. `-DNX_RUST=OFF` builds without it. The crate's own checks: `cd rust && cargo test && cargo clippy -- -D
+  warnings`; with `-DNX_TESTS=ON`, ctest runs `cargo test` (`rust_cargo_test`) and the C++/Rust comparison
+  (`rust_compare`).
+- **Benchmarks:** `<build>/rust_compare --bench` times the C++ and the Rust on the same synthetic textures.
+- **Comparing in the game:** `NX_RUST=0` in the environment uses the C++ code for everything; the log says which is
+  in use (`rust: ...` at the first texture upload).
 
 ## Troubleshooting and FAQ
 
@@ -806,7 +920,7 @@ Some GNOME setups make libdecor/GTK abort the process; the runtime prefers X11/X
 `private/acnh/nx_play.log`.
 
 **Can I visit friends or use Nook Link?**
-Visiting friends: **Nextendo Online** (Dodo / Search, [docs/NEXTENDO.md](docs/NEXTENDO.md)) or **Local** play at the
+Visiting friends: **Rustendo** (Dodo / Search, [docs/RUSTENDO.md](docs/RUSTENDO.md)) or **Local** play at the
 airport, on a LAN or a virtual LAN, with PCs or a Switch running ldn_mitm ([docs/LOCAL_PLAY.md](docs/LOCAL_PLAY.md)).
 Nintendo's own online services (including Nook Link) are never used.
 
@@ -829,6 +943,7 @@ Join our [Discord Community](https://discord.gg/VJW9Dtdu7a) with your hardware d
 | `recomp/` | AArch64 to C++ static recompiler (Python, Capstone) |
 | `prepare/` | The game folder's preparation (the launcher's *Prepare*, `acnh_prepare`): `recomp/` ported to C++ (`prepare/recomp/`), the game's library built with zig, the stages ([prepare/README.md](prepare/README.md)) |
 | `third_party/capstone/` | Capstone 5.0.7 (AArch64 only), the C++ recompiler's disassembler |
+| `rust/` | The player's Rust library (`dodo_rs`: texture decoding and untiling), its C header and CMake module ([Rust](#rust)) |
 | `runtime/` | Shared runtime: Horizon kernel, IPC and services, `nn::*` HLE, NVN to Vulkan, settings UI, platform layers |
 | `games/acnh/` | ACNH-specific code (name, program ID, engine hooks, diagnostics) |
 | `tools/maxwell/` | Shader container extraction and the Maxwell to SPIR-V harness |
@@ -899,6 +1014,8 @@ and [docs/STATUS.md](docs/STATUS.md) (problems found and fixed).
 - [YaBoi69er](https://github.com/YaBoi69er): HDR output (scRGB / HDR10) and temporal AA / upscaling — NVIDIA DLSS,
   AMD FSR 3.1–4, and FSR 3 frame generation.
 - [Rafacasari](https://github.com/Rafacasari): GitHub Actions release workflow.
+- [Guminhyusi](https://github.com/Guminhyusi): the Vietnamese menus of the launcher and the settings screen, and the
+  Vietnamese game language.
 - [RonyNjr](https://github.com/RonyNjr): Party Play — up to four controllers on macOS and Linux.
 - [cashcon57](https://github.com/cashcon57): recompiler — SADALP / UADALP 64-bit forms clear the destination's upper
   half.
@@ -920,7 +1037,7 @@ and [docs/STATUS.md](docs/STATUS.md) (problems found and fixed).
   generated `.inc` files are in the repository, regenerating them needs a RenoDX checkout: `tools/gen_spirv_inc.py`).
 - [ACNH 60 FPS + SpeedFix](https://github.com/tmouh/acnh-60fps) by tmouh (CC BY-NC 4.0): the 60 FPS game-speed
   rescaling, downloaded by `tools/setup_60fps.sh` (or, with a release, at the first start) and applied on your
-  machine. Its patches of main for 3.0.2 and 3.0.3 are in `prepare/recomp/acnh/`, unchanged, under that license
+  machine. Its patch of main 3.0.3 is in `prepare/recomp/acnh/`, unchanged, under that license
   (`prepare/recomp/acnh/SPEEDFIX.md`).
 - [NookKit](https://github.com/acnhmodding/nookkit) by acnhmodding: the JSON patch mod format (Message, Bcsv, Pack)
   that Project Dodo applies in memory (`runtime/src/nookkit.cpp`, reimplemented in C++).
@@ -936,8 +1053,8 @@ and [docs/STATUS.md](docs/STATUS.md) (problems found and fixed).
   [LASRecomp](https://github.com/peiikai/LASRecomp) (clock, saves, shared fonts, keyboard),
   [SwitchRecomp](https://github.com/bgyss/SwitchRecomp) (HIPC/CMIF/TIPC specifications, validation) and
   [uDPR](https://github.com/shatter9652/uDPR) (resumable staged setup).
-- The authors of the Brazilian Portuguese fan translation, which this project supports loading but does not
-  distribute.
+- The authors of the Brazilian Portuguese and Vietnamese fan translations, which this project supports loading but
+  does not distribute.
 
 ## License
 

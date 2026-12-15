@@ -1,4 +1,4 @@
-// ACNH amiibo: camp gate (main_033F51F8). Nook Stop needs no hook: its NFP manager (main_01D23A50) runs the
+// ACNH amiibo: camp gate (main+33f5208). Nook Stop needs no hook: its NFP manager runs the
 // nn::nfp HLE as on the console.
 //
 // The camp gate asks the game's own controller manager ([host+0x238]+0x570, no null check), not nn::nfp, whether a
@@ -8,13 +8,12 @@
 
 #include <nx/runtime.h>
 
+#include "acnh_types.h"
 #include "nfp_host.h"
 
 namespace nx {
 
 namespace {
-
-constexpr uint64_t kCampGateReadyOff = 0x1c000 + 0x1d8 + 0xc28;
 
 bool guest_writable(uint64_t addr) {
     if (module_at(addr)) return true;
@@ -25,9 +24,9 @@ bool guest_writable(uint64_t addr) {
 void amiibo_scan_gate_entry(CPU& c) {
     const uint64_t host = c.x[0];
     if (!host || !nfp_host::has_tag()) return;
-    const uint64_t ready = host + kCampGateReadyOff;
-    if (!guest_writable(ready) || ld<uint8_t>(ready)) return;
-    st<uint8_t>(ready, 1);
+    auto& reader = as<acnh::CampAmiiboScene>(host)->reader;
+    if (!guest_writable(uint64_t(&reader.ready)) || reader.ready) return;
+    reader.ready = true;
     static std::atomic<bool> once{false};
     if (!once.exchange(true)) log("nfp: camp amiibo gate ready (host %llx)", (unsigned long long)host);
 }
@@ -41,7 +40,7 @@ void amiibo_scan_gate_exit(CPU& c) {
 
 }  // namespace
 
-NX_HOOK(0x33f51f8, amiibo_scan_gate_entry);
-NX_HOOK(0x33f5330, amiibo_scan_gate_exit);
+NX_HOOK(0x33f5208, amiibo_scan_gate_entry);  // its entry, x0 = host
+NX_HOOK(0x33f5340, amiibo_scan_gate_exit);   // the epilogue both returns join, w0 = the result
 
 }  // namespace nx

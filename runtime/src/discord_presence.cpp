@@ -6,13 +6,15 @@
 // socket discord-ipc-N in $XDG_RUNTIME_DIR, then in the Flatpak (Discord, Canary, Vesktop) and Snap folders there;
 // without it, in $TMPDIR or /tmp. A frame is {u32 opcode, u32 length} and JSON.
 //
-// config.ini, [discord]: enabled (default 1; the settings' Discord page, applied within 2 s), client_id (the Application ID of a Discord application, default
-// ACNHRecomp's: its name is what Discord shows), island (the island's name; else the save's), hemisphere
-// (north / south), large_image (default kEmblem)
-// and the small images winter, spring, summer, autumn (defaults: those names): Rich Presence art assets of that
-// application, or image URLs. trace = 1 logs the models that set the place to <data root>/discord_trace.txt. The texts
-// are in the settings screen's language (ui/i18n.cpp, "discord.*"). Discord started after the game is picked up within
-// 20 s.
+// config.ini, [discord]: enabled (default 1; the settings' Discord page, applied within 2 s), client_id (the
+// Application ID of a Discord application, default ACNHRecomp's: its name is what Discord shows), island (the island's
+// name; else the save's), large_image (default kEmblem) and the small images winter, spring, summer, autumn (defaults:
+// those names): Rich Presence art assets of that application, or image URLs. The season is of the save's hemisphere
+// (games/acnh/online.cpp), shown once the save is read and has an island (none at the title's first moment, nor on a new
+// game's flight).
+// trace = 1 logs the models that set the place to <data root>/discord_trace.txt. The texts are in the settings screen's
+// language (ui/i18n.cpp, "discord.*"). Discord started after the game is picked up within 20 s. join (private, invite or
+// public): who can join the player's island from Discord while its gate is open (discord_join.h).
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -38,8 +40,12 @@
 #include <nx/runtime.h>
 
 #include "config.h"
+#include "discord_join.h"
+#include "online_flows.h"
 #include "hle_ldn.h"
+#include "rustendo.h"
 #include "ui/i18n.h"
+#include "ui/ui.h"
 #include "platform.h"
 
 namespace nx {
@@ -215,15 +221,15 @@ Moment moment(bool south) {
 
 // ---- the presence ----------------------------------------------------------------------------------------------
 
+std::atomic<int> g_hemisphere{-1};  // the save's, each frame (discord_presence_hemisphere): -1 not read yet, 1 south
+
 struct Settings {
     std::string client_id, island, large_image;
-    bool south = false;
 };
 
-// The island's name: discord.island, else the save's landname.dat (UTF-16, up to 10 characters; there before the first
-// save is not), read again once a minute.
-std::string island_name(const Settings& s) {
-    if (!s.island.empty()) return s.island;
+// The save's island name, landname.dat (UTF-16, up to 10 characters; there before the first save is not), read again
+// once a minute.
+std::string save_island() {
     static std::string name;
     static auto next = std::chrono::steady_clock::time_point{};
     if (std::chrono::steady_clock::now() < next) return name;
@@ -245,37 +251,85 @@ std::string island_name(const Settings& s) {
     return name;
 }
 
+std::string island_name(const Settings& s) { return s.island.empty() ? save_island() : s.island; }
+
+// The last join Discord gave and the game took on (on_join): its party is shown while on that island. Read and written
+// on Discord's thread only.
+discord::Secret g_joined;
+
 std::string activity_json(const Settings& s, int64_t start) {
-    const Moment m = moment(s.south);
+    const int hemisphere = g_hemisphere;
+    const Moment m = moment(hemisphere == 1);
+    const bool seasoned = hemisphere >= 0 && !save_island().empty();
     const std::string island = island_name(s);
     const std::string named = island.empty() ? std::string(tr("discord.no_island")) : island;
     const std::string visited = ldn_visited_island();
     const char* at = place();
+    const OnlineHost online = online_host();
     const bool title = !at || std::strcmp(at, "discord.title") == 0;
     const bool dream = at && std::strcmp(at, "discord.dream") == 0;
-    // details: what the player is doing; state: the room they are in, else the season and the time of day
+    // details: what the player is doing; state: the room they are in, else the season (once known) and the time of day
     // shortcut: the dreamed island's name is not read (no Dream Suite online here), add it once dreams load.
-    std::string details = !visited.empty() ? trf("discord.visiting", visited)
+    std::string details = online.visiting  ? std::string(tr("discord.visiting_online"))
+                          : !visited.empty() ? trf("discord.visiting", visited)
                           : title          ? trf("discord.title", named)
                           : dream          ? std::string(tr("discord.dream"))
                                            : trf("discord.home", named);
     const std::string season = tr((std::string("discord.") + m.season).c_str());
-    const bool room = at && !title && !dream && visited.empty() && std::strcmp(at, "discord.island") != 0;
+    const bool room = at && !title && !dream && visited.empty() && !online.visiting && std::strcmp(at, "discord.island") != 0;
     std::string j = "{\"timestamps\":{\"start\":" + std::to_string(start) + "}";
     j += ",\"details\":\"" + escaped(details) + "\"";
-    j += ",\"state\":\"" + escaped(room ? std::string(tr(at)) : season + " · " + tr(m.day)) + "\"";
+    j += ",\"state\":\"" + escaped(room ? std::string(tr(at)) : seasoned ? season + " · " + tr(m.day) : tr(m.day)) + "\"";
     j += ",\"assets\":{\"large_image\":\"" + escaped(s.large_image) + "\"";
     j += ",\"large_text\":\"" +
          escaped(island.empty() ? std::string("Animal Crossing: New Horizons") : trf("discord.island_title", island)) +
          "\"";
-    j += ",\"small_image\":\"" + escaped(config_get(std::string("discord.") + m.season, m.season)) +
-         "\",\"small_text\":\"" + escaped(season) + "\"}}";
-    return j;
+    if (seasoned)
+        j += ",\"small_image\":\"" + escaped(config_get(std::string("discord.") + m.season, m.season)) +
+             "\",\"small_text\":\"" + escaped(season) + "\"";
+    j += "}";
+    // While the gate is open to anyone with the Dodo Code: a party, and the secret Discord gives friends who join
+    j += discord::party_json(online, config_get("discord.join", "private"), discord::join_network());
+    j += discord::visitor_party_json(online, g_joined);  // the host's party, on their island
+    return j + "}";
 }
 
 // The project's emblem, which Discord fetches. At a commit: what the link shows doesn't change by itself.
 constexpr const char* kEmblem =
     "https://raw.githubusercontent.com/Nycolazs/ProjectDodo/3ce6df04654b5ab2953f5d8773523cae9a178e23/assets/acnhrecomp.png";
+
+// A friend's Join on Discord (ACTIVITY_JOIN): the Dodo Code goes to the game (games/acnh/online.cpp), which flies when the
+// player is free; a join that can't be made here says why
+void on_join(const std::string& event) {
+    const std::string secret = discord::json_string(event, "secret").value_or("");
+    const OnlineHost h = online_host();
+    switch (discord::check_join(secret, discord::join_network(), rustendo::signed_in(), join_busy(h, ldn_net_up()))) {
+    case discord::JoinCheck::Ok:
+        if (!online_flows_wanted()) {  // discord.join private and auto-open off: no PH_Online this run (a join can come
+                                       // before the RomFS mounts, so the setting, not whether they are served yet)
+            log("discord: a join, with Discord joins off");
+            ui::ui_notice(tr("discord.join.off"), 8);
+            return;
+        }
+        log("discord: joining a friend's island");
+        g_joined = *discord::parse_secret(secret);
+        online_post_join(g_joined.code);
+        return;
+    case discord::JoinCheck::BadSecret: log("discord: a join with a secret not ours"); return;
+    case discord::JoinCheck::OtherNetwork:
+        log("discord: a join through another online service");
+        ui::ui_notice(tr("discord.join.other_network"), 6);
+        return;
+    case discord::JoinCheck::SignedOut:
+        log("discord: a join while signed out");
+        ui::ui_notice(tr("discord.join.signed_out"), 6);
+        return;
+    case discord::JoinCheck::Busy:
+        log("discord: a join while the gate is open, on another island or in Local Play");
+        ui::ui_notice(tr("discord.join.busy"), 6);
+        return;
+    }
+}
 
 void presence_thread(Settings s) {
     const int64_t start = std::chrono::duration_cast<std::chrono::seconds>(
@@ -296,6 +350,9 @@ void presence_thread(Settings s) {
         if (h != kNone && send_frame(h, 0, "{\"v\":1,\"client_id\":\"" + escaped(s.client_id) + "\"}") &&
             read_frame(h, reply)) {
             if (!told) log("discord: rich presence on"), told = true;
+            // A friend's Join comes as this event; Ask to Join and invites are not asked for (discord.join)
+            send_frame(h, 1, "{\"cmd\":\"SUBSCRIBE\",\"evt\":\"ACTIVITY_JOIN\",\"nonce\":\"" + std::to_string(++nonce) +
+                                 "\"}");
             std::string sent;
             for (;;) {  // the activity again whenever it changes; Discord's replies read as they come
                 if (!enabled()) break;
@@ -309,6 +366,7 @@ void presence_thread(Settings s) {
                 long avail = ipc_available(h);
                 if (avail < 0) break;
                 if (avail > 0 && !read_frame(h, reply)) break;
+                if (avail > 0 && discord::is_join_event(reply)) on_join(reply);
                 if (avail > 0 && reply.find("\"evt\":\"ERROR\"") != std::string::npos)
                     log("discord: %s", reply.substr(0, 300).c_str());
                 if (!avail) std::this_thread::sleep_for(std::chrono::seconds(2));
@@ -354,17 +412,17 @@ void discord_presence_file(const std::string& guest_path) {
     }
 }
 
+void discord_presence_hemisphere(int hemisphere) { g_hemisphere = hemisphere; }
+
 void discord_presence_start() {
 #if defined(__ANDROID__)
     return;  // no Discord desktop app to talk to: the thread would retry its pipe forever (the toggle is hidden too)
 #endif
     Settings s;
-    s.client_id = config_get("discord.client_id", "1570205908682936351");  // the ACNHRecomp Discord application
+    s.client_id = config_get("discord.client_id", discord::kClientId);  // Project Dodo's (the launcher's URL handler too)
     if (s.client_id.empty()) return;
     s.island = config_get("discord.island");  // else the save's landname.dat (island_name)
     s.large_image = config_get("discord.large_image", kEmblem);
-    std::string hemi = config_get("discord.hemisphere", "north");
-    s.south = hemi == "south" || hemi == "sud";
     g_place_trace = config_get_bool("discord.trace", false);
     g_on = true;
     std::thread(presence_thread, s).detach();

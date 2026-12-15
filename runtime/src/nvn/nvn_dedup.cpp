@@ -11,6 +11,7 @@
 #include <map>
 #include <memory>
 #include <memory_resource>
+#include <type_traits>
 
 #include "nvn_draw_state.h"
 
@@ -79,9 +80,11 @@ Upload dedup_upload(const uint8_t* p, uint64_t size, uint64_t padded, uint64_t a
 }
 
 void dedup_reset() {
-    // The map is made again after the arena's release: MSVC's std::map allocates its head node from that arena.
+    // The map is made again after the arena's release: MSVC's std::map allocates its head node from that arena. Its
+    // destructor is skipped: it would walk every node (thousands a submit, ~1.5% of the replay thread) to give back
+    // memory the release frees at once, and the entries own nothing.
+    static_assert(std::is_trivially_destructible_v<Entry>);
     Copies& c = *g_cp;
-    std::destroy_at(&c.map);
     c.arena.release();
     std::construct_at(&c.map, &c.arena);
     (*g_generation)++, (*g_upload_epoch)++;
@@ -106,23 +109,22 @@ void dedup_invalidate(const uint8_t* p, uint64_t size) {
 // {u64 GPU address; u32 size} of what is bound, which compute shaders search to find the buffer an address falls in
 // (they wrote garbage with a zero table), and the maximum point size.
 std::array<uint8_t, 0x1000> driver_constants(ShaderStage stage, int st) {
-    std::array<uint8_t, 0x1000> c0{};
-    auto put = [&](uint32_t at, const Range& r) {
-        if (at + 12 > c0.size()) return;
-        std::memcpy(c0.data() + at, &r.address, 8);
-        uint32_t size = uint32_t(std::min<uint64_t>(r.size, 0xFFFFFFFFu));
-        std::memcpy(c0.data() + at + 8, &size, 4);
+    DriverConstants c0{};
+    auto put = [](DriverConstants::Descriptor& d, const Range& r) {
+        d = {.address = r.address, .size = uint32_t(std::min<uint64_t>(r.size, 0xFFFFFFFFu))};
     };
     if (stage == ShaderStage::Compute) {
-        for (int n = 0; n < 16; n++) put(0x210 + 0x10 * n, (*g_state).uniforms[st][n]);
-        for (int n = 0; n < 16; n++) put(0x310 + 0x10 * n, (*g_state).storage[st][n]);
+        std::memcpy(c0.compute.groups, (*g_state).dispatch_groups, sizeof c0.compute.groups);
+        for (int n = 0; n < 16; n++) put(c0.compute_uniforms[n], (*g_state).uniforms[st][n]);
+        for (int n = 0; n < 16; n++) put(c0.compute_storage[n], (*g_state).storage[st][n]);
     } else {
-        int hw = stage == ShaderStage::Fragment ? 4 : 0;  // Maxwell stage numbers: vertex 0, fragment 4
-        for (int n = 0; n < 16; n++) put(0x110 + 0x100 * hw + 0x10 * n, (*g_state).storage[st][n]);
-        float max_point = 64.0f;
-        std::memcpy(c0.data() + 0x610, &max_point, 4);
+        auto& storage = stage == ShaderStage::Fragment ? c0.fragment_storage : c0.vertex_storage;
+        for (int n = 0; n < 16; n++) put(storage[n], (*g_state).storage[st][n]);
+        c0.max_point_size = 2047.9375f;
     }
-    return c0;
+    std::array<uint8_t, 0x1000> out;
+    std::memcpy(out.data(), &c0, sizeof c0);
+    return out;
 }
 
 void dedup_log() {

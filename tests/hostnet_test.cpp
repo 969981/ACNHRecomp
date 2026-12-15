@@ -15,7 +15,7 @@
 
 #include "hle_hostnet.h"
 #include "ldn_net.h"
-#include "nextendo.h"
+#include "rustendo.h"
 #include "online_diag.h"
 
 static std::string g_log;
@@ -34,13 +34,13 @@ void log(const char* fmt, ...) {
 }
 uint64_t kernel_alloc(uint64_t size, uint64_t) { return uint64_t(std::calloc(1, size)); }
 bool ldn_enabled() { return g_local_play; }
-namespace nextendo {
+namespace rustendo {
 bool online_services_active() { return g_online; }
 bool redirect_host(const std::string&, std::string&) { return false; }
 void remember_sni(uint32_t, const std::string&) {}
 std::string server_ip() { return "192.0.2.1"; }  // never sent to (RFC 5737)
 std::string nat_ip() { return "192.0.2.2"; }
-}  // namespace nextendo
+}  // namespace rustendo
 }  // namespace nx
 
 using namespace nx;
@@ -121,6 +121,7 @@ static void diag_test() {
     CHECK(error_code_text(0, 0).empty() && error_code_text(2618, 10000).empty());
     CHECK(online_problem("2306-0802") == OnlineProblem::Login && online_problem("2618-0513") == OnlineProblem::Peer);
     CHECK(online_problem("2618-0519") == OnlineProblem::Peer && online_problem("2306-0819") == OnlineProblem::Other);
+    CHECK(online_problem("2618-0521") == OnlineProblem::Peer && online_problem("2618-0515") == OnlineProblem::Peer);
 
     CHECK(result_code_text(0x1778db) == "2219-3004" && result_code_text(0).empty());
 
@@ -686,7 +687,7 @@ static void whose_error_test() {
     const int fd = guest_socket();
     CHECK(hostnet_error_is_online());
     guest(hostnet_Close, fd);
-    g_online = false;  // signed out, or Nextendo off
+    g_online = false;  // signed out, or Local Only
     CHECK(!hostnet_error_is_online());
     g_online = true;
 }

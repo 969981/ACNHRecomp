@@ -57,7 +57,9 @@
 #include "ui/amiibo_importer.h"
 #include "ui/ui.h"
 #include "bug_report.h"
+#include "mouse_hide.h"
 #include "pad_keys.h"
+#include "hd_haptics.h"
 #include "platform.h"
 #include "sdl_audio_frame.h"
 #include "sdl_audio_queue.h"
@@ -326,6 +328,8 @@ struct InputOptions {
     bool xbox_layout = false;  // confirm on the bottom face button (Xbox/PlayStation habit)
     int deadzone = 7849;       // of 32767
     bool rumble = true;
+    bool hide_mouse = true;  // the pointer hidden while a controller is played (mouse_hide.h)
+    bool party = true;  // Party Play: other controllers join as players 2 to 4 (input.party_play)
     SDL_Scancode keys[22] = {};  // the order of kKeyNames
     SDL_Scancode keys2[22] = {};  // the second key of each (input.key2.<name>; none by default)
 };
@@ -344,6 +348,8 @@ const InputOptions& input_options() {
         o.xbox_layout = nx::config_get("input.layout", "console") == "xbox";
         o.deadzone = std::clamp(nx::config_get_int("input.deadzone", 24), 5, 50) * 32767 / 100;
         o.rumble = nx::config_get_bool("input.rumble", true);
+        o.hide_mouse = nx::config_get_bool("input.hide_mouse", true);
+        o.party = nx::config_get_bool("input.party_play", true);
         for (int k = 0; k < 22; k++) {
             std::string name = nx::config_get(std::string("input.key.") + kKeyNames[k][0], kKeyNames[k][1]);
             SDL_Scancode sc = SDL_GetScancodeFromName(name.c_str());
@@ -416,6 +422,9 @@ static void sample_gamepads(const InputOptions& opt, PadState (&players)[kMaxPla
         SDL_CloseGamepad(pad);
         return true;
     });
+    const int seats = opt.party ? kMaxPlayers : 1;  // Party Play turned off: players 2 to 4 wait again
+    for (int k = seats; k < kMaxPlayers; k++)
+        if (g_pads[k]) waiting.push_back(std::exchange(g_pads[k], nullptr));
     static uint64_t next_scan = 0;  // new controllers: looked for 4 times a second, not on every loop
     if (monotonic_ns() >= next_scan) {
         next_scan = monotonic_ns() + 250'000'000;
@@ -437,8 +446,8 @@ static void sample_gamepads(const InputOptions& opt, PadState (&players)[kMaxPla
         PadState press;
         read_gamepad(*it, opt, press);
         int k = 0;
-        while (k < kMaxPlayers && g_pads[k]) k++;
-        if (!press.buttons || k == kMaxPlayers) {
+        while (k < seats && g_pads[k]) k++;
+        if (!press.buttons || k == seats) {
             ++it;
             continue;
         }
@@ -460,11 +469,19 @@ static void sample_gamepads(const InputOptions& opt, PadState (&players)[kMaxPla
 PadKeys g_keys;
 static_assert(PadKeys::kKeys == SDL_SCANCODE_COUNT);
 
+static nx::LastDevice g_last;                    // sample_input's thread only
+static std::atomic<nx::InputDevice> g_last_device{nx::InputDevice::None};
+
 static void sample_input() {
     const InputOptions& opt = input_options();
     PadState players[kMaxPlayers];
     sample_gamepads(opt, players);
+    uint64_t pads_held = 0;
+    for (const PadState& q : players) pads_held |= pad_held(q);
     PadState& p = players[0];  // player 1: its controller, the keyboard and the settings screen
+    const uint64_t pad_buttons = p.buttons;  // the controller's alone, for the last device
+    const bool pad_stick = p.lx || p.ly || p.rx || p.ry;
+    bool bound_key = false;
     // Keyboard: the bindings from config.ini (defaults laid out for ACNH: WASD left stick, IJKL camera, arrows
     // D-pad, Space A, Shift B, X X, F Y, Q/E L/R, Z/C ZL/ZR, Enter +, Esc -).
     // The keys also go to the game as a USB keyboard (hle_hid.cpp). While its text entry takes them, they type and
@@ -479,9 +496,10 @@ static void sample_input() {
     // The buttons of keys the settings screen acts on by itself are kept apart: it must not get both (ui_pad).
     uint64_t ui_keys = 0;
     auto press = [&](int key, uint64_t bit) { (nx::ui::ui_key_buttons(key) & bit ? ui_keys : p.buttons) |= bit; };
-    // The settings screen's text fields: SDL only sends typed characters while text input is on.
+    // The settings screen's text fields and the game's text entry (hle_hid.cpp GetKeyCode): SDL only sends typed
+    // characters while text input is on.
     static bool text_on = false;
-    if (g_window && nx::ui::ui_text_field() != text_on) {
+    if (g_window && (nx::ui::ui_text_field() || typing) != text_on) {
         text_on = !text_on;
         if (text_on) SDL_StartTextInput(g_window);
         else SDL_StopTextInput(g_window);
@@ -496,6 +514,7 @@ static void sample_input() {
             if (g_keys.button(key)) press(key, bits);
     } else if (focused && !nx::ui::ui_text_field()) {
         auto stick = [&](int i) { return g_keys.held(opt.keys[i]) || g_keys.held(opt.keys2[i]); };
+        for (int i = 0; i < 22; i++) bound_key = bound_key || stick(i);
         if (stick(2)) p.lx = -kStickMax;
         if (stick(3)) p.lx = kStickMax;
         if (stick(0)) p.ly = kStickMax;
@@ -511,6 +530,8 @@ static void sample_input() {
         if (g_keys.button(SDL_SCANCODE_BACKSPACE) && opt.keys[17] == SDL_SCANCODE_ESCAPE)
             press(SDL_SCANCODE_BACKSPACE, kMinus);
     }
+    const bool click = focused && SDL_GetMouseState(nullptr, nullptr) != 0;
+    g_last_device.store(g_last.update(pad_buttons, pad_stick, bound_key || click));
     if (focused) {
         for (int u = 4; u < 232; u++) {
             if (!g_keys.held(u)) continue;
@@ -537,6 +558,7 @@ static void sample_input() {
         std::memset(usb, 0, sizeof usb);
         mods = 0;
     }
+    if (nx::ui::ui_text_field()) std::memset(usb, 0, sizeof usb), mods = 0;
     nx::plat::set_keyboard(mods, usb);
     // The mouse: its left button touches the console's screen where the picture is (the game's own touch support).
     if (g_window) {
@@ -545,7 +567,8 @@ static void sample_input() {
         SDL_MouseButtonFlags mb = SDL_GetMouseState(&mx, &my);
         SDL_GetWindowSize(g_window, &ww, &wh);
         bool focus = SDL_GetWindowFlags(g_window) & SDL_WINDOW_INPUT_FOCUS;
-        nx::plat::set_mouse_touch(!ui && focus && (mb & SDL_BUTTON_LMASK) && ww > 0 && wh > 0, mx / float(ww), my / float(wh));
+        hide_mouse_for_pad(opt.hide_mouse && focus, pads_held, mx, my, mb);
+        nx::plat::set_mouse_touch(!ui && !nx::ui::ui_wants_mouse() && focus && (mb & SDL_BUTTON_LMASK) && ww > 0 && wh > 0, mx / float(ww), my / float(wh), !ui);
     }
     std::lock_guard lk(g_pad_lock);
     g_pad = p;
@@ -597,6 +620,8 @@ std::string controller_name() {
     return n ? n : "";
 }
 
+InputDevice last_input_device() { return g_last_device.load(); }
+
 std::string controller_kind() {
     SDL_Gamepad* pad = g_gamepad;
     if (!pad) return "";
@@ -604,8 +629,8 @@ std::string controller_kind() {
         case SDL_GAMEPAD_TYPE_XBOX360:
         case SDL_GAMEPAD_TYPE_XBOXONE: return "xbox";
         case SDL_GAMEPAD_TYPE_PS3:
-        case SDL_GAMEPAD_TYPE_PS4:
-        case SDL_GAMEPAD_TYPE_PS5: return "playstation";
+        case SDL_GAMEPAD_TYPE_PS4: return "playstation";
+        case SDL_GAMEPAD_TYPE_PS5: return "playstation5";
         default: {
             // The console's own pads, by SDL's name for their type ("switchpro", "joyconleft", ...).
             const char* t = SDL_GetGamepadStringForType(SDL_GetGamepadType(pad));
@@ -620,6 +645,7 @@ void rumble(float low_freq, float high_freq, uint32_t duration_ms) {
     uint16_t high16 = static_cast<uint16_t>(std::clamp(high_freq, 0.0f, 1.0f) * 65535.0f);
     std::lock_guard lk(g_main_lock);
     g_main_work.push_back([low16, high16, duration_ms] {
+        if (nx::haptics::take_rumble(g_gamepad)) return;  // a wired DualSense plays it as HD haptics (hd_haptics.h)
         if (g_gamepad) SDL_RumbleGamepad(g_gamepad, low16, high16, duration_ms);
     });
 }
@@ -729,6 +755,7 @@ void apply_gain(int16_t* pcm, int count) {
     float v = g_volume.load(std::memory_order_relaxed);
     if (v < 0) {
         v = std::clamp(nx::config_get_int("audio.volume", 100), 0, 100) / 100.0f;
+        if (nx::config_get_bool("audio.mute", false)) v = 0;
         g_volume = v;
     }
     if (g_window && !(SDL_GetWindowFlags(g_window) & SDL_WINDOW_INPUT_FOCUS) &&
@@ -928,6 +955,8 @@ int main(int argc, char** argv) {
     if (argc > 1) setenv("NX_DATA_ROOT", argv[1], 1);
     nx::config_apply();  // config.ini -> NX_* defaults, before anything reads them (config.h)
     if (nx::report_mode()) return 0;
+    // The launcher's shader cache builder (nvn_pipeline_builder.cpp): the game's device on a hidden window, no game.
+    if (std::getenv("NX_BUILD_PIPELINES")) setenv("NX_HEADLESS", "1", 1);
     struct sigaction sa{};
     sa.sa_sigaction = crash_handler;
     sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
@@ -977,7 +1006,11 @@ int main(int argc, char** argv) {
 
     // The game on its own thread, with a big stack (recompiled calls nest deeply); the main thread keeps Cocoa's
     // event loop.
-    nx::plat::start_thread([](void*) { game_thread(); nx::plat::exit_process(0); }, nullptr, 64ull << 20);
+    nx::plat::start_thread([](void*) {
+        if (std::getenv("NX_BUILD_PIPELINES")) nx::plat::exit_process(nx::pipeline_builder_main());
+        game_thread();
+        nx::plat::exit_process(0);
+    }, nullptr, 64ull << 20);
 
     using namespace nx::plat;
     pthread_setname_np("events");        // the Cocoa main thread (NX_THREAD_CPU names it)
@@ -989,6 +1022,8 @@ int main(int argc, char** argv) {
         SDL_PumpEvents();
         while (SDL_PeepEvents(&e, 1, SDL_GETEVENT, SDL_EVENT_FIRST, SDL_EVENT_LAST) > 0) {
             nx::ui::ui_event(e);
+            if (e.type == SDL_EVENT_KEY_DOWN) nx::plat::key_pressed(int(e.key.scancode), SDL_TextInputActive(g_window));
+            if (e.type == SDL_EVENT_TEXT_INPUT) nx::plat::key_typed(e.text.text);
             switch (e.type) {
             case SDL_EVENT_QUIT:
                 nx::log("platform: quit requested (window closed / Cmd-Q)");

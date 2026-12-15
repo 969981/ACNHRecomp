@@ -23,7 +23,6 @@ struct GpuImage;
 
 float uw_factor();                       // k of the current generation (1: 16:9)
 float uw_resolution();                   // s of the current generation (the internal resolution over the game's)
-float uw_resolution_at_boot();           // s of the first generation (taken now if no target was made yet)
 inline bool uw_on() { return uw_factor() != 1.0f; }
 bool uw_scaling();                       // any resizing at all in the current generation
 bool uw_widen_texture(Texture& t);       // nvnTextureInitialize: a screen target is marked (t.uw) and sized
@@ -71,6 +70,11 @@ struct UwTarget {
 extern PerThread<UwTarget> g_uw;  // per replaying thread
 // A guest viewport/scissor span on a scaled target: offset and size times `f`, kept inside `extent`.
 void uw_span(int32_t& x, int32_t& w, uint32_t extent, float f);
+// A squeezed UI draw's scissor span (guest pixels p, n; f and s as UwTarget's) about the middle of the target (`axis`
+// 0: x on a wider picture, 1: y on a taller one). A side at the guest's edge opens to the target's edge only where a
+// pane moved to the screen edge draws (#103): `cross_lo..cross_hi`, the scissor's span on the other axis over the
+// guest's size (0..1, y from the top). nvn_uw_layout.h has the rule.
+void uw_scissor_squeezed(int32_t& p, int32_t& n, uint32_t extent, float f, float s, int axis, float cross_lo, float cross_hi);
 void uw_cameras(uint64_t present);     // camera aspect patch (called at each present)
 bool uw_ortho_on();                    // the UI's projections are widened at the source (no UI squeeze)
 void uw_scan(uint64_t present);        // NX_UW_SCAN debug

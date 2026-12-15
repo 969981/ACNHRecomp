@@ -59,20 +59,14 @@ endif()
 
 # The game this build is for: games/<NX_GAME>/ holds what only that game needs (game.cpp: nx/game.h), the shared
 # runtime is the rest. One build directory per game.
-set(NX_GAME "hades" CACHE STRING "Game to build (a folder under games/)")
+set(NX_GAME "acnh" CACHE STRING "Game to build (a folder under games/)")
 set(NX_GAME_DIR "${CMAKE_SOURCE_DIR}/games/${NX_GAME}")
 if(NOT EXISTS "${NX_GAME_DIR}/game.cpp")
     message(FATAL_ERROR "games/${NX_GAME}/game.cpp not found")
 endif()
 
 # Generated code of the game (python -m recomp <nso> <gen dir>/<module> --name <module> --base ...). Never committed.
-# Hades keeps the layout from before there were other games (private/gen); the others use private/<game>/gen.
-if(NX_GAME STREQUAL "hades")
-    set(NX_GEN_DEFAULT "${CMAKE_SOURCE_DIR}/private/gen")
-else()
-    set(NX_GEN_DEFAULT "${CMAKE_SOURCE_DIR}/private/${NX_GAME}/gen")
-endif()
-set(NX_GEN_DIR "${NX_GEN_DEFAULT}" CACHE PATH "Recompiled module sources")
+set(NX_GEN_DIR "${CMAKE_SOURCE_DIR}/private/${NX_GAME}/gen" CACHE PATH "Recompiled module sources")
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     add_compile_options(-Wno-unused-label -Wno-unused-value -Wno-parentheses-equality -Wno-unused-variable
@@ -134,8 +128,36 @@ if(WIN32)
     add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN)
 endif()
 
+# Our online flows (games/acnh/eventflow/PH_Online.evfl, compiled outside the build), served by
+# runtime/src/online_flows.cpp:
+# the .bfevfl's bytes as kOnlineFlow in ${NX_GEN_INC}/online_flow.inc
+set(NX_GEN_INC "${CMAKE_BINARY_DIR}/gen_inc")
+set(NX_ONLINE_FLOW "${CMAKE_SOURCE_DIR}/games/acnh/eventflow/PH_Online.bfevfl")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${NX_ONLINE_FLOW}")
+file(READ "${NX_ONLINE_FLOW}" hex HEX)
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," hex "${hex}")
+file(WRITE "${NX_GEN_INC}/online_flow.tmp" "static const unsigned char kOnlineFlow[] = {${hex}};\n")
+configure_file("${NX_GEN_INC}/online_flow.tmp" "${NX_GEN_INC}/online_flow.inc" COPYONLY)
+
 # Unit tests of runtime pieces that build without the game (docs/nvn/WINDOWS-PLAN.md, "Test plan"): ctest.
 option(NX_TESTS "Build the standalone unit tests" OFF)
+include(FetchContent)
+# zstd (BSD): the NookKit message patches unpack and repack the game's Message/*.sarc.zs in memory
+# (runtime/src/nookkit.cpp, nookkit_test). Fetched as a release archive on the first configure, static, library only.
+set(ZSTD_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
+set(ZSTD_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+set(ZSTD_BUILD_STATIC ON CACHE BOOL "" FORCE)
+set(ZSTD_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(ZSTD_BUILD_DICTBUILDER OFF CACHE BOOL "" FORCE)
+set(ZSTD_LEGACY_SUPPORT OFF CACHE BOOL "" FORCE)
+set(ZSTD_MULTITHREAD_SUPPORT OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(zstd
+    URL https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz
+    URL_HASH SHA256=eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3
+    SOURCE_SUBDIR build/cmake
+    EXCLUDE_FROM_ALL)
+FetchContent_MakeAvailable(zstd)
+
 if(NX_TESTS AND NOT ANDROID)
     enable_testing()
     add_executable(gpu_pick_test tests/gpu_pick_test.cpp runtime/src/nvn/nvn_gpu_pick.cpp)
@@ -145,29 +167,53 @@ if(NX_TESTS AND NOT ANDROID)
     add_executable(pacing_test tests/pacing_test.cpp)
     target_include_directories(pacing_test PRIVATE runtime/src runtime/src/nvn)
     add_test(NAME pacing COMMAND pacing_test)
+    add_executable(memory_test tests/memory_test.cpp runtime/src/memory.cpp)
+    target_include_directories(memory_test PRIVATE runtime/src runtime/include)
+    add_test(NAME memory COMMAND memory_test)
     add_executable(pad_keys_test tests/pad_keys_test.cpp)
     target_include_directories(pad_keys_test PRIVATE runtime/src runtime/include)
     add_test(NAME pad_keys COMMAND pad_keys_test)
+    add_executable(input_device_test tests/input_device_test.cpp)
+    target_include_directories(input_device_test PRIVATE runtime/src)
+    add_test(NAME input_device COMMAND input_device_test)
     add_executable(pad_choice_test tests/pad_choice_test.cpp)
     target_include_directories(pad_choice_test PRIVATE runtime/src)
     add_test(NAME pad_choice COMMAND pad_choice_test)
-    add_executable(nextendo_test tests/nextendo_test.cpp runtime/src/nextendo.cpp runtime/src/nextendo_http.cpp)
-    target_compile_definitions(nextendo_test PRIVATE NX_LAUNCHER_UI)
-    target_include_directories(nextendo_test PRIVATE runtime/src)
+    add_executable(budget_test tests/budget_test.cpp)
+    target_include_directories(budget_test PRIVATE games/acnh)
+    add_test(NAME budget COMMAND budget_test)
+    add_executable(rustendo_test tests/rustendo_test.cpp runtime/src/rustendo_client.cpp runtime/src/rustendo.cpp
+        runtime/src/rustendo_http.cpp)
+    target_compile_definitions(rustendo_test PRIVATE NX_LAUNCHER_UI)
+    target_include_directories(rustendo_test PRIVATE runtime/src)
     if(WIN32)
-        target_link_libraries(nextendo_test PRIVATE ws2_32 bcrypt shell32)
+        target_link_libraries(rustendo_test PRIVATE ws2_32 bcrypt shell32)
     else()
         find_package(Threads REQUIRED)
-        target_link_libraries(nextendo_test PRIVATE Threads::Threads)
+        target_link_libraries(rustendo_test PRIVATE Threads::Threads)
     endif()
-    add_test(NAME nextendo COMMAND nextendo_test)
-    add_executable(driver_trial_test tests/driver_trial_test.cpp)
-    target_include_directories(driver_trial_test PRIVATE runtime/src)
+    add_test(NAME rustendo COMMAND rustendo_test)
+    add_executable(nex_watch_test tests/nex_watch_test.cpp runtime/src/nex_watch.cpp)
+    target_include_directories(nex_watch_test PRIVATE runtime/src)
+    add_test(NAME nex_watch COMMAND nex_watch_test)
+    add_executable(driver_trial_test tests/driver_trial_test.cpp launcher/save_log_stub.cpp)
+    target_link_libraries(driver_trial_test PRIVATE nx_save_storage)
     add_test(NAME driver_trial COMMAND driver_trial_test)
+    if(NOT WIN32)  # fork
+        add_executable(users_read_test tests/users_read_test.cpp runtime/src/users.cpp)
+        target_include_directories(users_read_test PRIVATE runtime/src runtime/include)
+        target_link_libraries(users_read_test PRIVATE nx_save_storage)
+        add_test(NAME users_read COMMAND users_read_test)
+    endif()
     add_executable(config_test tests/config_test.cpp runtime/src/config.cpp)
     target_include_directories(config_test PRIVATE runtime/src runtime/include)
+    target_link_libraries(config_test PRIVATE nx_save_storage)
     target_compile_definitions(config_test PRIVATE NX_VERSION_STRING="test")
     add_test(NAME config COMMAND config_test)
+    add_executable(users_test tests/users_test.cpp runtime/src/users.cpp)
+    target_include_directories(users_test PRIVATE runtime/src runtime/include)
+    target_link_libraries(users_test PRIVATE nx_save_storage)
+    add_test(NAME users COMMAND users_test)
     add_executable(launcher_ini_test tests/launcher_ini_test.cpp launcher/ini.cpp)
     target_include_directories(launcher_ini_test PRIVATE launcher runtime/src)
     if(NOT WIN32)
@@ -177,7 +223,9 @@ if(NX_TESTS AND NOT ANDROID)
     add_test(NAME launcher_ini COMMAND launcher_ini_test)
     add_executable(save_profiles_test tests/save_profiles_test.cpp)
     target_link_libraries(save_profiles_test PRIVATE nx_save_storage)
-    add_test(NAME save_profiles COMMAND save_profiles_test)
+    foreach(_part RANGE 3)  # four parts, run at once with ctest -j: one alone takes ~40 s on Windows
+        add_test(NAME save_profiles_${_part} COMMAND save_profiles_test ${_part} 4)
+    endforeach()
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_executable(save_kill_test tests/save_kill_test.cpp runtime/src/saves.cpp)
         target_include_directories(save_kill_test PRIVATE runtime/include)
@@ -185,10 +233,18 @@ if(NX_TESTS AND NOT ANDROID)
         set_target_properties(save_kill_test PROPERTIES ENABLE_EXPORTS ON)  # libstdc++ calls its rename() and so on
         add_test(NAME save_kill COMMAND save_kill_test)
         set_tests_properties(save_kill PROPERTIES TIMEOUT 900)
+        add_executable(write_watch_linux_test tests/write_watch_linux_test.cpp runtime/src/write_watch.cpp)
+        target_include_directories(write_watch_linux_test PRIVATE runtime/src)
+        target_link_libraries(write_watch_linux_test PRIVATE ${CMAKE_DL_LIBS})
+        add_test(NAME write_watch_linux COMMAND write_watch_linux_test)
     endif()
     add_executable(guest_path_test tests/guest_path_test.cpp)
     target_include_directories(guest_path_test PRIVATE runtime/src)
     add_test(NAME guest_path COMMAND guest_path_test)
+    add_subdirectory(modkit)
+    add_executable(detours_test tests/detours_test.cpp runtime/src/detours.cpp)
+    target_include_directories(detours_test PRIVATE runtime/src runtime/include modkit/include)
+    add_test(NAME detours COMMAND detours_test)
     add_executable(hostnet_test tests/hostnet_test.cpp runtime/src/hle_hostnet.cpp)
     target_include_directories(hostnet_test PRIVATE runtime/src runtime/include)
     if(WIN32)
@@ -200,6 +256,9 @@ if(NX_TESTS AND NOT ANDROID)
     add_executable(mod_import_test tests/mod_import_test.cpp)
     target_link_libraries(mod_import_test PRIVATE nx_mod_manager)
     add_test(NAME mod_import COMMAND mod_import_test)
+    add_executable(mod_store_test tests/mod_store_test.cpp launcher/mod_store.cpp)  # the Mod Store's index and checks
+    target_include_directories(mod_store_test PRIVATE launcher runtime/src)
+    add_test(NAME mod_store COMMAND mod_store_test)
     add_executable(update_url_test tests/update_url_test.cpp)
     target_include_directories(update_url_test PRIVATE launcher)
     add_test(NAME update_url COMMAND update_url_test)
@@ -211,10 +270,44 @@ if(NX_TESTS AND NOT ANDROID)
     add_executable(shortcut_test tests/shortcut_test.cpp)
     target_include_directories(shortcut_test PRIVATE launcher runtime/src)
     add_test(NAME shortcut COMMAND shortcut_test)
-    # Needs the game's RomFS: run by hand, nookkit_test <data root>/extract/romfs.
-    add_executable(nookkit_test tests/nookkit_test.cpp runtime/src/nookkit.cpp)
-    target_include_directories(nookkit_test PRIVATE runtime/src runtime/include)
+    add_executable(discord_url_test tests/discord_url_test.cpp)
+    target_include_directories(discord_url_test PRIVATE launcher)
+    add_test(NAME discord_url COMMAND discord_url_test)
+    # Needs the game's RomFS: run by hand, nookkit_test <data root>/extract/romfs. --selftest: made-up packs only.
+    add_executable(nookkit_test tests/nookkit_test.cpp runtime/src/nookkit.cpp runtime/src/online_flows.cpp
+        runtime/src/byml.cpp)
+    target_include_directories(nookkit_test PRIVATE runtime/src runtime/include "${NX_GEN_INC}")
     target_link_libraries(nookkit_test PRIVATE libzstd_static)
+    add_test(NAME nookkit_selftest COMMAND nookkit_test --selftest)
+    # Needs the game's RomFS: run by hand, glyph_font_test <data root>/extract/romfs [<out>].
+    add_executable(glyph_font_test tests/glyph_font_test.cpp runtime/src/glyph_font.cpp runtime/src/nookkit.cpp
+        runtime/src/online_flows.cpp runtime/src/byml.cpp)
+    target_include_directories(glyph_font_test PRIVATE runtime/src runtime/include "${NX_GEN_INC}")
+    target_link_libraries(glyph_font_test PRIVATE libzstd_static)
+    add_executable(hd_haptics_test tests/hd_haptics_test.cpp runtime/src/hd_haptics.cpp)  # DualSense HD haptics (#143)
+    target_include_directories(hd_haptics_test PRIVATE runtime/src)
+    add_test(NAME hd_haptics COMMAND hd_haptics_test)
+    add_executable(polygon_offset_test tests/polygon_offset_test.cpp)
+    target_include_directories(polygon_offset_test PRIVATE runtime/src/nvn)
+    add_test(NAME polygon_offset COMMAND polygon_offset_test)
+    add_executable(byml_test tests/byml_test.cpp runtime/src/byml.cpp)
+    target_include_directories(byml_test PRIVATE runtime/src)
+    add_test(NAME byml COMMAND byml_test)
+    # Needs the game's RomFS: run by hand, byml_dump_test <data root>/extract/romfs.
+    add_executable(byml_dump_test tests/byml_dump_test.cpp runtime/src/byml.cpp)
+    target_include_directories(byml_dump_test PRIVATE runtime/src)
+    add_executable(online_flows_test tests/online_flows_test.cpp runtime/src/online_flows.cpp runtime/src/byml.cpp)
+    target_include_directories(online_flows_test PRIVATE runtime/src runtime/include "${NX_GEN_INC}")
+    add_test(NAME online_flows COMMAND online_flows_test)
+    add_executable(online_join_test tests/online_join_test.cpp runtime/src/online_join.cpp)
+    target_include_directories(online_join_test PRIVATE runtime/src)
+    add_test(NAME online_join COMMAND online_join_test)
+    add_executable(discord_join_test tests/discord_join_test.cpp runtime/src/discord_join.cpp)
+    target_include_directories(discord_join_test PRIVATE runtime/src)
+    add_test(NAME discord_join COMMAND discord_join_test)
+    add_executable(uw_layout_test tests/uw_layout_test.cpp)  # the wide-aspect UI rules (nvn_uw_layout.h)
+    target_include_directories(uw_layout_test PRIVATE runtime/src/nvn)
+    add_test(NAME uw_layout COMMAND uw_layout_test)
     add_executable(tiling_test tests/tiling_test.cpp runtime/src/nvn/nvn_tiling.cpp)
     target_include_directories(tiling_test PRIVATE runtime/src/nvn)
     add_test(NAME tiling COMMAND tiling_test --selftest)
@@ -237,10 +330,31 @@ if(NX_TESTS AND NOT ANDROID)
                  io.github.acnhrecomp.DriverFileTest "${CMAKE_BINARY_DIR}")
         set_tests_properties(driver_file_build PROPERTIES FIXTURES_SETUP driver_file_classes)
         set_tests_properties(driver_file PROPERTIES FIXTURES_REQUIRED driver_file_classes)
+        # The display the second screen's panel goes on (android/java SecondScreenChoice)
+        set(_second_classes "${CMAKE_BINARY_DIR}/second_screen_classes")
+        file(MAKE_DIRECTORY "${_second_classes}")
+        add_test(NAME second_screen_choice_build COMMAND "${NX_JAVAC}" -encoding UTF-8 -nowarn -d "${_second_classes}"
+                 "${CMAKE_SOURCE_DIR}/android/java/io/github/acnhrecomp/SecondScreenChoice.java"
+                 "${CMAKE_SOURCE_DIR}/tests/SecondScreenChoiceTest.java")
+        add_test(NAME second_screen_choice COMMAND "${NX_JAVA}" -cp "${_second_classes}"
+                 io.github.acnhrecomp.SecondScreenChoiceTest)
+        set_tests_properties(second_screen_choice_build PROPERTIES FIXTURES_SETUP second_screen_classes)
+        set_tests_properties(second_screen_choice PROPERTIES FIXTURES_REQUIRED second_screen_classes)
     endif()
     add_executable(astc_test tests/astc_test.cpp runtime/src/nvn/nvn_astc.cpp)
     target_include_directories(astc_test PRIVATE runtime/src/nvn)
     add_test(NAME astc COMMAND astc_test --selftest)
+    find_package(Vulkan QUIET)  # the GPU decoder against the CPU one: the loader, and a device to run on (else skipped)
+    if(Vulkan_FOUND)
+        add_executable(astc_gpu_test tests/astc_gpu_test.cpp runtime/src/nvn/nvn_astc.cpp)
+        target_include_directories(astc_gpu_test PRIVATE runtime/src/nvn)
+        target_link_libraries(astc_gpu_test PRIVATE Vulkan::Vulkan)
+        add_test(NAME astc_gpu COMMAND astc_gpu_test)
+        set_tests_properties(astc_gpu PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
+    add_executable(pipeline_cache_blob_test tests/pipeline_cache_blob_test.cpp)
+    target_include_directories(pipeline_cache_blob_test PRIVATE runtime/src/nvn)
+    add_test(NAME pipeline_cache_blob COMMAND pipeline_cache_blob_test)
     add_executable(shader_cache_test tests/shader_cache_test.cpp runtime/src/nvn/nvn_shaders.cpp
                    runtime/src/nvn/nvn_spirv_reflect.cpp)
     target_compile_definitions(shader_cache_test PRIVATE NX_SHADERS_STANDALONE)
@@ -257,6 +371,9 @@ if(NX_TESTS AND NOT ANDROID)
     add_executable(touch_layout_test tests/touch_layout_test.cpp runtime/src/touch_layout.cpp)
     target_include_directories(touch_layout_test PRIVATE runtime/src runtime/include)
     add_test(NAME touch_layout COMMAND touch_layout_test)
+    add_executable(second_screen_test tests/second_screen_test.cpp)  # the second screen's buttons (Android)
+    target_include_directories(second_screen_test PRIVATE runtime/src)
+    add_test(NAME second_screen COMMAND second_screen_test)
     add_executable(finger_queue_test tests/finger_queue_test.cpp)
     target_include_directories(finger_queue_test PRIVATE runtime/src)
     add_test(NAME finger_queue COMMAND finger_queue_test)
@@ -270,6 +387,10 @@ if(NX_TESTS AND NOT ANDROID)
         add_executable(memguard_test tests/memguard_test.cpp)
         target_link_libraries(memguard_test PRIVATE psapi)
         add_test(NAME memguard COMMAND memguard_test)
+        add_executable(write_watch_test tests/write_watch_test.cpp runtime/src/write_watch.cpp)
+        target_include_directories(write_watch_test PRIVATE runtime/src)
+        target_compile_definitions(write_watch_test PRIVATE _CRT_SECURE_NO_WARNINGS)  # as the game: getenv
+        add_test(NAME write_watch COMMAND write_watch_test)
     endif()
 endif()
 
@@ -317,6 +438,8 @@ if(ZLIB_FOUND)
     target_link_libraries(nx_mod_manager PRIVATE ZLIB::ZLIB)
     target_compile_definitions(nx_mod_manager PRIVATE NX_HAVE_ZLIB)
 endif()
+# The Rust library (rust/rust.cmake, README "Rust"): NX_RUST, its tests, and the player linked with it.
+include(rust/rust.cmake)
 
 # What the player and lib<game>_game must agree on (the CPU context, the module tables, the runtime's calls): a game
 # library built from other headers is refused at start, asking for the game folder to be prepared again. Computed
@@ -409,8 +532,9 @@ foreach(mod ${NX_MODULES})
         endif()
     elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         # Windows, clang-cl: /arch:AVX2 comes from above (x86-64-v2: -march here); no FMA contraction either (clang
-        # fuses within a statement by default). -O1: 12% less compile time than -O2 for code of the same size.
-        target_compile_options(game_${mod} PRIVATE /clang:-O1 /clang:-ffp-contract=off)
+        # fuses within a statement by default). -O2 as the players' prepared build (prepare/gamelib): measured ~2% more
+        # fps than -O1 on the island for an 8% longer clean build.
+        target_compile_options(game_${mod} PRIVATE /clang:-O2 /clang:-ffp-contract=off)
         if(NX_X86_LEVEL STREQUAL "v2")
             target_compile_options(game_${mod} PRIVATE /clang:-march=${NX_X86_MARCH})
         endif()
@@ -421,6 +545,7 @@ set(NX_RUNTIME_SOURCES
     runtime/src/game_folder.cpp
     runtime/src/main.cpp
     runtime/src/sampler.cpp
+    runtime/src/detours.cpp
     runtime/src/loader.cpp
     runtime/src/bug_report.cpp
     runtime/src/memory.cpp
@@ -428,6 +553,8 @@ set(NX_RUNTIME_SOURCES
     runtime/src/kernel_watch.cpp
     runtime/src/ipc.cpp
     runtime/src/svc_hid.cpp
+    runtime/src/hd_haptics.cpp
+    runtime/src/hd_haptics_sdl.cpp
     runtime/src/svc_am.cpp
     runtime/src/svc_set.cpp
     runtime/src/svc_misc.cpp
@@ -448,8 +575,9 @@ set(NX_RUNTIME_SOURCES
     runtime/src/hle_vsock.cpp
     runtime/src/ldn_link.cpp
     runtime/src/ldn_lan.cpp
-    runtime/src/nextendo.cpp
-    runtime/src/nextendo_http.cpp
+    runtime/src/rustendo_client.cpp
+    runtime/src/rustendo.cpp
+    runtime/src/rustendo_http.cpp
     runtime/src/hle_audio.cpp
     runtime/src/hle_pl.cpp
     runtime/src/hle_album.cpp
@@ -468,6 +596,7 @@ set(NX_RUNTIME_SOURCES
     runtime/src/mod_fetch.cpp
     runtime/src/discord_presence.cpp
     runtime/src/glyphs.cpp
+    runtime/src/glyph_font.cpp
     runtime/src/input_script.cpp
     runtime/src/touch_layout.cpp
     runtime/src/perf_hint.cpp
@@ -512,10 +641,12 @@ set(NX_RUNTIME_SOURCES
     runtime/src/nvn/nvn_pipeline.cpp
     runtime/src/nvn/nvn_dummy.cpp
     runtime/src/nvn/nvn_pipeline_cache.cpp
+    runtime/src/nvn/nvn_pipeline_builder.cpp
     runtime/src/nvn/nvn_upload.cpp
     runtime/src/nvn/nvn_astc.cpp
     runtime/src/nvn/nvn_spirv_patch.cpp
     runtime/src/nvn/nvn_spirv_clip.cpp
+    runtime/src/nvn/nvn_spirv_point.cpp
     runtime/src/nvn/nvn_spirv_nan.cpp
     runtime/src/nvn/nvn_spirv_fragcoord.cpp
     runtime/src/nvn/nvn_spirv_instance.cpp
@@ -557,7 +688,7 @@ if(ANDROID)
     set(GLUE "${ANDROID_NDK}/sources/android/native_app_glue")
     add_library(${NX_GAME} SHARED ${NX_RUNTIME_SOURCES} runtime/src/platform_android.cpp runtime/src/amiibo_import.cpp
         runtime/src/platform_android_input.cpp runtime/src/platform_android_audio.cpp runtime/src/memguard_android.cpp
-        runtime/src/platform_android_rumble.cpp
+        runtime/src/platform_android_rumble.cpp runtime/src/platform_android_second_screen.cpp
         "${GLUE}/android_native_app_glue.c")
     target_include_directories(${NX_GAME} PRIVATE runtime/include runtime/src "${NX_GAME_DIR}" "${NX_VULKAN_SDK}/include" "${GLUE}")
     # Our ANativeActivity_onCreate (platform_android.cpp) runs first, on the UI thread, then calls the glue's.
@@ -775,11 +906,29 @@ else()
     target_sources(${NX_GAME} PRIVATE runtime/src/ui/ui_stub.cpp)
 endif()
 target_sources(${NX_GAME} PRIVATE runtime/src/saves.cpp)
+
+# Luau mods (modkit/README.md): runtime/src/mods.cpp is modkit's host here.
+if(NOT TARGET modkit)
+    add_subdirectory(modkit)
+endif()
+target_sources(${NX_GAME} PRIVATE runtime/src/mods.cpp)
+target_link_libraries(${NX_GAME} PRIVATE modkit)
+if(NX_GAME STREQUAL "acnh")
+    modkit_embed(${NX_GAME} modkit_libs.h "struct=${CMAKE_SOURCE_DIR}/modkit/lib/struct.luau"
+        "acnh=${CMAKE_SOURCE_DIR}/modkit/games/acnh/acnh.luau"
+        "acnh/ui=${CMAKE_SOURCE_DIR}/modkit/games/acnh/ui.luau"
+        "acnh/phone=${CMAKE_SOURCE_DIR}/modkit/games/acnh/phone.luau"
+        "acnh/_keyboard=${CMAKE_SOURCE_DIR}/modkit/games/acnh/keyboard.luau"
+        "acnh/screen=${CMAKE_SOURCE_DIR}/modkit/games/acnh/screen.luau"
+        "acnh/tables=${CMAKE_SOURCE_DIR}/modkit/games/acnh/tables.luau"
+        "acnh/types-3.0.3=${CMAKE_SOURCE_DIR}/modkit/games/acnh/types-3.0.3.luau")
+endif()
+
 target_link_libraries(${NX_GAME} PRIVATE nx_save_storage)
 target_sources(${NX_GAME} PRIVATE runtime/src/hle_olsc.cpp)  # the Island Backup, kept with the saves (saves.cpp)
 
-# Mbed TLS (Apache-2.0): the game's nn::ssl connections (NEX, the island services) and the signed account id_token
-# for Nextendo Online (docs/NEXTENDO.md). Fetched as a release archive on the first configure.
+# Mbed TLS (Apache-2.0): the game's nn::ssl connections (NEX, the island services). Fetched as a release archive on
+# the first configure.
 include(FetchContent)
 set(ENABLE_PROGRAMS OFF CACHE BOOL "" FORCE)
 set(ENABLE_TESTING OFF CACHE BOOL "" FORCE)
@@ -801,25 +950,12 @@ if(WIN32)  # threading_alt.h, which <mbedtls/threading.h> includes with MBEDTLS_
         target_include_directories(${t} PUBLIC "${CMAKE_SOURCE_DIR}/runtime/src/mbedtls")
     endforeach()
 endif()
-target_sources(${NX_GAME} PRIVATE runtime/src/hle_ssl.cpp runtime/src/hle_npns.cpp runtime/src/nextendo_token.cpp
-    runtime/src/nextendo_status.cpp runtime/src/save_unlink.cpp)
+target_sources(${NX_GAME} PRIVATE runtime/src/hle_ssl.cpp runtime/src/hle_npns.cpp runtime/src/rustendo_status.cpp
+    runtime/src/save_unlink.cpp runtime/src/nex_watch.cpp runtime/src/host_ping.cpp)
 target_link_libraries(${NX_GAME} PRIVATE mbedtls mbedx509 mbedcrypto)
-# zstd (BSD): the NookKit message patches unpack and repack the game's Message/*.sarc.zs in memory
-# (runtime/src/nookkit.cpp). Fetched as a release archive on the first configure, static, library only.
-set(ZSTD_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
-set(ZSTD_BUILD_SHARED OFF CACHE BOOL "" FORCE)
-set(ZSTD_BUILD_STATIC ON CACHE BOOL "" FORCE)
-set(ZSTD_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-set(ZSTD_BUILD_DICTBUILDER OFF CACHE BOOL "" FORCE)
-set(ZSTD_LEGACY_SUPPORT OFF CACHE BOOL "" FORCE)
-set(ZSTD_MULTITHREAD_SUPPORT OFF CACHE BOOL "" FORCE)
-FetchContent_Declare(zstd
-    URL https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz
-    URL_HASH SHA256=eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3
-    SOURCE_SUBDIR build/cmake
-    EXCLUDE_FROM_ALL)
-FetchContent_MakeAvailable(zstd)
-target_sources(${NX_GAME} PRIVATE runtime/src/nookkit.cpp)
+target_sources(${NX_GAME} PRIVATE runtime/src/nookkit.cpp runtime/src/byml.cpp runtime/src/online_flows.cpp
+    runtime/src/online_join.cpp runtime/src/discord_join.cpp)
+target_include_directories(${NX_GAME} PRIVATE "${NX_GEN_INC}")  # online_flow.inc
 target_link_libraries(${NX_GAME} PRIVATE libzstd_static)
 if(WIN32)
     set(ZLIB_USE_STATIC_LIBS ON)  # vcpkg's static zlib (tools/setup_acnh.py): zs.lib

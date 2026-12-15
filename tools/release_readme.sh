@@ -6,8 +6,8 @@
 # attribution), OFL-*.txt, LICENSE-Lucide.txt and LICENSE-ProggyClean.txt (the fonts built into the launcher and acnh:
 # their licences ask for their text in the package), LICENSE-Ryubing.txt and LICENSE-Spv.Generator.txt (the shader
 # tool; third_party/licenses, from the commit tools/setup_acnh.py pins: change them with it) and, with <build>,
-# LICENSE-mbedtls.txt, LICENSE-zstd.txt (both linked into acnh) and LICENSE-imgui.txt (the launcher and acnh), from the
-# sources built.
+# LICENSE-mbedtls.txt, LICENSE-zstd.txt, LICENSE-luau.txt, LICENSE-lua.txt (linked into acnh) and LICENSE-imgui.txt (the
+# launcher and acnh), from the sources built.
 # usage: tools/release_readme.sh <folder> windows|macos|linux [<version>] [<build>]
 cd "$(dirname "$0")/.." || exit 1
 set -e
@@ -82,8 +82,8 @@ game's settings (About).
 
 Needs: $NEEDS
 
-Settings: in the launcher (Settings), or in the game with F1 (on a controller: Minus + Plus). Version 3.0.2 or
-3.0.3 of the game gets every fix of the port.
+Settings: in the launcher (Settings), or in the game with F1 (on a controller: Minus + Plus). The game must
+have update 3.0.3: with an earlier version, install update 3.0.3 in your emulator and extract the ExeFS and RomFS again.
 
 Problems, questions, saves: our Discord (https://discord.gg/VJW9Dtdu7a) or the issues of
 https://github.com/Nycolazs/ACNHRecomp. A report made in the game's settings (About > Report a problem) helps a lot.
@@ -102,6 +102,8 @@ cp assets/fonts/*.txt third_party/licenses/*.txt "$DIR/"
 if [ -n "$4" ]; then
   cp "$4/_deps/mbedtls-src/LICENSE" "$DIR/LICENSE-mbedtls.txt"
   cp "$4/_deps/zstd-src/LICENSE" "$DIR/LICENSE-zstd.txt"
+  cp "$4/_deps/luau-src/LICENSE.txt" "$DIR/LICENSE-luau.txt"
+  cp "$4/_deps/luau-src/lua_LICENSE.txt" "$DIR/LICENSE-lua.txt"
   cp private/third_party/imgui/LICENSE.txt "$DIR/LICENSE-imgui.txt"  # where tools/package_release_*.sh fetch it
 fi
 {
@@ -113,15 +115,16 @@ fi
   echo "(Apache 2.0). MoltenVK: https://github.com/KhronosGroup/MoltenVK (Apache 2.0). libvpx: https://chromium.googlesource.com/webm/libvpx"
   echo "(BSD 3-clause). libvorbis and libogg: https://xiph.org (BSD 3-clause). Dear ImGui (in the launcher and the"
   echo "settings screen): https://github.com/ocornut/imgui (MIT, LICENSE-imgui.txt). Mbed TLS (linked into acnh, for"
-  echo "Nextendo Online): https://github.com/Mbed-TLS/mbedtls (Apache 2.0, text in LICENSE-mbedtls.txt). Zstandard (linked"
-  echo "into acnh, for NookKit patches): https://github.com/facebook/zstd (BSD 3-clause, LICENSE-zstd.txt)."
+  echo "online play): https://github.com/Mbed-TLS/mbedtls (Apache 2.0, text in LICENSE-mbedtls.txt). Zstandard (linked"
+  echo "into acnh, for NookKit patches): https://github.com/facebook/zstd (BSD 3-clause, LICENSE-zstd.txt). Luau (linked into"
+  echo "acnh, for script mods): https://github.com/luau-lang/luau (MIT, with parts of Lua, MIT: LICENSE-luau.txt, LICENSE-lua.txt)."
   echo
   texts=$(cd "$DIR" && ls LICENSE-lib*.txt LICENSE-vulkan-loader*.txt LICENSE-molten-vk*.txt 2>/dev/null | tr '\n' ' ')
   [ -z "$texts" ] || { echo "The licence texts that came with the libraries above: $texts"; echo; }
   echo "Built into the launcher and acnh_prepare (the preparation of the game folder): Capstone 5.0.7, which the"
   echo "recompiler disassembles the game's code with (https://www.capstone-engine.org, BSD 3-clause, with LLVM's licence"
-  echo "for its tables: LICENSE-capstone.txt, LICENSE-capstone-llvm.txt); and tmouh's \"ACNH 60 FPS + SpeedFix\" patches of"
-  echo "main for 3.0.2 and 3.0.3 (https://github.com/tmouh/acnh-60fps), unchanged, by tmouh, licensed CC BY-NC 4.0"
+  echo "for its tables: LICENSE-capstone.txt, LICENSE-capstone-llvm.txt); and tmouh's \"ACNH 60 FPS + SpeedFix\" patch of"
+  echo "main 3.0.3 (https://github.com/tmouh/acnh-60fps), unchanged, by tmouh, licensed CC BY-NC 4.0"
   echo "(https://creativecommons.org/licenses/by-nc/4.0/; SPEEDFIX.txt), with which the preparation recompiles main for"
   echo "the native 60 FPS."
   echo

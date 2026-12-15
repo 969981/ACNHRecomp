@@ -100,27 +100,10 @@ Name read_name(const std::string& data_root, const char* file, std::string& id) 
 
 // Whole and on the disk, or not at all.
 bool write_name(const std::string& data_root, const char* file, const std::string& id, std::string* error) {
-    const fs::path to = profiles_root(data_root) / file, tmp = profiles_root(data_root) / (std::string(file) + ".tmp");
-    std::error_code ec;
-    {
-        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-        out << id << '\n';
-        out.close();
-        if (!out) {
-            fs::remove(tmp, ec);
-            return set_err(error, "cannot write " + path_utf8(tmp)), false;
-        }
-    }
-    if (!sync_dir(tmp, error)) return fs::remove(tmp, ec), false;
-    fs::rename(tmp, to, ec);
-    if (!ec) {  // it is what will be read: not a failure
-        std::string sync;
-        if (!sync_dir(profiles_root(data_root), &sync)) log("save_profiles: %s", sync.c_str());
-        return true;
-    }
-    std::error_code e2;
-    fs::remove(tmp, e2);
-    return set_err(error, "cannot write " + path_utf8(to) + ": " + ec.message()), false;
+    if (!write_whole(profiles_root(data_root) / file, id + "\n", error, true)) return false;
+    std::string sync;  // it is what will be read: not a failure
+    if (!sync_dir(profiles_root(data_root), &sync)) log("save_profiles: %s", sync.c_str());
+    return true;
 }
 
 void remove_all_quiet(const fs::path& p) {

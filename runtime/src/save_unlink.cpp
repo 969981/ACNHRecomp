@@ -136,20 +136,7 @@ bool read_file(const fs::path& p, Bytes& out) {
 }
 
 bool write_file(const fs::path& p, const Bytes& data) {
-    fs::path tmp = p;
-    tmp += ".tmp";
-    {
-        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-        if (!f.write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size())) || !f.flush()) {
-            std::error_code ec;
-            fs::remove(tmp, ec);
-            return false;
-        }
-    }
-    std::error_code ec;
-    fs::rename(tmp, p, ec);
-    if (ec) fs::remove(tmp, ec);
-    return !ec;
+    return save_storage::write_whole(p, std::string_view(reinterpret_cast<const char*>(data.data()), data.size()));
 }
 
 template <size_t N>

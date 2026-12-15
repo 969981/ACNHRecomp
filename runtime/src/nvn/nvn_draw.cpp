@@ -107,8 +107,11 @@ void set_dynamic(VkCommandBuffer cb, const VkViewport& vp, const VkRect2D& sc) {
     const State& s = (*g_state);
     uint32_t raster[10] = {s.stencil_ref[0],        s.stencil_ref[1],        s.stencil_compare_mask[0],
                           s.stencil_compare_mask[1], s.stencil_write_mask[0], s.stencil_write_mask[1]};
-    std::memcpy(raster + 6, &s.bias_factor, 4), std::memcpy(raster + 7, &s.bias_units, 4);
-    std::memcpy(raster + 8, &s.bias_clamp, 4);
+    // The EQUAL workaround enables Vulkan depth bias even when the game disables polygon offset.
+    // Cache the offset the draw uses so toggling its enable also updates the Vulkan command.
+    PolygonOffset offset = s.polygon.effective_offset(s.polygon_offset);
+    static_assert(sizeof(offset) == 3 * sizeof(uint32_t));
+    std::memcpy(raster + 6, &offset, sizeof offset);
     bool slack = s.depth.depth_test && equal_slack_pass(s.depth);
     raster[9] = slack;
     bool all = !b.has_dynamic;
@@ -119,7 +122,7 @@ void set_dynamic(VkCommandBuffer cb, const VkViewport& vp, const VkRect2D& sc) {
     if (differs(std::memcmp(b.blend, s.blend_color, sizeof b.blend) != 0))
         p_vkCmdSetBlendConstants(cb, s.blend_color), std::memcpy(b.blend, s.blend_color, sizeof b.blend);
     if (differs(std::memcmp(b.raster, raster, sizeof raster) != 0))  // stencil reference and masks, depth bias
-        raster_dynamic(cb, slack), std::memcpy(b.raster, raster, sizeof raster);  // (nvn_raster.cpp)
+        raster_dynamic(cb, slack, offset), std::memcpy(b.raster, raster, sizeof raster);  // (nvn_raster.cpp)
 }
 
 // A 16:9 layer laid over a widened target (the UI's composite quad, squeezed into the middle): when nothing else covered
@@ -336,6 +339,10 @@ void dispatch(VkCommandBuffer cb, const Cmd& c) {
     if (!pipeline) return;
     draw_end_rendering(cb, 2);
     gather_textures(stages);
+    // shortcut: GPU-written arguments leave them 0 (the driver copies them on the GPU). Of 3.0.3's compute shaders only
+    // Park_Proc's ComputeGaussian reads them; copy them with vkCmdCopyBuffer if it is ever dispatched that way.
+    uint32_t* groups = (*g_state).dispatch_groups;
+    groups[0] = gpu_args ? 0 : x, groups[1] = gpu_args ? 0 : y, groups[2] = gpu_args ? 0 : z;
     build_sets(cb, stages, layout);
     p_vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
     bind_sets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout);
@@ -428,19 +435,16 @@ void draw_viewport(float ui_x, VkViewport& vp, VkRect2D& sc) {
             int32_t x = sc.offset.x, w = int32_t(sc.extent.width), y = sc.offset.y, h = int32_t(sc.extent.height);
             // A squeezed UI draw's scissor (a clipped list, the birthday wheel) follows its geometry: along the squeezed
             // axis the guest's span is taken about the middle of the target, at the resolution part of the scale.
-            auto squeezed = [](int32_t& p, int32_t& n, uint32_t extent, float f, float s) {
-                const double guest = double(extent) / f;
-                if (p <= 0 && double(p) + n >= guest - 1.0) {  // all of it
-                    p = 0, n = int32_t(extent);
-                    return;
-                }
-                double p0 = (double(p) - guest * 0.5) * s + extent * 0.5, p1 = p0 + double(n) * s;
-                p0 = std::clamp(p0, 0.0, double(extent)), p1 = std::clamp(p1, 0.0, double(extent));
-                p = int32_t(std::lround(p0)), n = int32_t(std::lround(p1 - p0));
-            };
-            if (ui_x > 0) squeezed(x, w, (*g_pass_extent).width, (*g_uw).sx, (*g_uw).s());
+            // A side at the guest's edge (the game clamps its scissors to 1920) goes to the target's only where a pane
+            // moved to the screen edge draws (the minimap's island, nvn_ultrawide.cpp): its span across, over the
+            // guest's size, is taken before the scale.
+            const float gw = float((*g_pass_extent).width) / (*g_uw).sx, gh = float((*g_pass_extent).height) / (*g_uw).sy;
+            const float across_x[2] = {float(x) / gw, float(x + w) / gw}, across_y[2] = {float(y) / gh, float(y + h) / gh};
+            if (ui_x > 0)
+                uw_scissor_squeezed(x, w, (*g_pass_extent).width, (*g_uw).sx, (*g_uw).s(), 0, across_y[0], across_y[1]);
             else uw_span(x, w, (*g_pass_extent).width, (*g_uw).sx);
-            if (ui_x < 0) squeezed(y, h, (*g_pass_extent).height, (*g_uw).sy, (*g_uw).s());
+            if (ui_x < 0)
+                uw_scissor_squeezed(y, h, (*g_pass_extent).height, (*g_uw).sy, (*g_uw).s(), 1, across_x[0], across_x[1]);
             else uw_span(y, h, (*g_pass_extent).height, (*g_uw).sy);
             sc.offset.x = x, sc.extent.width = uint32_t(w), sc.offset.y = y, sc.extent.height = uint32_t(h);
         }
@@ -559,18 +563,16 @@ void draw_issue(VkCommandBuffer cb, const Targets& t, bool indexed, const Cmd& c
             (*g_bound).has_index = true, (*g_bound).index = in.index, (*g_bound).index_type = in.index_type, (*g_state_set)++;
         }
         bool q = zero_draws_on() && zero_draws_begin(cb, vs->hash + " " + (fs ? fs->hash : std::string("-")));
-        if (emit && temporal_object_motion_on() && !temporal_object_motion_active()) temporal_motion_none(cb, *g_draw_layout);
-        else if (emit && temporal_object_motion_on() && !motion_geometry(t)) motion_other(cb, t);
-        else if (emit && temporal_object_motion_on())  // its history slots and the frame's jitter (nvn_temporal.cpp)
+        if (emit && temporal_object_motion_active() && !motion_geometry(t)) motion_other(cb, t);
+        else if (emit && temporal_object_motion_active())  // its history slots and the frame's jitter (nvn_temporal.cpp)
             temporal_motion_draw(cb, *g_draw_layout, vs, motion_draw(vs), true, c.i, c.a[0], in.index.ptr, in.index_type,
                                  motion_ident(motion_draw(vs) ? 0 : c.a[0]));
         if (emit) p_vkCmdDrawIndexed(cb, count, uint32_t(std::max(1, c.i[3])), 0, c.i[1], uint32_t(c.i[2]));
         if (q) zero_draws_end(cb);
     } else {
         bool q = zero_draws_on() && zero_draws_begin(cb, vs->hash + " " + (fs ? fs->hash : std::string("-")));
-        if (emit && temporal_object_motion_on() && !temporal_object_motion_active()) temporal_motion_none(cb, *g_draw_layout);
-        else if (emit && temporal_object_motion_on() && !motion_geometry(t)) motion_other(cb, t);
-        else if (emit && temporal_object_motion_on())
+        if (emit && temporal_object_motion_active() && !motion_geometry(t)) motion_other(cb, t);
+        else if (emit && temporal_object_motion_active())
             temporal_motion_draw(cb, *g_draw_layout, vs, motion_draw(vs), false, c.i, 0, nullptr, in.index_type,
                                  motion_ident());
         if (emit) p_vkCmdDraw(cb, uint32_t(c.i[1]), uint32_t(std::max(1, c.i[3])), uint32_t(c.i[0]), uint32_t(c.i[2]));
@@ -624,7 +626,8 @@ PerThread<uint64_t> g_fast_hits, g_fast_misses;
 // blocks are gathered one after another into the upload ring, bound once over the whole run, and the vertex module
 // reads instance k's copies (nvn_spirv_instance.cpp). Instances are drawn in order, as the draws were. Guest memory
 // stays as it was through the run: no upload was invalidated (an inline uniform update) since its first draw.
-// NX_DRAW_MERGE=0: off (on by default on Android).
+// NX_DRAW_MERGE=0: off (on by default on Android and Windows; RTX 4060 Ti, island: the replay 13.4 -> 9.5 ms a frame).
+// Not while temporal AA keeps object motion: that is pushed per draw.
 constexpr uint32_t kMergeMax = 256;  // instances a run
 struct Merge {
     bool on = false;
@@ -663,16 +666,15 @@ PerThread<uint64_t[20]> g_merge_why;  // NX_MERGE_WHY: why fast draws did not ex
 bool merge_on() {
     static const bool on = [] {
         const char* e = std::getenv("NX_DRAW_MERGE");
-#if defined(__ANDROID__)
+#if defined(__linux__) || defined(_WIN32)  // __linux__: Android too
         if (!e) return !parallel_replay_on();
 #endif
         return e && e[0] == '1' && !parallel_replay_on();
     }();
-    return on;
+    return on && !temporal_object_motion_active();
 }
 
 void merge_emit(const Merge& m, uint32_t instances) {
-    if (temporal_object_motion_on()) temporal_motion_none(m.cb, m.prep->layout->layout);  // no object motion when merged
     if (m.indexed) p_vkCmdDrawIndexed(m.cb, uint32_t(m.i[0]), instances, 0, m.i[1], 0);
     else p_vkCmdDraw(m.cb, uint32_t(m.i[1]), instances, uint32_t(m.i[0]), 0);
 }
@@ -712,7 +714,7 @@ void merge_flush() {
     key.inst_binding = key.inst_step = 0;
     for (uint32_t j = 0; j < m.nb; j++)
         key.inst_binding |= (m.binding[j] + 1) << 8 * j, key.inst_step |= (m.range[j] / 16) << 16 * j;
-    pipeline_skip_allowed(true);  // still compiling: the run is drawn draw by draw meanwhile
+    pipeline_skip_allowed(true, true);  // still compiling: the run is drawn draw by draw meanwhile
     if (VkPipeline p = graphics_pipeline(key, layout)) {
         p_vkCmdBindPipeline(m.cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
         (*g_bound).pipeline = p;
@@ -844,6 +846,13 @@ bool merge_extends(VkCommandBuffer cb, const Prepared& prep, bool indexed, const
             if (!range || range % 16) return why(12);
             if (vs->uniform_extent[b] > range) return why(13);
             if (!instance_patchable(vs, b)) return why(19);
+            // The copies may be bound one at a time (merge_flush while the pipeline compiles).
+            static const uint32_t align = [] {
+                VkPhysicalDeviceProperties p{};
+                p_vkGetPhysicalDeviceProperties(vk_physical(), &p);
+                return uint32_t(std::max<VkDeviceSize>(p.limits.minUniformBufferOffsetAlignment, 16));
+            }();
+            range = (range + align - 1) & ~(align - 1);
             if (uint64_t(2) * range > 0x10000) return why(14);
             m.slot[j] = slots[j], m.binding[j] = b, m.range[j] = range, m.bank[j] = block->nvn.index;
         }
@@ -1116,11 +1125,22 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
             if (pass_open_on(tt)) draw_end_rendering(cb, 1);  // the open pass holds the halved image
         }
     }
-    if (tt.depth && (*g_state).depth.depth_write && temporal_on()) temporal_note_depth(image_of(tt.depth));
+    if (tt.depth && temporal_on()) {
+        GpuImage* di = image_of(tt.depth);
+        bool colour = false;
+        for (uint32_t i = 0; i < tt.color_count; i++) colour |= tt.colors[i] && ((*g_state).mask.mask[i] & 0xF);
+        // In order only: a worker's draws are left out (NX_PARALLEL_REPLAY), and the depth stays whole then.
+        if (!*t_parallel_worker && temporal_depth_draw(di, (*g_state).depth.depth_write, colour)) {
+            if (pass_open_on(tt)) draw_end_rendering(cb, 5);
+            temporal_keep_depth(cb, *di);
+        }
+        if ((*g_state).depth.depth_write) temporal_note_depth(di);
+    }
     vertex_read_barrier(cb, vs);  // G4
     // Is this draw's target a scaled screen target (viewport, scissor, render scale, UI squeeze; nvn_ultrawide.cpp)
     (*g_uw) = UwTarget{};
     GpuImage* wi = nullptr;
+    bool uw_colour = false;
     for (uint32_t i = 0; i < t.color_count; i++) {
         if (t.colors[i]) {
             if (Texture* tex = get<Texture>(t.colors[i]); tex && tex->base_w && !tex->uw) {
@@ -1129,13 +1149,18 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                 uw_resize(*tex);
                 if (tex->image) retire_image(std::move(tex->image)), tex->image.reset();
             }
-            if (auto* img = image_of(t.colors[i]); img && img->uw && (img->sx != 1.0f || img->sy != 1.0f)) {
-                wi = img;
-                break;
+            if (auto* img = image_of(t.colors[i]); img && img->uw) {
+                uw_colour = true;
+                if (img->sx != 1.0f || img->sy != 1.0f) {
+                    wi = img;
+                    break;
+                }
             }
         }
     }
-    if (!wi && t.depth) {
+    // A screen target at scale 1 still sets the scale: upscaling at resolution x1 draws the picture (x1) over the
+    // scene's smaller depth, whose scale would put the picture in a corner.
+    if (!wi && !uw_colour && t.depth) {
         if (auto* img = image_of(t.depth); img && img->uw && (img->sx != 1.0f || img->sy != 1.0f)) {
             wi = img;
         }
@@ -1189,7 +1214,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
     // Pipeline.
     PipelineKey key;
     std::memset(&key, 0, sizeof key);  // the key is compared byte for byte
-    key.vs = vs, key.fs = fs;
+    key.vs = vs, key.fs = fs, key.motion = temporal_object_motion_active();
     key.topology = mode;
     key.attrib_count = uint32_t(std::min<size_t>((*g_state).attribs.size(), 16));
     std::copy_n((*g_state).attribs.begin(), key.attrib_count, key.attribs);
@@ -1573,6 +1598,7 @@ void pass_begin(VkCommandBuffer cb, const Targets& t) { begin_rendering(cb, t); 
 uint64_t bound_generation() { return *g_bound_gen; }
 void draw_merge_flush() { merge_flush(); }
 void pass_mark_written(uint32_t bits) { (*g_pass_written) |= bits, (*g_bound) = Bound{}, (*g_bound_gen)++; }
+void forget_bound_sets() { (*g_bound_gen)++; }
 
 bool replay::pass_wrote(const GpuImage* img) {
     if (!(*g_rendering) || !img) return false;

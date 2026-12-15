@@ -167,6 +167,46 @@ bool patch_int_inputs(const std::vector<uint32_t>& in, const uint8_t kinds[16], 
     return true;
 }
 
+// Whether the code reinterprets vertex input `location` as an integer's bits (the skinning above), through loads,
+// access chains, function variables and composites: the module its draws need is then patch_int_inputs's.
+bool reads_input_as_int(const std::vector<uint32_t>& in, uint32_t location) {
+    enum : uint32_t { OpVectorShuffle = 79, OpCompositeConstruct = 80, OpCompositeExtract = 81, OpCopyObject = 83,
+                      OpStore = 62 };
+    if (in.size() < 5) return false;
+    const uint32_t bound = in[3];
+    std::vector<uint8_t> is_int(bound), at_location(bound), ptr(bound), val(bound);
+    auto ok = [&](uint32_t id) { return id < bound; };
+    for (size_t i = 5; i < in.size();) {
+        const uint32_t* w = &in[i];
+        const uint32_t len = w[0] >> 16, op = w[0] & 0xffff;
+        if (!len || i + len > in.size()) return false;
+        if (op == OpDecorate && len >= 4 && w[2] == DecorationLocation && w[3] == location && ok(w[1])) at_location[w[1]] = 1;
+        else if (op == OpTypeInt && len >= 2 && ok(w[1])) is_int[w[1]] = 1;
+        else if (op == OpVariable && len >= 4 && w[3] == StorageInput && ok(w[2]) && at_location[w[2]]) ptr[w[2]] = 1;
+        i += len;
+    }
+    for (bool changed = true; changed;) {  // until nothing more is reached: a store can come before its loads
+        changed = false;
+        auto mark = [&](std::vector<uint8_t>& set, uint32_t id) {
+            if (ok(id) && !set[id]) set[id] = 1, changed = true;
+        };
+        for (size_t i = 5; i < in.size(); i += in[i] >> 16) {
+            const uint32_t* w = &in[i];
+            const uint32_t len = w[0] >> 16, op = w[0] & 0xffff;
+            if ((op == OpAccessChain || op == OpInBoundsAccessChain) && len >= 4 && ok(w[3]) && ptr[w[3]]) mark(ptr, w[2]);
+            else if (op == OpLoad && len >= 4 && ok(w[3]) && ptr[w[3]]) mark(val, w[2]);
+            else if (op == OpStore && len >= 3 && ok(w[2]) && val[w[2]]) mark(ptr, w[1]);
+            else if ((op == OpCompositeExtract || op == OpCopyObject) && len >= 4 && ok(w[3]) && val[w[3]]) mark(val, w[2]);
+            else if (op == OpVectorShuffle && len >= 5 && ((ok(w[3]) && val[w[3]]) || (ok(w[4]) && val[w[4]]))) mark(val, w[2]);
+            else if (op == OpCompositeConstruct && len >= 4) {
+                for (uint32_t k = 3; k < len; k++)
+                    if (ok(w[k]) && val[w[k]]) mark(val, w[2]);
+            } else if (op == OpBitcast && len >= 4 && ok(w[1]) && is_int[w[1]] && ok(w[3]) && val[w[3]]) return true;
+        }
+    }
+    return false;
+}
+
 // ---- constant buffer reads past the bound size ------------------------------------------------------------------
 // On Maxwell a constant buffer read past the bound size returns 0. The translator declares every bank as vec4[4096] and
 // Metal checks nothing, so a computed index past the data reads whatever follows in the upload buffer. Wonder's lit
@@ -177,7 +217,7 @@ bool patch_int_inputs(const std::vector<uint32_t>& in, const uint8_t kinds[16], 
 // VK_ERROR_DEVICE_LOST): the picture froze at the first talking-flower balloon of the prologue course while the game
 // (and its sound) ran on (docs/nvn/DEBUG.md #21). Fix: the array index of such reads is clamped to 4095 (UMin: negative
 // indices clamp too) and those bindings are bound zero-padded to 64 KB, so every read past the data returns 0.
-bool clamp_uniform_indices(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, uint64_t* bindings) {
+bool clamp_uniform_indices(const std::vector<uint32_t>& in, std::vector<uint32_t>* out, uint64_t* bindings) {
     enum : uint32_t {
         OpExtInstImport = 11, OpExtInst = 12, OpConstant = 43, OpStore = 62, OpDecorate = 71, OpLabel = 248,
         DecorationBinding = 33, DecorationDescriptorSet = 34, StorageUniform = 2, GlslUMin = 38,
@@ -191,62 +231,71 @@ bool clamp_uniform_indices(const std::vector<uint32_t>& in, std::vector<uint32_t
         insts.push_back({i, in[i] & 0xffff, len});
         i += len;
     }
-    uint32_t glsl = 0, bound = in[3];
-    std::map<uint32_t, uint32_t> binding, set, type_of;  // id -> Binding, DescriptorSet, value type
-    std::map<uint32_t, uint32_t> ints;                    // int type id -> its 4095 constant (0: none yet)
-    std::map<uint32_t, bool> uniform_var, constant;
+    // Per id (below the header's bound; the loader runs this on every shader it meets, maps made it ~0.3 ms each).
+    const uint32_t ids = in[3];
+    uint32_t glsl = 0, bound = ids;
+    std::vector<uint32_t> binding(ids, ~0u), set(ids), type_of(ids);  // ~0u: no Binding; type 0: not a value
+    std::vector<uint32_t> int_4095(ids);  // 32-bit int type -> its 4095 constant (0: none yet)
+    std::vector<uint8_t> is_int(ids), uniform_var(ids), constant(ids);
+    auto id = [ids](uint32_t v) { return v < ids; };
     size_t first_function = in.size();
     for (const Inst& n : insts) {
         const uint32_t* w = &in[n.at];
         if (n.op == OpExtInstImport && n.len >= 3 &&
             std::strcmp(reinterpret_cast<const char*>(w + 2), "GLSL.std.450") == 0)
             glsl = w[1];
-        else if (n.op == OpDecorate && n.len >= 4 && w[2] == DecorationBinding) binding[w[1]] = w[3];
-        else if (n.op == OpDecorate && n.len >= 4 && w[2] == DecorationDescriptorSet) set[w[1]] = w[3];
-        else if (n.op == OpTypeInt && n.len == 4 && w[2] == 32) ints.emplace(w[1], 0);
-        else if (n.op == OpVariable && n.len >= 4 && w[3] == StorageUniform) uniform_var[w[2]] = true;
+        else if (n.op == OpDecorate && n.len >= 4 && w[2] == DecorationBinding) { if (id(w[1])) binding[w[1]] = w[3]; }
+        else if (n.op == OpDecorate && n.len >= 4 && w[2] == DecorationDescriptorSet) { if (id(w[1])) set[w[1]] = w[3]; }
+        else if (n.op == OpTypeInt && n.len == 4 && w[2] == 32) { if (id(w[1])) is_int[w[1]] = 1; }
+        else if (n.op == OpVariable && n.len >= 4 && w[3] == StorageUniform) { if (id(w[2])) uniform_var[w[2]] = 1; }
         else if (n.op == OpConstant && n.len >= 4) {
-            constant[w[2]] = true;
-            if (ints.count(w[1]) && w[3] == 4095) ints[w[1]] = w[2];
+            if (id(w[2])) constant[w[2]] = 1;
+            if (id(w[1]) && is_int[w[1]] && w[3] == 4095) int_4095[w[1]] = w[2];
         } else if (n.op == OpFunction) first_function = std::min(first_function, n.at);
         // Values inside functions: <op> <type> <id> (the few instructions without a result are skipped).
         if (n.at > first_function && n.len >= 3 && n.op != OpStore && n.op != OpDecorate && n.op != OpLabel &&
-            n.op != OpFunction && (n.op < 246 || n.op > 256))
-            type_of.emplace(w[2], w[1]);
+            n.op != OpFunction && (n.op < 246 || n.op > 256) && id(w[2]) && !type_of[w[2]])
+            type_of[w[2]] = w[1];
     }
     if (!glsl) return false;
     // The chains to clamp: base a set 0 uniform variable, then member 0, then a computed array index.
-    std::map<size_t, uint32_t> clamp;  // word index of the chain -> index type
+    std::vector<std::pair<size_t, uint32_t>> clamp;  // word index of the chain -> index type, in file order
     uint64_t mask = 0;
     for (const Inst& n : insts) {
         const uint32_t* w = &in[n.at];
-        if ((n.op != OpAccessChain && n.op != OpInBoundsAccessChain) || n.len < 6 || !uniform_var.count(w[3])) continue;
-        if (constant.count(w[5]) || set[w[3]] != 0 || !binding.count(w[3]) || binding[w[3]] >= 64) continue;
-        auto t = type_of.find(w[5]);
-        if (t == type_of.end() || !ints.count(t->second)) continue;
-        clamp[n.at] = t->second;
+        if ((n.op != OpAccessChain && n.op != OpInBoundsAccessChain) || n.len < 6 || !id(w[3]) || !uniform_var[w[3]])
+            continue;
+        if (!id(w[5]) || constant[w[5]] || set[w[3]] != 0 || binding[w[3]] >= 64) continue;
+        const uint32_t t = type_of[w[5]];
+        if (!t || !id(t) || !is_int[t]) continue;
+        clamp.push_back({n.at, t});
         mask |= 1ull << binding[w[3]];
     }
     if (bindings) *bindings = mask;
-    if (clamp.empty()) return false;
+    if (clamp.empty() || !out) return !clamp.empty();
     std::vector<uint32_t> constants;
-    for (auto& [type, id] : ints)
-        if (!id) {
-            id = bound++;
-            constants.insert(constants.end(), {(4u << 16) | OpConstant, type, id, 4095});
+    for (uint32_t type = 0; type < ids; type++)  // ascending type ids, as the map this replaced
+        if (is_int[type] && !int_4095[type]) {
+            int_4095[type] = bound++;
+            constants.insert(constants.end(), {(4u << 16) | OpConstant, type, int_4095[type], 4095});
         }
-    out.assign(in.begin(), in.begin() + 5);
+    out->assign(in.begin(), in.begin() + 5);
+    out->reserve(in.size() + constants.size() + clamp.size() * 7);
+    auto c = clamp.begin();
     for (const Inst& n : insts) {
-        if (n.at == first_function) out.insert(out.end(), constants.begin(), constants.end());
-        std::vector<uint32_t> w(in.begin() + n.at, in.begin() + n.at + n.len);
-        if (auto c = clamp.find(n.at); c != clamp.end()) {
-            uint32_t clamped = bound++;
-            out.insert(out.end(), {(7u << 16) | OpExtInst, c->second, clamped, glsl, GlslUMin, w[5], ints[c->second]});
-            w[5] = clamped;
+        if (n.at == first_function) out->insert(out->end(), constants.begin(), constants.end());
+        const size_t start = out->size();
+        out->insert(out->end(), in.begin() + long(n.at), in.begin() + long(n.at + n.len));
+        if (c != clamp.end() && c->first == n.at) {
+            const uint32_t clamped = bound++;
+            const uint32_t index = (*out)[start + 5];
+            (*out)[start + 5] = clamped;
+            out->insert(out->begin() + long(start), {(7u << 16) | OpExtInst, c->second, clamped, glsl, GlslUMin, index,
+                                                      int_4095[c->second]});
+            ++c;
         }
-        out.insert(out.end(), w.begin(), w.end());
     }
-    out[3] = bound;
+    (*out)[3] = bound;
     return true;
 }
 
@@ -608,10 +657,13 @@ std::vector<uint32_t> patched_spirv(const ShaderInfo* s, const uint8_t* kinds, u
     if (unwritten) {
         bool ok = default_unwritten_inputs(code, unwritten, next);
         if (ok) code.swap(next);
-        log("nvn/vk: shader %s: inputs %#x not written by the vertex stage%s", s->hash.c_str(), unwritten,
-            ok ? " read (0, 0, 0, 1)" : ", left as they are");
+        // The pipeline builder pairs every program of the game: thousands of these, all as expected.
+        static const bool builder = std::getenv("NX_BUILD_PIPELINES") != nullptr;
+        if (!ok || !builder)
+            log("nvn/vk: shader %s: inputs %#x not written by the vertex stage%s", s->hash.c_str(), unwritten,
+                ok ? " read (0, 0, 0, 1)" : ", left as they are");
     }
-    if (clamp_uniform_indices(code, next, nullptr)) code.swap(next);
+    if (clamp_uniform_indices(code, &next, nullptr)) code.swap(next);
     static const bool zero_outputs = [] {  // NX_ZERO_VS_OUTPUTS=0 turns it off
         const char* e = std::getenv("NX_ZERO_VS_OUTPUTS");
         return !(e && e[0] == '0');
@@ -695,61 +747,65 @@ void uniform_read_extents(const std::vector<uint32_t>& in, uint32_t (&extent)[64
         insts.push_back({i, in[i] & 0xffff, len});
         i += len;
     }
-    std::map<uint32_t, uint32_t> binding, set, stride, constant, pointee, struct_first, array_elem, var_type;
+    // Per id below the header's bound (see clamp_uniform_indices). ~0u: none.
+    const uint32_t ids = in[3];
+    auto id = [ids](uint32_t v) { return v < ids; };
+    std::vector<uint32_t> binding(ids, ~0u), set(ids), stride(ids, ~0u), constant(ids, ~0u), pointee(ids);
+    std::vector<uint32_t> struct_first(ids, ~0u), array_elem(ids, ~0u), var_type(ids, ~0u);
+    std::vector<uint8_t> has_constant(ids);  // a constant's value can be ~0u
     size_t first_function = in.size();
     for (const Inst& n : insts) {
         const uint32_t* w = &in[n.at];
-        if (n.op == OpDecorate && n.len >= 4 && w[2] == DecorationBinding) binding[w[1]] = w[3];
-        else if (n.op == OpDecorate && n.len >= 4 && w[2] == DecorationDescriptorSet) set[w[1]] = w[3];
-        else if (n.op == OpDecorate && n.len >= 4 && w[2] == DecorationArrayStride) stride[w[1]] = w[3];
-        else if (n.op == OpConstant && n.len == 4) constant[w[2]] = w[3];
-        else if (n.op == OpTypePointer && n.len == 4) pointee[w[1]] = w[3];
-        else if (n.op == OpTypeStruct && n.len >= 3) struct_first[w[1]] = w[2];
-        else if (n.op == OpTypeArray && n.len == 4) array_elem[w[1]] = w[2];
-        else if (n.op == OpVariable && n.len >= 4 && w[3] == StorageUniform) var_type[w[2]] = w[1];
+        if (n.op == OpDecorate && n.len >= 4 && w[2] == DecorationBinding) { if (id(w[1])) binding[w[1]] = w[3]; }
+        else if (n.op == OpDecorate && n.len >= 4 && w[2] == DecorationDescriptorSet) { if (id(w[1])) set[w[1]] = w[3]; }
+        else if (n.op == OpDecorate && n.len >= 4 && w[2] == DecorationArrayStride) { if (id(w[1])) stride[w[1]] = w[3]; }
+        else if (n.op == OpConstant && n.len == 4) { if (id(w[2])) constant[w[2]] = w[3], has_constant[w[2]] = 1; }
+        else if (n.op == OpTypePointer && n.len == 4) { if (id(w[1])) pointee[w[1]] = w[3]; }
+        else if (n.op == OpTypeStruct && n.len >= 3) { if (id(w[1])) struct_first[w[1]] = w[2]; }
+        else if (n.op == OpTypeArray && n.len == 4) { if (id(w[1])) array_elem[w[1]] = w[2]; }
+        else if (n.op == OpVariable && n.len >= 4 && w[3] == StorageUniform) { if (id(w[2])) var_type[w[2]] = w[1]; }
         else if (n.op == OpFunction) first_function = std::min(first_function, n.at);
     }
     // The blocks: set 0, binding < 64, struct whose member 0 is an array with a stride.
-    std::map<uint32_t, uint32_t> elem_bytes;  // variable -> its array's stride
-    for (auto& [var, ptr] : var_type) {
-        auto b = binding.find(var);
-        if (b == binding.end() || b->second >= 64 || set[var] != 0) continue;
-        auto st = struct_first.find(pointee[ptr]);
-        if (st == struct_first.end() || !array_elem.count(st->second)) continue;
-        auto sd = stride.find(st->second);
-        if (sd == stride.end() || !sd->second) continue;
-        elem_bytes[var] = sd->second;
+    std::vector<uint32_t> elem_bytes(ids);  // variable -> its array's stride (0: not a block)
+    for (uint32_t var = 0; var < ids; var++) {
+        const uint32_t ptr = var_type[var];
+        if (ptr == ~0u || binding[var] >= 64 || set[var] != 0) continue;
+        const uint32_t pointed = id(ptr) ? pointee[ptr] : 0;
+        const uint32_t first = id(pointed) ? struct_first[pointed] : ~0u;
+        if (first == ~0u || !id(first) || array_elem[first] == ~0u) continue;
+        if (stride[first] == ~0u || !stride[first]) continue;
+        elem_bytes[var] = stride[first];
     }
-    std::map<uint32_t, uint32_t> reach;  // variable -> bytes; UINT32_MAX: anywhere
+    std::vector<uint32_t> reach(ids);  // variable -> bytes; UINT32_MAX: anywhere; 0: never reached
     for (const Inst& n : insts) {
         if (n.at < first_function) continue;
         const uint32_t* w = &in[n.at];
         const bool chain = (n.op == OpAccessChain || n.op == OpInBoundsAccessChain) && n.len >= 4;
         for (uint32_t k = 1; k < n.len; k++) {
-            auto e = elem_bytes.find(w[k]);
-            if (e == elem_bytes.end()) continue;
+            if (!id(w[k]) || !elem_bytes[w[k]]) continue;
             uint32_t& r = reach[w[k]];
             if (!(chain && k == 3)) {  // any other use of the block (or a literal that equals its id): anywhere
                 r = UINT32_MAX;
                 continue;
             }
             // base, member 0, constant element index
-            auto member = n.len >= 5 ? constant.find(w[4]) : constant.end();
-            auto index = n.len >= 6 ? constant.find(w[5]) : constant.end();
-            if (member == constant.end() || member->second != 0 || index == constant.end() || index->second >= 4096) {
+            const bool member = n.len >= 5 && id(w[4]) && has_constant[w[4]] && constant[w[4]] == 0;
+            const bool index = n.len >= 6 && id(w[5]) && has_constant[w[5]] && constant[w[5]] < 4096;
+            if (!member || !index) {
                 r = UINT32_MAX;
                 continue;
             }
-            if (r != UINT32_MAX) r = std::max(r, (index->second + 1) * e->second);
+            if (r != UINT32_MAX) r = std::max(r, (constant[w[5]] + 1) * elem_bytes[w[k]]);
         }
     }
     uint64_t unknown = 0;  // bindings some variable reads anywhere (two variables may share a binding)
-    for (auto& [var, bytes] : elem_bytes) {
-        auto r = reach.find(var);
-        uint32_t b = binding[var];
+    for (uint32_t var = 0; var < ids; var++) {
+        if (!elem_bytes[var]) continue;
+        const uint32_t b = binding[var];
         // Never read: nothing beyond the data is needed (16 bytes). Read anywhere: unknown.
-        if (r != reach.end() && r->second == UINT32_MAX) unknown |= 1ull << b;
-        else extent[b] = std::max(extent[b], r == reach.end() ? 16u : r->second);
+        if (reach[var] == UINT32_MAX) unknown |= 1ull << b;
+        else extent[b] = std::max(extent[b], reach[var] ? reach[var] : 16u);
     }
     for (uint32_t b = 0; b < 64; b++)
         if (unknown >> b & 1) extent[b] = 0;
@@ -762,9 +818,8 @@ uint64_t dynamic_uniform_bindings(const ShaderInfo* s) {
     std::lock_guard lk(lock);
     auto it = cache.find(s);
     if (it != cache.end()) return it->second;
-    std::vector<uint32_t> unused;
     uint64_t mask = 0;
-    clamp_uniform_indices(s->spirv, unused, &mask);
+    clamp_uniform_indices(s->spirv, nullptr, &mask);
     return cache[s] = mask;
 }
 
@@ -778,21 +833,25 @@ uint64_t written_storage_bindings(const ShaderInfo* s) {
     std::lock_guard lk(lock);
     if (auto it = cache.find(s); it != cache.end()) return it->second;
     const std::vector<uint32_t>& in = s->spirv;
-    std::map<uint32_t, uint32_t> binding, base;  // variable -> binding; pointer -> the variable it points into
+    // Per id below the header's bound (see clamp_uniform_indices).
+    const uint32_t ids = in.size() >= 5 ? in[3] : 0;
+    auto id = [ids](uint32_t v) { return v < ids; };
+    std::vector<uint32_t> binding(ids, ~0u), base(ids);  // variable -> binding; pointer -> its variable (0: none)
     for (size_t i = 5; i < in.size();) {
         uint32_t len = in[i] >> 16, op = in[i] & 0xffff;
         if (!len || i + len > in.size()) break;
         const uint32_t* w = &in[i];
-        if (op == 71 && len >= 4 && w[2] == 33) binding[w[1]] = w[3];  // OpDecorate Binding
-        if (op == 59 && len >= 4) base[w[2]] = w[2];                    // OpVariable
-        if ((op == 65 || op == 66 || op == 67) && len >= 4 && base.count(w[3])) base[w[2]] = base[w[3]];
+        if (op == 71 && len >= 4 && w[2] == 33 && id(w[1])) binding[w[1]] = w[3];  // OpDecorate Binding
+        if (op == 59 && len >= 4 && id(w[2])) base[w[2]] = w[2];                    // OpVariable
+        if ((op == 65 || op == 66 || op == 67) && len >= 4 && id(w[2]) && id(w[3]) && base[w[3]])
+            base[w[2]] = base[w[3]];
         i += len;
     }
     uint64_t mask = 0;
     auto mark = [&](uint32_t ptr) {
-        auto b = base.find(ptr);
-        if (b == base.end()) mask = ~0ull;  // a pointer not traced to a variable: assume every binding is written
-        else if (binding.count(b->second) && binding[b->second] < 64) mask |= 1ull << binding[b->second];
+        const uint32_t var = id(ptr) ? base[ptr] : 0;
+        if (!var) mask = ~0ull;  // a pointer not traced to a variable: assume every binding is written
+        else if (binding[var] < 64) mask |= 1ull << binding[var];
     };
     for (size_t i = 5; i < in.size();) {
         uint32_t len = in[i] >> 16, op = in[i] & 0xffff;

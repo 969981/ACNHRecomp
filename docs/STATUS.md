@@ -211,8 +211,11 @@ largura (76% em 21:9), tanto em 1080 quanto em 1440. Em 16:9 a 1440 fica limpo. 
   janela) e na proporção (`video.aspect`, ou a da janela), ao vivo. As câmeras são as `sead::PerspectiveProjection`
   do jogo (vtable `main+0x4a65608`), ajustadas por um gancho de instrução no `doUpdateMatrix` (`main+37e5958`):
   aspecto mais largo (Hor+) ou campo vertical maior (Vert+). A UI fica em 16:9 no
-  meio; telas de menu de fundo cheio ganham faixas laterais (ou em cima e embaixo). Falta: ancorar a HUD nas bordas
-  (a raiz do layout `nn::ui2d`).
+  meio; telas de menu de fundo cheio ganham faixas laterais (ou em cima e embaixo). A HUD (relógio, minimapa, ícone
+  do carregamento) e o que fica na borda da tela 16:9 vão para as bordas da janela (#103); o recorte (scissor) só se abre até a
+  borda onde há um painel movido, e o teclado do jogo e o que está sobre um painel ficam no lugar (#121).
+  `NX_UW_LAYOUT=0` desliga, `NX_UW_LAYOUT_TRACE=1` registra o que foi movido, mantido e recortado, `NX_UW_KEEP=nomes`
+  mantém painéis pelo nome, `NX_UW_SCISSOR=all|none` muda o recorte. Falta: as dicas de botão de cada menu.
 - **Hardware fraco**: perfil (perf) da cena 3D: o reverb I3DL2 do áudio, renderizado na CPU (no console é o DSP),
   era a função mais cara do processo (~20% das amostras, um núcleo inteiro). `NX_AUDIO_REVERB=0` (presets `intel`,
   `lightest`, `performance`) o desliga: a thread de áudio cai de 26% para 11%. Próximos ganhos: o despacho de

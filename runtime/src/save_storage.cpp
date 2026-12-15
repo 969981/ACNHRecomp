@@ -110,11 +110,6 @@ bool find_acnh_save_root(const fs::path& d, fs::path* root, std::string* why) {
     return true;
 }
 
-bool non_empty_dir(const fs::path& d) {
-    std::error_code ec;
-    return is_dir(d) && !fs::is_empty(d, ec) && !ec;
-}
-
 namespace {
 
 fs::path old_dir(const std::string& data_root) { return user_dir(data_root) / "device_save.old"; }
@@ -301,15 +296,6 @@ bool copy_tree(const fs::path& src, const fs::path& dst, std::string* error) {
     return true;
 }
 
-bool copy_file_if_exists(const fs::path& src, const fs::path& dst, std::string* error) {
-    std::error_code ec;
-    if (!is_file(src)) return true;
-    fs::create_directories(dst.parent_path(), ec);
-    fs::copy_file(src, dst, fs::copy_options::overwrite_existing, ec);
-    if (ec) return set_err(error, "cannot copy " + path_utf8(src) + ": " + ec.message()), false;
-    return true;
-}
-
 std::string island_display_name(const fs::path& device_save) {
     fs::path land = device_save / "landname.dat";
     if (!is_file(land)) return std::string();
@@ -428,6 +414,24 @@ Save check_save(const fs::path& d) {
 
 bool sync_dir(const fs::path& d, std::string* error) { return sync_path(d, error); }
 
+bool write_whole(const fs::path& to, std::string_view data, std::string* error, bool sync, const char* suffix) {
+    fs::path tmp = to;
+    tmp += suffix;
+    std::error_code ec;
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        out.write(data.data(), std::streamsize(data.size()));
+        out.close();
+        if (!out) return fs::remove(tmp, ec), set_err(error, "cannot write " + path_utf8(tmp)), false;
+    }
+    if (sync && !sync_path(tmp, error)) return fs::remove(tmp, ec), false;
+    fs::rename(tmp, to, ec);  // replaces the old file, on Windows too
+    if (!ec) return true;
+    std::error_code e2;
+    fs::remove(tmp, e2);
+    return set_err(error, "cannot replace " + path_utf8(to) + ": " + ec.message()), false;
+}
+
 bool sync_tree(const fs::path& d, std::string* error) {
     std::map<fs::path, bool> all;
     if (!list_tree(d, all)) return set_err(error, "cannot read " + path_utf8(d)), false;
@@ -441,27 +445,11 @@ namespace {
 // Whole, or not at all. A save without its size file can be played: the game takes a large size then.
 void replace_size(const fs::path& from, const fs::path& to) {
     std::error_code ec;
-    const fs::path tmp = fs::path(to) += ".tmp";
-    fs::remove(tmp, ec);
     std::string text;
     const IniRead r = read_ini(from, text);  // "<size> <journal size>"
-    const bool none = r == IniRead::Missing;
-    bool ok = none;
-    if (r == IniRead::Ok) {
-        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-        out << text;
-        out.close();
-        ok = bool(out) && sync_path(tmp, nullptr);
-    }
-    if (ok && !none) {
-        fs::rename(tmp, to, ec);
-        ok = !ec;
-    }
-    if (none || !ok) fs::remove(to, ec);  // never another save's
-    if (!ok) {
-        fs::remove(tmp, ec);
-        log("save_storage: cannot copy %s: the game takes its largest size", path_utf8(from).c_str());
-    }
+    if (r == IniRead::Ok && write_whole(to, text, nullptr, true)) return;
+    fs::remove(to, ec);  // never another save's
+    if (r != IniRead::Missing) log("save_storage: cannot copy %s: the game takes its largest size", path_utf8(from).c_str());
 }
 
 }  // namespace

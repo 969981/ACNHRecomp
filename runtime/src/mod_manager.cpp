@@ -4,6 +4,7 @@
 #include <array>
 #include <cctype>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -11,12 +12,11 @@
 #include <sstream>
 
 #include "ini_file.h"
+#include "ini_key.h"
+#include "json.h"
 #include "save_log.h"
 #include "save_storage.h"
-
-#if defined(NX_HAVE_ZLIB)
-#include <zlib.h>
-#endif
+#include "zip.h"
 
 namespace fs = std::filesystem;
 
@@ -54,7 +54,12 @@ bool valid_id(const std::string& id) {
     return true;
 }
 
-bool is_managed(const std::string& id) { return id == "ptbr" || id == "speedfix60"; }
+bool is_managed(const std::string& id) { return id == "ptbr" || id == "speedfix60"; }  // bundled
+
+// A fan translation of the game's texts that the player installs, not the package: config.cpp layers it only with its
+// game language (vi: Tiếng Việt, over the Dutch texts), whatever game.mods says. A pack whose folder has its name
+// (vi/romfs/) is imported as it, over the one before.
+bool is_translation(const std::string& id) { return id == "vi"; }
 
 fs::path mods_root(const std::string& data_root) { return u8_path(data_root) / "mods"; }
 
@@ -71,9 +76,13 @@ bool ieq_exefs(const std::string& name) {
 }
 
 bool ieq_nookkit(const std::string& name) { return lower(name) == "nookkit"; }
+bool is_main_luau(const std::string& name) { return name == "main.luau"; }
 
 // Left in an imported mod's folder when its pack had ExeFS code, which is not imported: listed as such after.
 constexpr const char* kExefsMark = "exefs-not-imported.txt";
+
+// What Heaven Tool's mod manager knows of a mod it installed (InstalledMod), beside its files.
+constexpr const char* kMetadata = "metadata.json";
 
 // Wrapper folders allowed above a mod's romfs/: atmosphere/contents/<title id>/romfs is three.
 constexpr int kMaxWrappers = 3;
@@ -172,9 +181,16 @@ bool read_config(const std::string& data_root, std::string& text, std::string* e
     return set_err(error, "cannot read config.ini: it isn't changed"), false;
 }
 
-// `text`: read_config's.
+// Where a script's settings are, as mods.cpp setting_key
+std::string settings_section(const std::string& id) {
+    std::string section = "mod:" + id;
+    std::replace(section.begin(), section.end(), '.', '_');
+    return section;
+}
+
+// `text`: read_config's. With `from` and `to`, also renames that section
 bool write_game_mods_key(const std::string& data_root, const std::string& text, const std::string& value,
-                         std::string* error) {
+                         std::string* error, const std::string& from = {}, const std::string& to = {}) {
     fs::path path = config_path(data_root);
     std::error_code ec;
     fs::create_directories(path.parent_path(), ec);
@@ -194,8 +210,11 @@ bool write_game_mods_key(const std::string& data_root, const std::string& text, 
             size_t eq = line.find('=');
             if (eq == std::string::npos) continue;
             std::string k = trim(line.substr(0, eq)), v = trim(line.substr(eq + 1));
-            if (!section.empty() && k.find('.') == std::string::npos) k = section + "." + k;
+            bool legacy = false;
+            k = ini_full_key(section, k, &legacy);
             if (k == "game.mods") continue;
+            if (legacy && std::any_of(entries.begin(), entries.end(), [&](const auto& e) { return e.first == k; })) continue;
+            if (!from.empty() && k.compare(0, from.size() + 1, from + ".") == 0) k = to + k.substr(from.size());
             entries.emplace_back(k, v);
         }
     }
@@ -209,30 +228,20 @@ bool write_game_mods_key(const std::string& data_root, const std::string& text, 
     }
     if (sections.empty() && !value.empty()) sections.push_back("game");
 
-    fs::path tmp = u8_path(path_utf8(path) + ".tmp");
-    std::ofstream o(tmp, std::ios::trunc);
-    if (!o) return set_err(error, "cannot write config.ini"), false;
-    o << "# Project Dodo settings\n";
+    std::string o = "# Project Dodo settings\n";
     for (const std::string& s : sections) {
-        o << "\n[" << s << "]\n";
+        o += "\n[" + s + "]\n";
         for (const auto& [k, v] : entries)
-            if (k.compare(0, s.size() + 1, s + ".") == 0) o << k.substr(s.size() + 1) << " = " << v << "\n";
+            if (k.compare(0, s.size() + 1, s + ".") == 0) o += k.substr(s.size() + 1) + " = " + v + "\n";
     }
-    o.close();
-    if (!o) return set_err(error, "cannot write config.ini"), false;
-    fs::rename(tmp, path, ec);
-    if (ec) {
-        fs::remove(tmp, ec);
-        return set_err(error, "cannot replace config.ini: " + ec.message()), false;
-    }
-    return true;
+    return nx::save_storage::write_whole(path, o, error);
 }
 
 fs::path find_child(const fs::path& dir, bool (*named)(const std::string&)) {
     std::error_code ec;
     if (!fs::is_directory(dir, ec)) return {};
     for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
-        if (!it->is_directory(ec)) continue;
+        if (!(named == is_main_luau ? it->is_regular_file(ec) : it->is_directory(ec))) continue;
         if (named(path_utf8(it->path().filename()))) return it->path();
     }
     return {};
@@ -260,7 +269,7 @@ bool dir_has_exefs(const fs::path& dir) {
 
 enum class Found { None, One, Several };
 
-// The folder `named` (romfs/, NookKit/) in `path` itself or up to kMaxWrappers folders below it, the shallowest;
+// The folder (or main.luau) `named` (romfs/, NookKit/) in `path` itself or up to kMaxWrappers folders below it, the shallowest;
 // *pack_root is the folder that holds it.
 Found find_named_root(const fs::path& path, bool (*named)(const std::string&), fs::path* found, fs::path* pack_root) {
     if (named(path_utf8(path.filename()))) {
@@ -340,124 +349,10 @@ bool ends_with_zip(const std::string& s) {
     return s.size() >= 4 && lower(s.substr(s.size() - 4)) == ".zip";
 }
 
-// ---- zip (slim copy of saves.cpp helpers; launcher-safe) --------------------
-
-uint16_t rd16(const unsigned char* p) { return uint16_t(p[0] | p[1] << 8); }
-uint32_t rd32(const unsigned char* p) { return uint32_t(p[0] | p[1] << 8 | p[2] << 16) | uint32_t(p[3]) << 24; }
-
-uint32_t crc32_of(const std::string& data) {
-    static const auto tbl = [] {
-        std::array<uint32_t, 256> t{};
-        for (uint32_t i = 0; i < 256; ++i) {
-            uint32_t c = i;
-            for (int k = 0; k < 8; ++k) c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
-            t[i] = c;
-        }
-        return t;
-    }();
-    uint32_t c = 0xFFFFFFFFu;
-    for (unsigned char b : data) c = tbl[(c ^ b) & 0xFF] ^ (c >> 8);
-    return c ^ 0xFFFFFFFFu;
-}
-
-bool read_at(std::ifstream& f, uint64_t off, size_t size, std::string& out) {
-    out.resize(size);
-    f.clear();
-    f.seekg(std::streamoff(off));
-    if (size) f.read(out.data(), std::streamsize(size));
-    return bool(f);
-}
-
-struct ZipEntry {
-    std::string name;
-    uint16_t flags = 0, method = 0;
-    uint32_t crc = 0, csize = 0, usize = 0, offset = 0;
-};
-
-bool safe_zip_name(std::string& n) {
-    std::replace(n.begin(), n.end(), '\\', '/');
-    if (n.empty() || n[0] == '/' || n.find(':') != std::string::npos) return false;
-    size_t pos = 0;
-    while (pos <= n.size()) {
-        size_t slash = n.find('/', pos);
-        if (slash == std::string::npos) slash = n.size();
-        if (slash - pos == 2 && n.compare(pos, 2, "..") == 0) return false;
-        pos = slash + 1;
-    }
-    return true;
-}
-
-bool zip_list(const fs::path& zip, std::vector<ZipEntry>& out, std::string* error) {
-    std::ifstream f(zip, std::ios::binary);
-    if (!f) return set_err(error, "cannot open " + path_utf8(zip)), false;
-    f.seekg(0, std::ios::end);
-    uint64_t size = uint64_t(f.tellg());
-    if (size < 22) return set_err(error, "not a zip file"), false;
-    size_t tail = size_t(std::min<uint64_t>(size, 22 + 0xFFFF));
-    std::string buf;
-    if (!read_at(f, size - tail, tail, buf)) return set_err(error, "cannot read the zip file"), false;
-    const auto* b = reinterpret_cast<const unsigned char*>(buf.data());
-    size_t eocd = std::string::npos;
-    for (size_t i = tail - 22 + 1; i-- > 0;)
-        if (rd32(b + i) == 0x06054b50) {
-            eocd = i;
-            break;
-        }
-    if (eocd == std::string::npos) return set_err(error, "not a zip file"), false;
-    uint16_t count = rd16(b + eocd + 10);
-    uint32_t cd_size = rd32(b + eocd + 12), cd_off = rd32(b + eocd + 16);
-    if (count == 0xFFFF || cd_size == 0xFFFFFFFF || cd_off == 0xFFFFFFFF)
-        return set_err(error, "zip64 not supported"), false;
-    if (uint64_t(cd_off) + cd_size > size) return set_err(error, "damaged zip file"), false;
-    std::string cd;
-    if (!read_at(f, cd_off, cd_size, cd)) return set_err(error, "cannot read the zip file"), false;
-    const auto* c = reinterpret_cast<const unsigned char*>(cd.data());
-    size_t pos = 0;
-    for (uint16_t i = 0; i < count; ++i) {
-        if (pos + 46 > cd.size() || rd32(c + pos) != 0x02014b50) return set_err(error, "damaged zip file"), false;
-        ZipEntry e;
-        e.flags = rd16(c + pos + 8);
-        e.method = rd16(c + pos + 10);
-        e.crc = rd32(c + pos + 16);
-        e.csize = rd32(c + pos + 20);
-        e.usize = rd32(c + pos + 24);
-        size_t nlen = rd16(c + pos + 28), xlen = rd16(c + pos + 30), clen = rd16(c + pos + 32);
-        e.offset = rd32(c + pos + 42);
-        if (pos + 46 + nlen + xlen + clen > cd.size()) return set_err(error, "damaged zip file"), false;
-        e.name.assign(cd, pos + 46, nlen);
-        pos += 46 + nlen + xlen + clen;
-        if (!safe_zip_name(e.name)) return set_err(error, "unsafe path in zip: " + e.name), false;
-        if (!e.name.empty() && e.name.back() == '/') continue;
-        if (e.name.rfind("__MACOSX/", 0) == 0) continue;
-        out.push_back(std::move(e));
-    }
-    return true;
-}
-
-bool zip_inflate(const std::string& in, std::string& out, std::string* error) {
-#if defined(NX_HAVE_ZLIB)
-    z_stream z{};
-    if (inflateInit2(&z, -MAX_WBITS) != Z_OK) return set_err(error, "zlib failed"), false;
-    z.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(in.data()));
-    z.avail_in = uInt(in.size());
-    z.next_out = reinterpret_cast<Bytef*>(out.data());
-    z.avail_out = uInt(out.size());
-    int r = inflate(&z, Z_FINISH);
-    bool ok = r == Z_STREAM_END && z.total_out == out.size();
-    inflateEnd(&z);
-    if (!ok) set_err(error, "damaged zip file (inflate)");
-    return ok;
-#else
-    (void)in;
-    (void)out;
-    return set_err(error, "deflated zip needs zlib; use an uncompressed zip or a folder"), false;
-#endif
-}
-
 // The shortest path prefix ending at .../<named>/ (case-insensitive), at most kMaxWrappers folders deep.
-Found zip_find_prefix(const std::vector<ZipEntry>& entries, bool (*named)(const std::string&), std::string* prefix) {
+Found zip_find_prefix(const std::vector<zip::Entry>& entries, bool (*named)(const std::string&), std::string* prefix) {
     std::set<std::string> prefixes;
-    for (const ZipEntry& e : entries) {
+    for (const zip::Entry& e : entries) {
         const std::string& n = e.name;
         size_t start = 0;
         for (int depth = 0; depth <= kMaxWrappers; ++depth) {
@@ -482,36 +377,43 @@ Found zip_find_prefix(const std::vector<ZipEntry>& entries, bool (*named)(const 
     return Found::One;
 }
 
+// The path prefix of the script mod in the zip: the folder of the shallowest main.luau, as zip_find_prefix.
+Found zip_find_script(const std::vector<zip::Entry>& entries, std::string* prefix) {
+    Found found = Found::None;
+    std::ptrdiff_t depth = kMaxWrappers + 1;
+    for (const zip::Entry& e : entries) {
+        const size_t slash = e.name.rfind('/');
+        const std::string folder = slash == std::string::npos ? std::string() : e.name.substr(0, slash + 1);
+        const auto d = std::count(folder.begin(), folder.end(), '/');
+        if (!is_main_luau(e.name.substr(folder.size())) || d > depth || d > kMaxWrappers) continue;
+        found = found != Found::None && d == depth ? Found::Several : Found::One;
+        depth = d;
+        *prefix = folder;
+    }
+    return found;
+}
+
+// The name of the folder that holds a zip's romfs/ ("vi" for "x/vi/romfs/"), "" when romfs/ is at the zip's root.
+std::string pack_folder(const std::string& prefix) {
+    std::string p = prefix.substr(0, prefix.size() - std::min<size_t>(prefix.size(), 6));  // without "romfs/"
+    if (p.empty()) return {};
+    p.pop_back();  // its '/'
+    return p.substr(p.rfind('/') + 1);
+}
+
 // The files of the pack around `prefix` (the folder that holds romfs/), relative to it.
-std::vector<std::string> zip_pack_files(const std::vector<ZipEntry>& entries, const std::string& prefix) {
+std::vector<std::string> zip_pack_files(const std::vector<zip::Entry>& entries, const std::string& prefix) {
     size_t slash = prefix.size() >= 2 ? prefix.rfind('/', prefix.size() - 2) : std::string::npos;
     std::string pack = slash == std::string::npos ? std::string() : prefix.substr(0, slash + 1);
     std::vector<std::string> out;
-    for (const ZipEntry& e : entries)
+    for (const zip::Entry& e : entries)
         if (e.name.compare(0, pack.size(), pack) == 0) out.push_back(e.name.substr(pack.size()));
     return out;
 }
 
-bool zip_read(std::ifstream& f, const ZipEntry& e, uint64_t& total, std::string& plain, std::string* error) {
-    if (e.flags & 1) return set_err(error, "encrypted zip entries are not supported"), false;
-    if (e.method != 0 && e.method != 8) return set_err(error, "unsupported zip compression in " + e.name), false;
-    total += e.usize;
-    if (total > kMaxZipBytes) return set_err(error, "zip too large for a mod"), false;
-    std::string head, data;
-    if (!read_at(f, e.offset, 30, head) || rd32(reinterpret_cast<const unsigned char*>(head.data())) != 0x04034b50)
-        return set_err(error, "damaged zip file"), false;
-    const auto* h = reinterpret_cast<const unsigned char*>(head.data());
-    uint64_t at = uint64_t(e.offset) + 30 + rd16(h + 26) + rd16(h + 28);
-    if (!read_at(f, at, e.csize, data)) return set_err(error, "damaged zip file"), false;
-    if (e.method == 0) {
-        if (e.csize != e.usize) return set_err(error, "damaged zip file"), false;
-        plain.swap(data);
-    } else {
-        plain.assign(e.usize, '\0');
-        if (!zip_inflate(data, plain, error)) return false;
-    }
-    if (crc32_of(plain) != e.crc) return set_err(error, "damaged zip file (CRC mismatch in " + e.name + ")"), false;
-    return true;
+std::string read_file(const fs::path& p) {
+    std::ifstream f(p, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(f), {});
 }
 
 bool write_file(const fs::path& out, const std::string& data, std::string* error) {
@@ -524,18 +426,39 @@ bool write_file(const fs::path& out, const std::string& data, std::string* error
     return true;
 }
 
-bool zip_extract_prefix(const fs::path& zip, const std::vector<ZipEntry>& entries, const std::string& prefix,
-                        const fs::path& dest, std::string* error) {
+// Of a script mod's files (relative to main.luau's folder), those that are imported.
+bool is_script_file(const std::string& rel) {
+    const std::string l = lower(rel);
+    return l == kMetadata || l.rfind("romfs/", 0) == 0 || (l.size() > 5 && l.compare(l.size() - 5, 5, ".luau") == 0);
+}
+
+bool zip_extract_prefix(const fs::path& zip, const std::vector<zip::Entry>& entries, const std::string& prefix,
+                        const fs::path& dest, std::string* error, bool (*wanted)(const std::string&) = nullptr) {
     std::ifstream f(zip, std::ios::binary);
     if (!f) return set_err(error, "cannot open " + path_utf8(zip)), false;
     uint64_t total = 0;
     std::string plain;
-    for (const ZipEntry& e : entries) {
+    for (const zip::Entry& e : entries) {
         if (e.name.compare(0, prefix.size(), prefix) != 0) continue;
-        if (!zip_read(f, e, total, plain, error) || !write_file(dest / u8_path(e.name.substr(prefix.size())), plain, error))
+        if (wanted && !wanted(e.name.substr(prefix.size()))) continue;
+        if (!zip::read(f, e, total, kMaxZipBytes, plain, error) || !write_file(dest / u8_path(e.name.substr(prefix.size())), plain, error))
             return false;
     }
     return true;
+}
+
+// The metadata beside what `prefix` is (romfs/, NookKit/), when there is any.
+bool zip_extract_metadata(const fs::path& zip, const std::vector<zip::Entry>& entries, const std::string& prefix,
+                          const fs::path& staging, std::string* error) {
+    const size_t slash = prefix.size() >= 2 ? prefix.rfind('/', prefix.size() - 2) : std::string::npos;
+    const std::string pack = slash == std::string::npos ? std::string() : prefix.substr(0, slash + 1);
+    return zip_extract_prefix(zip, entries, pack, staging, error, [](const std::string& rel) { return lower(rel) == kMetadata; });
+}
+
+bool copy_metadata(const fs::path& pack, const fs::path& staging, std::string* error) {
+    std::error_code ec;
+    const fs::path file = pack / kMetadata;
+    return !fs::is_regular_file(file, ec) || write_file(staging / kMetadata, read_file(file), error);
 }
 
 // Loose NookKit patches, (file name, JSON), into staging/romfs/NookKit/<kind>/.
@@ -558,7 +481,7 @@ bool write_loose_json(const fs::path& staging, const std::vector<std::pair<std::
 template <typename Fill>
 bool install_staged(const std::string& data_root, const std::string& want, std::string* out_id, std::string* error,
                     Fill fill) {
-    std::string id = unique_mod_id(data_root, want);
+    std::string id = is_translation(want) ? want : unique_mod_id(data_root, want);
     fs::path dst = mods_root(data_root) / u8_path(id);
     fs::path staging = mods_root(data_root) / u8_path(id + ".new");
     std::error_code ec;
@@ -579,16 +502,20 @@ bool install_staged(const std::string& data_root, const std::string& want, std::
     return true;
 }
 
-std::string read_file(const fs::path& p) {
-    std::ifstream f(p, std::ios::binary);
-    return std::string(std::istreambuf_iterator<char>(f), {});
-}
-
-// A folder: its romfs/ (up to kMaxWrappers folders down); else its NookKit/ (taken as romfs/NookKit/); else the
+// A folder: the script mod in it, with main.luau; else its romfs/ (up to kMaxWrappers folders down); else its NookKit/ (taken as romfs/NookKit/); else the
 // NookKit patches (*.json) in it.
 bool import_from_folder(const std::string& data_root, const fs::path& src, std::string* out_id, bool* had_exefs,
                         std::string* error) {
     fs::path found, pack;
+    Found script = find_named_root(src, is_main_luau, &found, &pack);
+    if (script == Found::Several) return set_err(error, "several main.luau found; pick one mod folder"), false;
+    if (script == Found::One)
+        return install_staged(data_root, stem_of(pack), out_id, error, [&](const fs::path& staging) {
+            for (const std::string& rel : files_under(pack))
+                if (is_script_file(rel) && !write_file(staging / u8_path(rel), read_file(pack / u8_path(rel)), error))
+                    return false;
+            return true;
+        });
     Found romfs = find_named_root(src, ieq_romfs, &found, &pack);
     if (romfs == Found::Several) return set_err(error, "several romfs/ folders found; pick one mod folder"), false;
     if (romfs == Found::One) {
@@ -596,20 +523,22 @@ bool import_from_folder(const std::string& data_root, const fs::path& src, std::
         std::string want = stem_of(pack);
         // atmosphere/contents/<title id>/romfs: named after the folder picked, not the title id
         bool title_id = want.size() == 16 && std::all_of(want.begin(), want.end(), [](char c) { return std::isxdigit(uint8_t(c)); });
-        if (ieq_romfs(want) || pack.empty() || title_id) want = stem_of(src);
+        if (is_translation(lower(want))) want = lower(want);
+        else if (ieq_romfs(want) || pack.empty() || title_id) want = stem_of(src);
         return install_staged(data_root, want, out_id, error,
-                              [&](const fs::path& staging) { return copy_tree(found, staging / "romfs", error); });
+                              [&](const fs::path& staging) { return copy_tree(found, staging / "romfs", error) && copy_metadata(pack, staging, error); });
     }
     Found nookkit = find_named_root(src, ieq_nookkit, &found, &pack);
     if (nookkit == Found::Several) return set_err(error, "several NookKit/ folders found; pick one mod folder"), false;
     if (nookkit == Found::One)
         return install_staged(data_root, stem_of(pack.empty() ? src : pack), out_id, error, [&](const fs::path& staging) {
-            return copy_tree(found, staging / "romfs" / "NookKit", error);
+            return copy_tree(found, staging / "romfs" / "NookKit", error) && copy_metadata(pack, staging, error);
         });
     std::vector<std::pair<std::string, std::string>> jsons;
     std::error_code ec;
     for (fs::directory_iterator it(src, ec), end; !ec && it != end; it.increment(ec))
-        if (it->is_regular_file(ec) && ends_with_json(path_utf8(it->path().filename())))
+        if (it->is_regular_file(ec) && ends_with_json(path_utf8(it->path().filename())) &&
+            lower(path_utf8(it->path().filename())) != kMetadata)
             jsons.emplace_back(path_utf8(it->path().filename()), read_file(it->path()));
     if (jsons.empty()) return set_err(error, "no romfs/ folder found"), false;
     std::sort(jsons.begin(), jsons.end());
@@ -617,12 +546,18 @@ bool import_from_folder(const std::string& data_root, const fs::path& src, std::
                           [&](const fs::path& staging) { return write_loose_json(staging, jsons, error); });
 }
 
-// A zip: as a folder (romfs/, else NookKit/, else its *.json files).
+// A zip: as a folder (main.luau, else romfs/, else NookKit/, else its *.json files).
 bool import_from_zip(const std::string& data_root, const fs::path& zip, std::string* out_id, bool* had_exefs,
                      std::string* error) {
-    std::vector<ZipEntry> entries;
-    if (!zip_list(zip, entries, error)) return false;
+    std::vector<zip::Entry> entries;
+    if (!zip::list(zip, entries, error)) return false;
     std::string prefix;
+    Found script = zip_find_script(entries, &prefix);
+    if (script == Found::Several) return set_err(error, "several main.luau in the zip; it must hold one mod"), false;
+    if (script == Found::One)
+        return install_staged(data_root, stem_of(zip), out_id, error, [&](const fs::path& staging) {
+            return zip_extract_prefix(zip, entries, prefix, staging, error, is_script_file);
+        });
     Found romfs = zip_find_prefix(entries, ieq_romfs, &prefix);
     if (romfs == Found::Several) return set_err(error, "several romfs/ folders in the zip; it must hold one mod"), false;
     if (romfs == Found::One) {
@@ -633,28 +568,76 @@ bool import_from_zip(const std::string& data_root, const fs::path& zip, std::str
                 return f.find('/') != std::string::npos && (ieq_exefs(top) || top == "skyline" || top == "atmosphere");
             }) && !exefs_is_nookkit(files);
         }
-        return install_staged(data_root, stem_of(zip), out_id, error, [&](const fs::path& staging) {
-            return zip_extract_prefix(zip, entries, prefix, staging / "romfs", error);
+        // vi/romfs/...: the translation, whatever the zip is called
+        const std::string name = lower(pack_folder(prefix)), want = is_translation(name) ? name : stem_of(zip);
+        return install_staged(data_root, want, out_id, error, [&](const fs::path& staging) {
+            return zip_extract_prefix(zip, entries, prefix, staging / "romfs", error) &&
+                   zip_extract_metadata(zip, entries, prefix, staging, error);
         });
     }
     Found nookkit = zip_find_prefix(entries, ieq_nookkit, &prefix);
     if (nookkit == Found::Several) return set_err(error, "several NookKit/ folders in the zip; it must hold one mod"), false;
     if (nookkit == Found::One)
         return install_staged(data_root, stem_of(zip), out_id, error, [&](const fs::path& staging) {
-            return zip_extract_prefix(zip, entries, prefix, staging / "romfs" / "NookKit", error);
+            return zip_extract_prefix(zip, entries, prefix, staging / "romfs" / "NookKit", error) &&
+                   zip_extract_metadata(zip, entries, prefix, staging, error);
         });
     std::ifstream f(zip, std::ios::binary);
     uint64_t total = 0;
     std::vector<std::pair<std::string, std::string>> jsons;
-    for (const ZipEntry& e : entries) {
-        if (!ends_with_json(e.name)) continue;
+    for (const zip::Entry& e : entries) {
+        if (!ends_with_json(e.name) || lower(e.name.substr(e.name.rfind('/') + 1)) == kMetadata) continue;
         std::string plain;
-        if (!zip_read(f, e, total, plain, error)) return false;
+        if (!zip::read(f, e, total, kMaxZipBytes, plain, error)) return false;
         jsons.emplace_back(e.name.substr(e.name.rfind('/') + 1), std::move(plain));
     }
     if (jsons.empty()) return set_err(error, "no romfs/ folder in the zip"), false;
     return install_staged(data_root, stem_of(zip), out_id, error,
                           [&](const fs::path& staging) { return write_loose_json(staging, jsons, error); });
+}
+
+void read_metadata(const fs::path& dir, ModInfo& m) {
+    const std::string text = read_file(dir / kMetadata);
+    json::Parser parser{text};
+    if (text.starts_with("\xEF\xBB\xBF")) parser.i = 3;
+    json::Json root;
+    if (!parser.value(root)) return;
+    const auto of = [](const json::Json* v) { return v && v->kind == json::Json::String ? trim(v->str) : std::string(); };
+    m.name = of(root.get("Name")), m.author = of(root.get("Author")), m.version = of(root.get("Version"));
+    if (!m.version.empty() && std::isdigit(uint8_t(m.version[0]))) m.version = "v" + m.version;
+    m.category = of(root.get("Category"));
+    if (const std::string sub = of(root.get("Subcategory")); !sub.empty()) m.category += (m.category.empty() ? "" : " / ") + sub;
+    if (const std::string url = of(root.get("ProfileUrl")); url.starts_with("https://")) m.url = url;
+    if (const json::Json* tags = root.get("Tags"))
+        for (const json::Json& tag : tags->arr)
+            if (std::string t = of(&tag); !t.empty()) m.tags.push_back(std::move(t));
+}
+
+// A script's first comment, and what it told when it last ran (mods.cpp write_loaded)
+void read_luau(const fs::path& dir, ModInfo& m) {
+    std::ifstream script(dir / "main.luau");
+    for (std::string line; std::getline(script, line) && line.rfind("--", 0) == 0 && line.rfind("--[", 0) != 0;)
+        if (line.rfind("--!", 0) != 0) m.about += (m.about.empty() ? "" : " ") + trim(line.substr(2));
+
+    const std::string section = settings_section(m.id) + ".";
+    std::ifstream loaded(dir / ".modkit");
+    for (std::string line; std::getline(loaded, line);) {
+        std::vector<std::string> f;
+        std::istringstream fields(line + '\t');
+        for (std::string t; std::getline(fields, t, '\t');) f.push_back(t);
+        if (f.size() == 2 && f[0] == "failed") m.failed = f[1];
+        if (f.size() < 5) continue;
+        ModSetting s{f[0], section + f[1], f[2], f[3], f[4]};
+        if (s.kind == "number") {
+            if (f.size() != 8) continue;
+            s.min = std::strtod(f[5].c_str(), nullptr), s.max = std::strtod(f[6].c_str(), nullptr);
+            s.step = std::strtod(f[7].c_str(), nullptr);
+            if (!(s.step > 0 && s.max >= s.min)) continue;
+        } else if (s.kind == "choice") {
+            s.options.assign(f.begin() + 5, f.end());
+        }
+        m.settings.push_back(std::move(s));
+    }
 }
 
 }  // namespace
@@ -673,10 +656,14 @@ std::vector<ModInfo> list_mods(const std::string& data_root) {
         std::string id = path_utf8(it->path().filename());
         if (!valid_id(id) || (id.size() > 4 && id.compare(id.size() - 4, 4, ".new") == 0)) continue;
         fs::path romfs = find_romfs_child(it->path());
-        if (romfs.empty()) continue;
         ModInfo m;
+        m.has_luau = !find_child(it->path(), is_main_luau).empty();
+        if (romfs.empty() && !m.has_luau) continue;
         m.id = id;
-        m.enabled = enabled_set.count(id) != 0;
+        read_metadata(it->path(), m);
+        if (m.has_luau) read_luau(it->path(), m);
+        m.translation = is_translation(id);
+        m.enabled = enabled_set.count(id) != 0 && !m.translation;
         m.managed = is_managed(id);
         // Bundled mods ship their ExeFS for the console; ACNHRecomp has it built in (speedfix60: the recompiled
         // variant), so nothing of theirs is unsupported.
@@ -699,7 +686,7 @@ std::vector<ModInfo> list_mods(const std::string& data_root) {
     std::set<std::string> placed;
     for (const std::string& id : enabled) {
         auto it = std::find_if(out.begin(), out.end(), [&](const ModInfo& m) { return m.id == id; });
-        if (it != out.end()) {
+        if (it != out.end() && it->enabled) {
             ordered.push_back(*it);
             placed.insert(id);
         }
@@ -728,6 +715,7 @@ bool set_enabled(const std::string& data_root, const std::string& id, bool on, s
     // from before names were kept free of them: "a,b" in game.mods would turn on the mods "a" and "b" instead
     if (on && id.find_first_of(",\r\n") != std::string::npos)
         return set_err(error, "this mod's name has a comma or a line break: rename it first"), false;
+    if (on && is_translation(id)) return set_err(error, "a translation is used with its game language"), false;
     std::string text;
     if (!read_config(data_root, text, error)) return false;
     std::vector<std::string> cur = enabled_in(text);
@@ -776,7 +764,14 @@ bool import_mod(const std::string& data_root, const std::string& source_path, st
         std::ofstream(mods_root(data_root) / u8_path(id) / kExefsMark)
             << "The pack this mod came from had ExeFS or Skyline code, which Project Dodo does not run: only its RomFS "
                "was imported.\n";
-    if (!set_enabled(data_root, id, true, error)) return false;
+    // A script waits for the player to turn it on; a translation goes with its language, not with game.mods
+    const bool script = !find_child(mods_root(data_root) / u8_path(id), is_main_luau).empty();
+    if (is_translation(id)) {
+        const std::vector<std::string> listed = read_enabled(data_root);
+        if (std::find(listed.begin(), listed.end(), id) != listed.end()) set_enabled(data_root, id, false, nullptr);
+    } else if (!script && !set_enabled(data_root, id, true, error)) {
+        return false;
+    }
     if (out_id) *out_id = id;
     return true;
 }
@@ -826,10 +821,9 @@ bool rename_mod(const std::string& data_root, const std::string& id, const std::
     if (ec) return set_err(error, "cannot rename the mod folder: " + ec.message()), false;
     std::vector<std::string> enabled = enabled_in(text);
     auto it = std::find(enabled.begin(), enabled.end(), id);
-    if (it != enabled.end()) {
-        *it = to;
-        if (!write_enabled(data_root, text, enabled, error)) return false;
-    }
+    if (it != enabled.end() && is_translation(to)) enabled.erase(it);  // it goes with its language now
+    else if (it != enabled.end()) *it = to;
+    if (!write_game_mods_key(data_root, text, join_mods(enabled), error, settings_section(id), settings_section(to))) return false;
     log("mod_manager: renamed %s to %s", id.c_str(), to.c_str());
     return true;
 }

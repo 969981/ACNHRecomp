@@ -1,6 +1,7 @@
 // The replay's state commands (split from nvn_draw.cpp): binds, viewports, uniform updates, counters; draws and
 // dispatches go back to nvn_draw.cpp.
 #include <algorithm>
+#include <cstddef>
 #include <cstdlib>
 #include <cstring>
 
@@ -10,6 +11,50 @@
 namespace nx::nvn {
 
 using namespace replay;
+
+namespace {
+
+// Whether a state command binds what is bound already. The game binds each draw's vertex layout, textures and
+// fixed-function state again whether or not they change; such a bind leaves the draws' resolution as it was (on the
+// island at 120 fps about 250 of the 550 draws a frame that missed the fast path missed it for such binds only).
+bool binds_bound(const State& s, const Cmd& c, const CmdList& list) {
+    auto same = [&](const void* now, size_t size) {
+        return c.blob < list.blobs.size() && list.blobs[c.blob].size() >= size &&
+               std::memcmp(list.blobs[c.blob].data(), now, size) == 0;
+    };
+    switch (c.op) {
+        case Cmd::BindProgram: return s.program == c.a[0];
+        case Cmd::BindTexture:
+            return c.i[0] >= 0 && c.i[0] < kStages && c.i[1] >= 0 && c.i[1] < 32 && s.textures[c.i[0]][c.i[1]] == c.a[0];
+        case Cmd::BindVertexAttribs:
+            return s.attribs.size() == c.n && (c.n == 0 || same(s.attribs.data(), c.n * sizeof(VertexAttrib)));
+        case Cmd::BindVertexStreams:
+            return s.streams.size() == c.n && (c.n == 0 || same(s.streams.data(), c.n * sizeof(VertexStream)));
+        case Cmd::BindBlendState: {
+            uint32_t target = 8;
+            if (c.blob < list.blobs.size() && list.blobs[c.blob].size() >= sizeof(BlendTarget))
+                std::memcpy(&target, list.blobs[c.blob].data() + offsetof(BlendTarget, target), sizeof target);
+            return target < 8 && same(&s.blend[target], sizeof(BlendTarget));
+        }
+        case Cmd::BindColorState: return same(&s.color, sizeof s.color);
+        case Cmd::BindChannelMaskState: return same(&s.mask, sizeof s.mask);
+        case Cmd::BindDepthStencilState: return same(&s.depth, sizeof s.depth);
+        case Cmd::BindPolygonState: return same(&s.polygon, sizeof s.polygon);
+        case Cmd::SetBlendColor: return std::memcmp(s.blend_color, c.f, sizeof s.blend_color) == 0;
+        case Cmd::SetDepthRange: {
+            const float now[2] = {s.depth_near, s.depth_far};
+            return std::memcmp(now, c.f, sizeof now) == 0;
+        }
+        case Cmd::SetPolygonOffsetClamp: {
+            const float now[3] = {s.polygon_offset.factor, s.polygon_offset.units, s.polygon_offset.clamp};
+            return std::memcmp(now, c.f, sizeof now) == 0;
+        }
+        case Cmd::SetDepthClamp: return s.depth_clamp == (c.n != 0);
+        default: return false;
+    }
+}
+
+}  // namespace
 
 void draw_command(VkCommandBuffer cb, const Cmd& c, const CmdList& list, const Targets& targets) {
     State& s = (*g_state);
@@ -26,6 +71,21 @@ void draw_command(VkCommandBuffer cb, const Cmd& c, const CmdList& list, const T
         case Cmd::BindDeferred:
             if (c.mask <= 1) (*g_state_gen)++;  // textures, images (2, 3: uniform and storage buffers)
             break;
+        case Cmd::BindProgram:
+        case Cmd::BindTexture:
+        case Cmd::BindVertexAttribs:
+        case Cmd::BindVertexStreams:
+        case Cmd::BindBlendState:
+        case Cmd::BindColorState:
+        case Cmd::BindChannelMaskState:
+        case Cmd::BindDepthStencilState:
+        case Cmd::BindPolygonState:
+        case Cmd::SetBlendColor:
+        case Cmd::SetDepthRange:
+        case Cmd::SetPolygonOffsetClamp:
+        case Cmd::SetDepthClamp:
+            if (binds_bound(s, c, list)) break;
+            [[fallthrough]];
         default: (*g_state_gen)++, draw_merge_flush(); break;
     }
     auto blob = [&](size_t size) -> const uint8_t* {
@@ -40,7 +100,7 @@ void draw_command(VkCommandBuffer cb, const Cmd& c, const CmdList& list, const T
             if (c.i[0] >= 0 && c.i[0] < kStages && c.i[1] >= 0 && c.i[1] < 16) s.images[c.i[0]][c.i[1]] = c.a[0];
             break;
         case Cmd::DispatchCompute: dispatch_call(cb, c); break;
-        case Cmd::SetRenderEnable: s.render_enable = c.n != 0; break;
+        case Cmd::SetRenderEnable: s.render_enable = c.a[0] ? render_condition(c) : c.n != 0; break;
         case Cmd::SetScissor:
             std::memcpy(s.scissor, c.i, sizeof s.scissor), s.has_scissor = true;
             break;
@@ -134,15 +194,17 @@ void draw_command(VkCommandBuffer cb, const Cmd& c, const CmdList& list, const T
                 }
             break;
         }
-        case Cmd::ReportCounter: {  // {value, timestamp}: the work before it is done when the replay gets here
+        case Cmd::ReportCounter: {  // the work before it is done when the replay gets here
             static uint64_t reports = 0, types_seen = 0;
             if (c.n < 64 && !(types_seen >> c.n & 1)) types_seen |= 1ull << c.n, log("nvn: first counter report of type %u", c.n);
             if (uint8_t* p = const_cast<uint8_t*>(guest_bytes(c.a[0]))) {
                 // NX_FAKE_GPU_TIME=1: every report of a submit carries the submit's start (a GPU with no cost):
                 // the game picks its present interval from the timings it measures (bisecting its 30 fps mode).
                 static const bool fake = std::getenv("NX_FAKE_GPU_TIME") != nullptr;
-                uint64_t v[2] = {++reports, fake ? submit_start_ns() : plat::monotonic_ns()};
-                std::memcpy(p, v, sizeof v);
+                // The timestamps (types 0 and 0x10) carry a counter of 0: the driver's semaphore payload (sdk+4ee220).
+                uint64_t counter = c.n == 0 || c.n == 0x10 ? 0 : ++reports;
+                CounterData v{.counter = counter, .timestamp = fake ? submit_start_ns() : plat::monotonic_ns()};
+                std::memcpy(p, &v, sizeof v);
                 dedup_invalidate(p, sizeof v);
                 written_cpu_write(p, sizeof v);
             }

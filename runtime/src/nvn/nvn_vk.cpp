@@ -71,6 +71,9 @@ VkColorSpaceKHR g_sc_color_space = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
 VkSemaphore g_acquired = VK_NULL_HANDLE, g_rendered = VK_NULL_HANDLE;
 VkBool32 g_depth_clip_control = VK_FALSE;
 VkBool32 g_fragment_interlock = VK_FALSE;  // fragmentShaderPixelInterlock (vk_fragment_interlock)
+bool g_pipeline_libraries = false;         // vk_pipeline_libraries
+bool g_cache_control = false;              // vk_cache_control
+bool g_object_motion = false;              // vk_object_motion
 bool g_dynamic_rendering = true;  // vkCmdBeginRendering usable (core 1.3 or VK_KHR_dynamic_rendering)
 // Intel's Windows driver of the 101.2xxx branch and older (Gen9, Skylake to Comet Lake: HD 530/620/630): it crashed in
 // its dynamic rendering (vk_intel_windows_legacy, nvn_renderpass.cpp).
@@ -97,7 +100,6 @@ VkBuffer g_upload = VK_NULL_HANDLE;
 VkDeviceMemory g_upload_memory = VK_NULL_HANDLE;
 uint8_t* g_upload_ptr = nullptr;
 uint64_t g_upload_size = 0, g_upload_used = 0;
-void make_upload_buffer(uint64_t size);
 
 // Commands the Hades bridge intercepts are not in the generated table: ours are loaded here.
 PFN_vkEnumerateInstanceExtensionProperties p_enum_instance_ext = nullptr;
@@ -179,9 +181,15 @@ bool has_extension(const std::vector<VkExtensionProperties>& list, const char* n
 void* g_gipa = nullptr;  // vkGetInstanceProcAddr, for surfaces made later (make_surface)
 bool make_surface();
 
-bool init() {
-    if (g_ready || g_failed) return g_ready;
-    g_failed = true;  // until everything below succeeds
+// Temporal AA's Vulkan extensions (temporal_vk_extensions): the instance's when it is made, the device's in init.
+std::vector<std::string> taa_instance, taa_device;
+
+// The loader, the instance and the GPU (NX_GPU): all the pipeline builder's stamp needs (vk_pick_gpu), before the
+// device, its pipeline cache and DLSS are made. Once.
+bool open_gpu() {
+    static int state = 0;  // 0 not tried, 1 open, 2 failed
+    if (state) return state == 1;
+    state = 2;
     auto gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(plat::vulkan_get_instance_proc_addr());
     if (!gipa) {
         log("nvn/vk: no Vulkan loader");
@@ -211,7 +219,6 @@ bool init() {
         ici.flags |= 0x00000001;  // VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR
     }
     // Temporal AA's (video.temporal = dlaa: NGX's), where the loader has them; the device's are added below.
-    static std::vector<std::string> taa_instance, taa_device;
     temporal_vk_extensions(taa_instance, taa_device);
     for (const std::string& e : taa_instance)
         if (has_extension(iext, e.c_str()) && std::find_if(exts.begin(), exts.end(), [&](const char* x) {
@@ -251,6 +258,17 @@ bool init() {
         plat::request_performance_profile();
 
     g_gipa = reinterpret_cast<void*>(gipa);
+    state = 1;
+    return true;
+}
+
+bool init() {
+    if (g_ready || g_failed) return g_ready;
+    g_failed = true;  // until everything below succeeds
+    if (!open_gpu()) return false;
+    VkPhysicalDeviceProperties props{};
+    p_vkGetPhysicalDeviceProperties(g_physical, &props);
+    uint32_t n = 0;
     if (!make_surface()) return false;
 
     p_vkGetPhysicalDeviceQueueFamilyProperties(g_physical, &n, nullptr);
@@ -404,7 +422,32 @@ bool init() {
             *tail = &frob2, tail = &frob2.pNext;
         }
     }
+    // Pipelines linked from their stages' libraries (nvn_pipeline.cpp). NX_PIPE_LINK=0/1; on by default on NVIDIA on
+    // Windows, the one driver it was measured on.
+    VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT fgpl{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT};
+    {
+        const char* e = std::getenv("NX_PIPE_LINK");
+#ifdef _WIN32
+        const bool want = e ? e[0] == '1' : dprops.vendorID == 0x10de;
+#else
+        const bool want = e && e[0] == '1';
+#endif
+        if (want && has_extension(dext, VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME) &&
+            has_extension(dext, VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME)) {
+            VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT lp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_PROPERTIES_EXT};
+            VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+            p2.pNext = &lp;
+            p_vkGetPhysicalDeviceProperties2(g_physical, &p2);
+            if (lp.graphicsPipelineLibraryFastLinking) {
+                dexts.push_back(VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME);
+                dexts.push_back(VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME);
+                *tail = &fgpl, tail = &fgpl.pNext;
+            }
+        }
+    }
     p_vkGetPhysicalDeviceFeatures2(g_physical, &features);
+    g_pipeline_libraries = fgpl.graphicsPipelineLibrary == VK_TRUE;
+    g_cache_control = api >= VK_API_VERSION_1_3 && f13.pipelineCreationCacheControl;  // enabled with the rest of f13
     frob2.robustImageAccess2 = VK_FALSE;  // buffers only: what Maxwell's constant and storage reads need
     frob2.nullDescriptor = VK_FALSE;
     if (frob2.robustBufferAccess2 && !features.features.robustBufferAccess) frob2.robustBufferAccess2 = VK_FALSE;  // VUID
@@ -438,6 +481,10 @@ bool init() {
     log("nvn/vk: Vulkan %u.%u device, dynamic rendering %s", VK_API_VERSION_MAJOR(api), VK_API_VERSION_MINOR(api),
         g_dynamic_rendering ? "yes" : "no: render pass objects");
     g_features = features.features;
+    // Its 64-bit atomics on buffers by address, and its two varyings at locations 30 and 31.
+    g_object_motion = g_features.shaderInt64 && f12.shaderBufferInt64Atomics && f12.bufferDeviceAddress &&
+                      dprops.limits.maxVertexOutputComponents >= 128 && dprops.limits.maxFragmentInputComponents >= 128;
+    if (temporal_capable() && !g_object_motion) log("nvn/vk: no object motion for temporal AA: the GPU lacks what it needs");
     // NX_ASTC_DECODE=1|linear|srgb: the CPU decoder even where the GPU has ASTC (to compare the two on one GPU).
     set_astc_native(g_features.textureCompressionASTC_LDR);
     log("nvn/vk: ASTC %s", astc_native() ? "native" : "decoded to RGBA8 at upload (no textureCompressionASTC_LDR)");
@@ -505,17 +552,20 @@ bool init() {
         // its first before the GPU had copied it, and the textures staged there stayed garbled (glitched outdoors).
         uint64_t ring_mb = props.vendorID == 0x13B5 || props.vendorID == 0x144D ? 256 : 64;
 #else
-        uint64_t ring_mb = 256;
+        // 64 MB: the island stages ~6 MB a frame, a heavy load's frame ~50. What does not fit spills (nvn_frames.cpp);
+        // the synchronous path cannot spill.
+        uint64_t ring_mb = async_gpu() ? 64 : 256;
 #endif
         if (const char* e = std::getenv("NX_UPLOAD_RING_MB"))  // config.txt; 16..1024
             if (long v = std::atol(e); v >= 16 && v <= 1024) ring_mb = uint64_t(v);
         log("nvn/vk: upload ring %llu MB", (unsigned long long)ring_mb);
-        make_upload_buffer(ring_mb << 20);
+        g_upload_size = ring_mb << 20;
+        if (!make_upload_buffer(g_upload_size, g_upload, g_upload_memory, g_upload_ptr)) log("nvn/vk: no upload ring");
     }
     if (async_gpu())
         frame_init(g_pool, g_family, g_upload, g_upload_ptr, g_upload_size);  // the upload buffer: the slots' ring
     else
-        g_descriptors = make_descriptor_pool();
+        g_descriptors = make_descriptor_pool(8);
     log("nvn/vk: %s, Vulkan %u.%u, queue family %u", props.deviceName, VK_API_VERSION_MAJOR(props.apiVersion),
         VK_API_VERSION_MINOR(props.apiVersion), g_family);
     g_failed = false;
@@ -767,13 +817,18 @@ std::mutex& vk_queue_mutex() { return g_queue_mx; }
 uint32_t vk_queue_family() { return g_family; }
 bool vk_depth_clip_control() { return g_depth_clip_control; }
 bool vk_fragment_interlock() { return g_fragment_interlock; }
+bool vk_object_motion() { return g_object_motion; }
+bool vk_pipeline_libraries() { return g_pipeline_libraries; }
+bool vk_cache_control() { return g_cache_control; }
+bool vk_open() { return init(); }
+bool vk_pick_gpu() { return open_gpu(); }
 bool vk_dynamic_rendering() { return g_dynamic_rendering; }
 bool vk_intel_windows_legacy() { return g_intel_windows_legacy; }
+bool vk_intel_windows() { return g_oob_not_zero; }  // the driver ID only: robust2 doesn't change it
 const VkPhysicalDeviceFeatures& vk_features() { return g_features; }
 bool vk_robust_buffer_access2() { return g_robust2; }
 uint64_t vk_robust_buffer_align() { return g_robust2 ? g_robust2_align : 16; }
 bool vk_oob_reads_not_zero() { return g_oob_not_zero && !g_robust2; }
-bool gpu_is_integrated() { return g_integrated; }
 bool gpu_is_nvidia() { return g_nvidia; }
 bool gpu_require_subgroup32() { return g_require_sg32; }
 
@@ -812,13 +867,16 @@ VkDescriptorSet descriptor_set(VkDescriptorSetLayout layout) {
     return set;
 }
 
-VkDescriptorPool make_descriptor_pool() {
-    VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 65536}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 16384},
-                                    {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 65536}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 4096},
-                                    {VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 1024}, {VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, 1024},
-                                    {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 65536}};
+// The island's heaviest submit takes ~430 sets and ~1,800 dynamic uniform buffers; a slot takes another pool when one
+// is full (nvn_frames.cpp). A pool of 8 times these sizes is tens of MB of driver memory, in each slot.
+VkDescriptorPool make_descriptor_pool(uint32_t scale) {
+    VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 8192}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2048},
+                                    {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 8192}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 512},
+                                    {VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 128}, {VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, 128},
+                                    {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 8192}};
+    for (auto& s : sizes) s.descriptorCount *= scale;
     VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    dpi.maxSets = 32768;
+    dpi.maxSets = 4096 * scale;
     dpi.poolSizeCount = uint32_t(sizeof sizes / sizeof sizes[0]);
     dpi.pPoolSizes = sizes;
     VkDescriptorPool pool = VK_NULL_HANDLE;
@@ -826,25 +884,31 @@ VkDescriptorPool make_descriptor_pool() {
     return pool;
 }
 
-namespace {
-
-void make_upload_buffer(uint64_t size) {
+bool make_upload_buffer(uint64_t size, VkBuffer& buffer, VkDeviceMemory& memory, uint8_t*& ptr) {
+    buffer = VK_NULL_HANDLE, memory = VK_NULL_HANDLE, ptr = nullptr;
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bi.size = size;
     bi.usage = kUploadUsage;
-    p_vkCreateBuffer(g_device, &bi, nullptr, &g_upload);
+    if (p_vkCreateBuffer(g_device, &bi, nullptr, &buffer) != VK_SUCCESS) return false;
     VkMemoryRequirements req{};
-    p_vkGetBufferMemoryRequirements(g_device, g_upload, &req);
+    p_vkGetBufferMemoryRequirements(g_device, buffer, &req);
     VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     ai.allocationSize = req.size;
     ai.memoryTypeIndex = upload_memory_type(req.memoryTypeBits);  // nvn_caps.cpp (NX_RING_CACHED)
-    p_vkAllocateMemory(g_device, &ai, nullptr, &g_upload_memory);
-    p_vkBindBufferMemory(g_device, g_upload, g_upload_memory, 0);
     void* p = nullptr;
-    p_vkMapMemory(g_device, g_upload_memory, 0, VK_WHOLE_SIZE, 0, &p);
-    g_upload_ptr = static_cast<uint8_t*>(p);
-    g_upload_size = size;
+    if (p_vkAllocateMemory(g_device, &ai, nullptr, &memory) != VK_SUCCESS ||
+        p_vkBindBufferMemory(g_device, buffer, memory, 0) != VK_SUCCESS ||
+        p_vkMapMemory(g_device, memory, 0, VK_WHOLE_SIZE, 0, &p) != VK_SUCCESS) {
+        p_vkDestroyBuffer(g_device, buffer, nullptr);
+        if (memory) p_vkFreeMemory(g_device, memory, nullptr);
+        buffer = VK_NULL_HANDLE, memory = VK_NULL_HANDLE;
+        return false;
+    }
+    ptr = static_cast<uint8_t*>(p);
+    return true;
 }
+
+namespace {
 
 bool begin(bool replay = false) {
     if (async_gpu()) return (g_cb = frame_begin(replay)) != VK_NULL_HANDLE;
@@ -975,7 +1039,7 @@ void gpu_submit(const std::vector<std::shared_ptr<CmdList>>& lists, std::shared_
     size_t split_after = gpu_profile_on() || zero_draws_on() ? SIZE_MAX : frame_plan_split(lists);
     if (parallel_plan_on()) parallel_plan_frame(lists);  // docs/PARALLEL_REPLAY.md, P0: logged only
     uint64_t t0 = plat::monotonic_ns();
-    const uint64_t cpu0 = thread_cpu_ns();
+    const uint64_t cpu0 = plat::thread_cpu_ns();
     const FrameTimes f0 = frame_times();
     Targets st;
     if (parallel_replay_on()) {  // docs/PARALLEL_REPLAY.md
@@ -993,7 +1057,7 @@ void gpu_submit(const std::vector<std::shared_ptr<CmdList>>& lists, std::shared_
     g_timing.submits++;
     g_timing.replay_ns += plat::monotonic_ns() - t0 - (f1.encode_ns - f0.encode_ns) - (f1.fence_ns - f0.fence_ns);
     // the replay thread's own CPU time over the same span: the rest of the replay time it was off the CPU
-    g_timing.replay_cpu_ns += thread_cpu_ns() - cpu0;
+    g_timing.replay_cpu_ns += plat::thread_cpu_ns() - cpu0;
     g_timing.upload_bytes += async ? frame_upload_used() : g_upload_used;
     gpu_profile_mark(g_cb, "end");
     if (async)  // the profile, zero-draw queries and snapshots read this submit's results right below: waited for

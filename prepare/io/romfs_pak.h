@@ -8,6 +8,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -41,5 +42,24 @@ struct RomfsPakOptions : PakOptions {
 
 // Writes <out_path>.part, then renames it to out_path. The files are streamed, never held whole in memory.
 PakResult write_romfs_pak(const std::string& romfs_dir, const std::string& out_path, const RomfsPakOptions& opt = {});
+
+// The offsets and the size again, after entries' sizes were changed: the order and the paths stay.
+void romfs_pak_place(RomfsPakLayout& l);
+
+// Files changed on their way into the pack (textures.h): `want` says which (cheap, on the writing thread); `apply`
+// gets such a file's bytes and gives the ones to pack instead (true), or false to pack it as it is. `apply` runs on
+// `threads` worker threads, a few files ahead of the writer (at most `ahead_bytes` of their files read at once).
+struct RomfsPakTransform {
+    std::function<bool(const RomfsPakEntry&)> want;
+    std::function<bool(const RomfsPakEntry&, const std::string& in, std::string& out)> apply;
+    unsigned threads = 1;
+    uint64_t ahead_bytes = 256ull << 20;
+};
+
+// A pack from a layout made before: each entry's `source`, `size` bytes of it. With `transform`, the entries it
+// changes get their new size, and every entry its offset, in `l` (the index, whose size only the paths make, is then
+// written last over zeros: no file is held twice on the disk).
+PakResult write_romfs_pak(RomfsPakLayout& l, const std::string& out_path, const PakOptions& opt = {},
+                          const RomfsPakTransform* transform = nullptr);
 
 }  // namespace nx::prepare

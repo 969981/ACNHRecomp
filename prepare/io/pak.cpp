@@ -59,6 +59,12 @@ bool PakOut::zeros(uint64_t n, std::string& error) {
     return true;
 }
 
+bool PakOut::write_head(const void* data, size_t n, std::string& error) {
+    if (n > written_ || std::fflush(f_) != 0 || std::fseek(f_, 0, SEEK_SET) != 0 || std::fwrite(data, 1, n, f_) != n)
+        return error = os_error("cannot write", part_), false;
+    return true;
+}
+
 bool PakOut::finish(std::string& error) {
     bool ok = std::fflush(f_) == 0;
 #ifdef _WIN32

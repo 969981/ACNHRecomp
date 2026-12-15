@@ -7,7 +7,7 @@ said and left alone).
 
 ```
 acnh_prepare --exefs DIR --romfs DIR [--dlc DIR[:index]]... --out DIR [--platforms this|all|linux-x64,windows-x64,macos-arm64,android-arm64]
-             [--no-60fps] [--in-place] [--zig PATH] [--zig-lib DIR] [--shader-tool PATH] [--cache DIR] [--jobs N]
+             [--no-60fps] [--in-place] [--smaller-textures] [--zig PATH] [--zig-lib DIR] [--shader-tool PATH] [--cache DIR] [--jobs N]
              [--x86-level v2|v3]
 acnh_prepare GAME --out DIR ...      GAME: one folder holding exefs/ and romfs/ (or an emulator's dump folder)
 ```
@@ -30,10 +30,10 @@ ACNHRecomp-Importer v1.0.7 (`src/nxcore_api.cpp`): its stages after the extracti
 
 | Stage | |
 |---|---|
-| Check | `io/` `probe()` of the picks (3.0.3 needed, 3.0.2 accepted with a note), the game folder (empty or prepared before; never inside the RomFS), the free space, zig against its `sizes.txt`, the shader tool |
+| Check | `io/` `probe()` of the picks (3.0.3 needed), the game folder (empty or prepared before; never inside the RomFS), the free space, zig against its `sizes.txt`, the shader tool |
 | ExeFS | `exefs/main, sdk, subsdk0, main.npdm` copied; `analysis/<module>.bin`, the flat image ending where the data segment ends (the loader's size rule), and `analysis/main.npdm` |
-| Recompile | `gen/<module>/` (`recomp/`), main with the hooks of its version and, on 3.0.2 / 3.0.3, the native 60 FPS variant (tmouh's SpeedFix as a second body); if the variant does not recompile, main without it |
-| Shaders | the shader tool: `spirv_harness --prepare <romfs> analysis/main.bin --out .import/shaders_extracted --spirv spirv --jobs N --no-val`; kept only when converted for this main (`.import/shaders.build_id`; a folder from before it: `game.ini`'s build id, when it was complete), else `spirv/` and `spirv.pak` are made again |
+| Recompile | `gen/<module>/` (`recomp/`), main with its hooks and the native 60 FPS variant (tmouh's SpeedFix as a second body); if the variant does not recompile, main without it |
+| Shaders | the shader tool: `spirv_harness --prepare <romfs> analysis/main.bin --out .import/shaders_extracted --spirv spirv --jobs N --no-val`; kept only when converted for this main and holding `spirv/programs.tsv` and `compute.tsv` (`.import/shaders.build_id`; a folder from before it: `game.ini`'s build id, when it was complete), else `spirv/` and `spirv.pak` are made again |
 | Packs | `romfs.pak` from the player's RomFS (packages left out; not with `--in-place`; kept when packed for this main, `.import/romfs.pak.build_id`, from a RomFS of the same files), `aoc/<index>/` copies of the add-ons, `spirv.pak` (the packed `.spv` then go; `spirv/summary.txt` and `results.tsv` stay). The folder's own `romfs.pak` as the RomFS is refused when packed for another main (a change of version cut short) |
 | Compile | `game/<platform>/` for each platform chosen (`gamelib/`); if it fails with the variant, main again without it and every platform again, except when the toolchain itself is at fault; a library of a platform not chosen, built from another main, is removed; then `gen/` goes |
 | Finish | `game.ini` (first line names ACNHRecomp; `title`, `version`, `build_id`), `.import/index.tsv` (the loose files: the RomFS in place, the add-ons) and `.import/complete` (a stage that replaces what a finished folder holds, an add-on, `romfs.pak`, the shaders, takes it away first) |
@@ -44,6 +44,13 @@ index its folder's name does not give (`01006F8002327xxx`, `aoc/<n>`) is add-on 
 (add-on 1 is read as 1000: 0.11 and 0.12.0 wrote it there, and `aoc/1` is renamed; a folder in `aoc/` that a new copy
 replaces is kept as `aoc/<n>.old`);
 `--dlc DIR:index` chooses. `--out DIR` alone, on a folder prepared before, prepares it again from what it holds.
+`--smaller-textures` (off by default; the launcher's Prepare page and the Android app have it too): romfs.pak gets the
+models' large textures one mip level down (`io/textures.h`): each `Model/*.zs` file's BNTX textures of 256x256 or more
+with a mip chain are described as their level 1 and below, which their data already is, the old level 0 zeroed and the
+file packed again with zstd. Nothing in the files moves (the game's heaps for them, its ResourceSizeTable, still fit);
+anything not understood is left as it is. The folder is smaller, and the textures the renderer makes are a quarter of
+the size; the player's extracted files are only read, so not with `--in-place`. `.import/romfs.pak.textures` records it,
+so the next preparation keeps that pack, or packs it again when the choice changed.
 `--progress` writes `progress 0.42 <stage>` lines: that is how RecompLauncher runs it (`recomplauncher.json`). `NX_PREPARE_SKIP_RECOMP=1` (tests): no recompile; the compile builds `gen/` as it is when
 there is one (`tools/make_fake_gen.py`'s stand-in).
 
@@ -118,7 +125,7 @@ build of the generated code (`NX_GEN_PROBE`), and always on Android (`libacnh_pr
 ## The source guard
 
 The Python and the C++ must generate the same code. `recomp/SOURCE` holds the version of `recomp/*.py` this port
-matches: sha256 over `name\0content\0` of `recomp/*.py` in name order, as `tools/setup_acnh.py`'s `recomp_hash()`
+matches: sha256 over `name\0content\0` of `recomp/*.py` in name order (without CRs), as `tools/setup_acnh.py`'s `recomp_hash()`
 computes it (and the Importer wrote it as `gen/recomp_source.txt`). `recomp_source_test` fails when `recomp/*.py` no
 longer has that hash. A change to the Python recompiler is then ported to `recomp/` here, checked to give the same
 output (`python -m recomp` and `acnh_recomp` with the same arguments on the game's modules), and the new hash, which
@@ -131,6 +138,10 @@ the test prints, goes into `SOURCE`.
 - `recomp_test`: the analysis on made-up modules (`tests/jump_tables.txt`, which `python -m tests.jump_tables` checks
   the Python recompiler with).
 - `prepare_io_test`: the probe, the NSOs, the packs (byte for byte with `tools/pack_*.py`).
+- `prepare_textures`: smaller textures on synthetic BNTX files (formats, block heights, odd sides; one level, small,
+  cube and pitch-linear ones left alone; damaged ones untouched), each new level untiled with the runtime's
+  `nvn_tiling.cpp` and compared with the old level below it, the space saved on a synthetic model archive, and
+  romfs.pak written through a transform.
 - `prepare_e2e`: the stages and `acnh_prepare` end to end on a synthetic ExeFS (`io/test_inputs.h`), RomFS, add-on
   and a package beside them, the recompile skipped and `fake_shader_tool` for the shaders; the folder checked as the
   player reads it, kept again on a second run, a cancel during the shader tool, the refusals, `--in-place`.

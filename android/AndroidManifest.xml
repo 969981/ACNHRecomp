@@ -54,7 +54,7 @@
         <activity android:name="io.github.acnhrecomp.Picker" android:exported="false"
                   android:theme="@android:style/Theme.Translucent.NoTitleBar"
                   android:configChanges="orientation|keyboardHidden|keyboard|screenSize|screenLayout|smallestScreenSize|uiMode|density|navigation"/>
-        <!-- Nextendo's sign-in page (Online settings), in a WebView so the app stays in front: platform_android.cpp
+        <!-- Rustendo's sign-in page (Online settings), in a WebView so the app stays in front: platform_android.cpp
              open_sign_in starts it. The return to 127.0.0.1 is the one plain-HTTP address (networkSecurityConfig). -->
         <activity android:name="io.github.acnhrecomp.SignIn" android:exported="false"
                   android:theme="@android:style/Theme.Material.NoActionBar"

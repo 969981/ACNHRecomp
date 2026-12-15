@@ -90,11 +90,8 @@ void recorder() {
         plat::frame_helper_tick();
         uint64_t head = g_head.load(std::memory_order_acquire);
         if (head == tail) {
-            // A short spin (the next call is usually a few hundred ns away), then sleep until notified.
-            for (int k = 0; k < 2000 && head == tail; k++) {
-                if (k > 200) std::this_thread::yield();
-                head = g_head.load(std::memory_order_acquire);
-            }
+            // A short spin, then sleep until a quarter of the ring is waiting (publish) or the replay drains.
+            for (int k = 0; k < 200 && head == tail; k++) head = g_head.load(std::memory_order_acquire);
             if (head == tail) {
                 std::unique_lock lk(g_lock);
                 g_sleeping.store(true, std::memory_order_seq_cst);
@@ -109,7 +106,10 @@ void recorder() {
             tail += h->size;
             g_tail.store(tail, std::memory_order_release);
         }
-        g_cv.notify_all();  // a drain may be waiting
+        // A drain may be waiting. The lock orders the tail before its check: between its check and its wait, a
+        // notify without the lock was lost and the drain slept out its timeout (1 ms with the timer's resolution).
+        { std::lock_guard lk(g_lock); }
+        g_cv.notify_all();
     }
 }
 
@@ -144,9 +144,15 @@ uint8_t* reserve(Exec exec, size_t bytes) {
 }
 
 void publish() {
-    g_head.store(g_head.load(std::memory_order_relaxed) + g_reserved_size, std::memory_order_seq_cst);
+    const uint64_t head = g_head.load(std::memory_order_relaxed) + g_reserved_size;
+    g_head.store(head, std::memory_order_seq_cst);
     g_deferred_calls++;
-    wake();
+    // The replay makes a call about every microsecond (~5300 a frame on the island) and the recorder runs them much
+    // faster, so it is always caught up: woken for each call, both sides paid a syscall per call; kept awake by
+    // spinning between calls, it took ~65% of a core. Woken a quarter of a ring at a time (or by a drain), it sleeps
+    // in between (~15% of a core). Island at 120, 16 processes of background load: 108-110 -> 114-117 fps, process CPU 3.6 -> 3.0
+    // cores; without the load the same 120 fps and replay time.
+    if (head - g_tail.load(std::memory_order_relaxed) >= kRingBytes / 4) wake();
 }
 
 // A bump allocator over a reserved payload: the call's arguments, then copies of what they point to.
@@ -575,7 +581,11 @@ bool enabled() {
         // the replay thread (nvn_vk.cpp, the presenter) the replay waited for the recording thread at every submit
         // instead: off, the island went from 28.6 fps with frames 36-50 ms apart to a flat 30.0.
         const char* e = std::getenv("NX_VK_DEFER");
+#if defined(_WIN32)
+        return !(e && e[0] == '0');
+#else
         return e && e[0] == '1';
+#endif
     }();
     return on;
 }
@@ -602,7 +612,7 @@ void vk_defer_install() {
 #undef SWAP
     g_ring = static_cast<uint8_t*>(std::malloc(kRingBytes));
     std::thread(recorder).detach();
-    log("nvn/vk: Vulkan recording on its own thread (NX_VK_DEFER=1)");
+    log("nvn/vk: Vulkan recording on its own thread (NX_VK_DEFER)");
 }
 
 void vk_defer_drain() {

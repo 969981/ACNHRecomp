@@ -170,7 +170,12 @@ int main() {
     };
     std::vector<std::string> before = order();
     std::string to, err;
+    std::ofstream(data / "config.ini", std::ios::app) << "\n[mod:plain]\na = 1\n\n[input]\nkey.up = W\n";
     CHECK(nx::mod_manager::rename_mod(data.string(), "plain", "  Plain Mod ", &to, &err) && to == "Plain Mod");
+    std::ifstream ini(data / "config.ini");
+    const std::string config(std::istreambuf_iterator<char>(ini), {});
+    ini.close();
+    CHECK(config.find("[mod:Plain Mod]\na = 1\n") != config.npos && config.find("[input]\nkey.up = W\n") != config.npos);
     CHECK(fs::is_directory(data / "mods" / "Plain Mod" / "romfs") && !fs::exists(data / "mods" / "plain"));
     std::vector<std::string> after = order();
     CHECK(after.size() == before.size() && after[0] == "Plain Mod");  // "plain" was imported first
@@ -209,6 +214,98 @@ int main() {
         std::ifstream f(other / "config.ini");
         const std::string now((std::istreambuf_iterator<char>(f)), {});
         CHECK(now.find("volume = 40") != std::string::npos && now.find("mods = cool") != std::string::npos);
+    }
+
+    // Script mods: the .luau files and the romfs/ of main.luau's folder, not enabled.
+    auto file = [&](const Result& r, const char* rel) { return fs::is_regular_file(data / "mods" / r.id / rel); };
+    put(in / "script" / "wrap" / "main.luau", "print(1)");
+    put(in / "script" / "wrap" / "lib" / "types.luau", "return {}");
+    put(in / "script" / "wrap" / "romfs" / "Layout" / "a.zs", "x");
+    put(in / "script" / "wrap" / "evil.exe", "x");
+    r = import(data, in / "script");
+    CHECK(r.ok && r.id == "wrap" && file(r, "main.luau") && file(r, "lib/types.luau") && has(data, r, "Layout/a.zs") &&
+          !file(r, "evil.exe"));
+    CHECK(info("wrap").has_luau && info("wrap").has_romfs && !info("wrap").enabled);
+    // Heaven Tool's metadata comes with a mod, from a folder or a zip
+    const char* metadata = "\xEF\xBB\xBF{ \"Name\": \"Baldur\\u0027s \\u00e9\", \"Author\": \"me\", \"Version\": null, \"ModId\": 1,"
+                           " \"Category\": \"Skins\", \"Subcategory\": \"Villagers\", \"Tags\": [\"A: b\", 2], \"ProfileUrl\": \"https://x/1\" }";
+    put(in / "heaven" / "romfs" / "Layout" / "a.zs", "x");
+    put(in / "heaven" / "metadata.json", metadata);
+    zip(in / "zheaven.zip", {{"pack/romfs/Layout/a.zs", "x"}, {"pack/metadata.json", metadata}, {"metadata.json", "{"}});
+    zip(in / "zheaven2.zip", {{"main.luau", ""}, {"metadata.json", "{ \"Name\": \"N\", \"Version\": \"1.2\", \"ProfileUrl\": \"file:///c\" }"}});
+    for (const char* name : {"heaven", "zheaven.zip"}) {
+        r = import(data, in / name);
+        const auto m = info(r.id.c_str());
+        CHECK(r.ok && m.name == "Baldur's \xC3\xA9" && m.author == "me" && m.version.empty() && m.category == "Skins / Villagers");
+        CHECK(m.url == "https://x/1" && m.tags == std::vector<std::string>({"A: b"}));
+    }
+    r = import(data, in / "zheaven2.zip");
+    CHECK(r.ok && info(r.id.c_str()).name == "N" && info(r.id.c_str()).version == "v1.2" && info(r.id.c_str()).url.empty());
+    put(in / "onlymeta" / "metadata.json", metadata);
+    CHECK(!import(data, in / "onlymeta").ok);
+
+    put(data / "mods" / "wr.ap" / "main.luau", "--!strict\n-- What it\r\n-- does\nlocal a = 1 -- no\n");
+    put(data / "mods" / "wr.ap" / ".modkit", "failed\twhy\nheading\t\tBig\t\t0\ntoggle\ton\tOn\t\t1\nnumber\tn\tN\tabout\t2\t1\t3\t0.5\n"
+                                             "number\tbad\tN\t\t2\t1\t3\t0\nchoice\tc\tC\t\tb\ta\tb\n");
+    const auto ran = info("wr.ap");
+    CHECK(ran.about == "What it does" && ran.failed == "why" && ran.settings.size() == 4);
+    if (ran.settings.size() == 4) {
+        CHECK(ran.settings[0].kind == "heading" && ran.settings[1].key == "mod:wr_ap.on" && ran.settings[1].info.empty());
+        CHECK(ran.settings[2].initial == "2" && ran.settings[2].max == 3 && ran.settings[2].step == 0.5);
+        CHECK(ran.settings[3].options == std::vector<std::string>({"a", "b"}) && ran.settings[3].initial == "b");
+    }
+    zip(in / "zscript.zip", {{"main.luau", "print(1)"}, {"more.luau", ""}, {"readme.txt", "hi"}});
+    r = import(data, in / "zscript.zip");
+    CHECK(r.ok && r.id == "zscript" && file(r, "main.luau") && file(r, "more.luau") && !file(r, "readme.txt"));
+    CHECK(info("zscript").has_luau && !info("zscript").has_romfs && !info("zscript").enabled);
+    zip(in / "ztwo.zip", {{"a/main.luau", ""}, {"b/main.luau", ""}});
+    CHECK(!import(data, in / "ztwo.zip").ok);
+    zip(in / "znested.zip", {{"mod/sub/main.luau", ""}, {"mod/main.luau", ""}, {"mod/other/main.luau", ""}});
+    r = import(data, in / "znested.zip");
+    CHECK(r.ok && file(r, "main.luau") && file(r, "sub/main.luau"));
+
+
+    {  // The Vietnamese translation (made-up files): its zip is named anything, its folder vi/; it is "vi", over the
+       // one before, and never in game.mods (config.cpp turns it on with its language). Another zip can be renamed vi.
+        const fs::path other = root / "vi";
+        const std::string d = other.string();
+        put(other / "config.ini", "[game]\nmods = cool\n");
+        put(other / "mods" / "cool" / "romfs" / "a.txt", "a");
+        const auto mods_line = [&] {
+            std::ifstream f(other / "config.ini");
+            const std::string text((std::istreambuf_iterator<char>(f)), {});
+            const size_t at = text.find("mods = ");
+            return at == text.npos ? std::string() : text.substr(at + 7, text.find('\n', at) - at - 7);
+        };
+        const auto vi = [&] {
+            for (auto& m : nx::mod_manager::list_mods(d))
+                if (m.id == "vi") return m;
+            return nx::mod_manager::ModInfo{};
+        };
+        zip(in / "ProjectDodo-vi-mod.zip", {{"vi/romfs/Message/String_EUnl.sarc.zs", "one"}});
+        r = import(other, in / "ProjectDodo-vi-mod.zip");
+        CHECK(r.ok && r.id == "vi" && has(other, r, "Message/String_EUnl.sarc.zs") && mods_line() == "cool");
+        CHECK(vi().translation && !vi().enabled && !vi().managed);
+        zip(in / "ProjectDodo-vi-mod-2.zip", {{"vi/romfs/Message/Dialog_EUnl.sarc.zs", "two"}});
+        r = import(other, in / "ProjectDodo-vi-mod-2.zip");
+        CHECK(r.ok && r.id == "vi" && has(other, r, "Message/Dialog_EUnl.sarc.zs") &&
+              !has(other, r, "Message/String_EUnl.sarc.zs") && !fs::exists(other / "mods" / "vi-2"));
+        CHECK(!nx::mod_manager::set_enabled(d, "vi", true, &err) && mods_line() == "cool");
+        // A zip with romfs/ at its root keeps its own name and is turned on, as any mod; renamed vi, it is the
+        // translation (it was refused before) and leaves game.mods.
+        CHECK(nx::mod_manager::delete_mod(d, "vi", &err));
+        zip(in / "Viet.zip", {{"romfs/Message/String_EUnl.sarc.zs", "three"}});
+        r = import(other, in / "Viet.zip");
+        CHECK(r.ok && r.id == "Viet" && mods_line() == "cool,Viet");
+        CHECK(nx::mod_manager::rename_mod(d, "Viet", "vi", &to, &err) && to == "vi" && mods_line() == "cool" &&
+              vi().translation);
+        // A folder named vi, and a bundled mod's name still refused.
+        put(in / "vfolder" / "vi" / "romfs" / "a.txt", "f");
+        r = import(other, in / "vfolder");
+        CHECK(r.ok && r.id == "vi" && has(other, r, "a.txt") && mods_line() == "cool");
+        CHECK(!nx::mod_manager::rename_mod(d, "cool", "ptbr", &to, &err));
+        // Renamed back to anything else, it is a mod like the others again (off until turned on).
+        CHECK(nx::mod_manager::rename_mod(d, "vi", "mine", &to, &err) && to == "mine" && mods_line() == "cool");
     }
 
     fs::remove_all(root);
