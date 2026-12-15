@@ -139,6 +139,9 @@ UpdateProgress update_progress();
 bool update_busy();            // downloading, checking, unpacking or installing
 void update_restart();         // the updated launcher started, this one quits
 void update_cleanup();         // at start: what the last update renamed aside, removed
+// A file over https (curl, as the update check: https alone, redirects too), into `out`; false when it fails, takes
+// longer than `seconds` or is bigger than `max_bytes`. Blocks: call it on a thread of its own (the Mod Store's).
+bool download_https(const std::string& url, const std::string& out, int seconds, uint64_t max_bytes);
 
 // The player beside the launcher (a release, whose game code comes from the game folder): its path, else "". x86-64:
 // acnh, or acnh_compat on a CPU without x86-64-v3 (files.cpp).

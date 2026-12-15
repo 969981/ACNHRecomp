@@ -695,6 +695,14 @@ computer, so it stays off until you turn it on, which asks first.
 in memory (`games/acnh/resource_sizes.cpp`). A table that a mod brings is ignored, except in
 versions of the game where this does not work.
 
+The **Mod Store** (Mods → **Mod Store** in the launcher) lists mods the community publishes on GitHub
+([Nycolazs/ProjectDodo-Mods](https://github.com/Nycolazs/ProjectDodo-Mods)): only mods without game files (NookKit
+patches, settings, and later Luau scripts), with their likes and downloads. **Install** downloads a mod's zip, checks
+its size and SHA-256 and every file in it against the store's list, and imports it like **Import zip**, turned on;
+a newer version shows **Update**. Likes and comments are on each mod's GitHub page (a GitHub account is needed). The
+list is cached, so the store still opens offline. `launcher.store = 0` in `launcher.ini` (or the toggle in Settings)
+turns it off; `launcher.store_index_url` points it at another index.
+
 From a **source checkout**, you can still install with setup:
 
 ```sh
