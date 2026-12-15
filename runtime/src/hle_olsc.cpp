@@ -262,6 +262,16 @@ fs::path temp_zip(const char* what) {
 
 std::atomic<bool> g_uploading{false};
 
+// The island a backup is of, in the copy's info: its backups folder ("<island name> <landname.dat hash>"), hex.
+// Rustendo keeps one copy per account: without it, another profile's island would be offered for restoring.
+std::string island_tag(const std::string& folder) {
+    static const char* const kHex = "0123456789abcdef";
+    std::string out = "|island=";
+    for (unsigned char ch : folder) out += kHex[ch >> 4], out += kHex[ch & 15];
+    return out;
+}
+std::string current_island_tag() { return island_tag(utf8(fs::u8path(saves::backups_folder()).filename())); }
+
 void upload_now() {
     const State s = get_state();
     if (!upload_on() || s.backup.empty() || s.uploaded == s.backup) return;
@@ -300,15 +310,6 @@ void upload_async() {
 
 std::atomic<int64_t> g_cloud_time{0};  // the restore list offered Rustendo's copy, made at this time; 0: the local one
 
-// The island a backup is of, in the copy's info: its backups folder ("<island name> <landname.dat hash>"), hex.
-// Rustendo keeps one copy per account: without it, another profile's island would be offered for restoring.
-std::string island_tag(const std::string& folder) {
-    static const char* const kHex = "0123456789abcdef";
-    std::string out = "|island=";
-    for (unsigned char ch : folder) out += kHex[ch >> 4], out += kHex[ch & 15];
-    return out;
-}
-std::string current_island_tag() { return island_tag(utf8(fs::u8path(saves::backups_folder()).filename())); }
 
 // Rustendo's copy, when it is newer than `local_time` (0: no local backup). Blocking.
 bool cloud_backup(int64_t local_time, Backup& out) {
