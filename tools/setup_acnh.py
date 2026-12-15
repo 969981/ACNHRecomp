@@ -636,8 +636,23 @@ def main():
         run([py, "tools/extract_shaders.py", G, "--jobs", str(cores)])
         val = ["--spirv-val", shutil.which("spirv-val")] if shutil.which("spirv-val") else ["--no-val"]
         ensure_harness(False)  # still there (it was, at the tools stage)
-        run([dotnet, harness, "--batch", os.path.join(G, "shaders_extracted"), "--out", os.path.join(G, "spirv"),
-             "--jobs", str(cores)] + val, log=os.path.join(logs, "spirv.log"), env=env)
+        # This translator runs on the .NET JIT (the packages' is NativeAOT, prepare.cpp). On macOS 27 the .NET 10
+        # runtime segfaulted a few hundred shaders into the batch, in its tiering paths (JIT_Patchpoint,
+        # JIT_ClassProfile32) and, with tiering off, in the garbage collector's allocation wait; with tiered
+        # compilation and W^X both off the batch ran to the end. A run killed by a signal all the same is a crash of
+        # the runtime, not a bad shader (the same batch passed when run again): it is run once more.
+        tenv = dict(env, DOTNET_TieredCompilation="0", DOTNET_EnableWriteXorExecute="0")
+        cmd = [dotnet, harness, "--batch", os.path.join(G, "shaders_extracted"), "--out", os.path.join(G, "spirv"),
+               "--jobs", str(cores)] + val
+        slog = os.path.join(logs, "spirv.log")
+        rc = run(cmd, log=slog, env=tenv, check=False)
+        if rc < 0:
+            print(f"the shader translator was killed by signal {-rc}: running it once more", flush=True)
+            rc = run(cmd, log=slog, env=tenv, check=False)
+        if rc:
+            with open(slog, encoding="utf-8", errors="replace") as f:
+                print("".join(f.readlines()[-20:]))
+            fail(f"failed: {' '.join(cmd[:3])} ... (exit {rc}; log: {slog})")
     first = open(summary, encoding="utf-8", errors="replace").readline().strip()
     print(first)
     if first.startswith("blocks 0 "):  # nothing was extracted: the game would draw nothing
