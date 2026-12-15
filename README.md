@@ -27,7 +27,7 @@
 </p>
 
 **Project Dodo** (formerly ACNHRecomp) turns the Switch code of *Animal Crossing: New Horizons* (title ID
-`01006F8002326000`; version 3.0.3 recommended, which online play needs; 3.0.2, 2.0.7 and 1.0.0 supported) into
+`01006F8002326000`; update 3.0.3 is required) into
 native code for your computer. It is not an emulator: the game's AArch64 machine code is translated ahead of time into C++ and compiled for the host, the system services the game calls are reimplemented
 natively, and the game's NVN graphics calls are translated to **Vulkan**. It is built on the framework of
 [SuperMarioWonderRecomp](https://github.com/BelmanteGu/SuperMarioWonderRecomp).
@@ -210,9 +210,8 @@ The folder's layout:
 | `game/<platform>/`, `analysis/`, `spirv.pak` | The game's code compiled for each platform chosen, the executables as the loader maps them, the converted shaders | Yes (a release's player) |
 | `gen/` | The game's code recompiled to C++ (ACNHRecomp-Importer's folders; the launcher removes it once compiled). When it was made by the same recompiler as this repository's `recomp/`, the setup uses it instead of recompiling | Optional |
 
-Version 3.0.3 (or 3.0.2) gets every fix of the port (native 60 FPS, wide screens, the mouse), and 3.0.3 plays online
-with Rustendo; 2.0.7 and 1.0.0 play
-with picture, sound and the mouse; any other version is built as it is ([docs/VERSIONS.md](docs/VERSIONS.md)). The
+The game must have update 3.0.3; earlier versions (3.0.2, 2.0.7, 1.0.0) are no longer supported. With an earlier
+version, install update 3.0.3 in your emulator and extract the ExeFS and RomFS again with it applied. The
 setup links to this folder instead of copying it: keep it where it is.
 
 ### To play
@@ -598,7 +597,7 @@ one from games to use only the copy's settings.
 - **Button icons:** the game's own on-screen button prompts are redrawn for Xbox, PlayStation or Switch, or match
   the connected controller automatically. The icons are generated during setup from the game's own icon font
   (`tools/make_button_glyphs.py`), so no game artwork is shipped.
-- **Keyboard:** every key can be remapped on the Controls page. Except on 2.0.7, a letter, digit, Space or punctuation
+- **Keyboard:** every key can be remapped on the Controls page. A letter, digit, Space or punctuation
   key set to a button has to be held for a moment (about 0.12 s, longer at a very low frame rate), so that typing a
   name in the game presses no buttons. One exception: with the text already full, a held key still is one. The keys
   set to the sticks act at once, and so do keys that do not type (Enter, Shift, Ctrl, Tab, the arrows): set one of these
@@ -973,7 +972,7 @@ and [docs/STATUS.md](docs/STATUS.md) (problems found and fixed).
   generated `.inc` files are in the repository, regenerating them needs a RenoDX checkout: `tools/gen_spirv_inc.py`).
 - [ACNH 60 FPS + SpeedFix](https://github.com/tmouh/acnh-60fps) by tmouh (CC BY-NC 4.0): the 60 FPS game-speed
   rescaling, downloaded by `tools/setup_60fps.sh` (or, with a release, at the first start) and applied on your
-  machine. Its patches of main for 3.0.2 and 3.0.3 are in `prepare/recomp/acnh/`, unchanged, under that license
+  machine. Its patch of main 3.0.3 is in `prepare/recomp/acnh/`, unchanged, under that license
   (`prepare/recomp/acnh/SPEEDFIX.md`).
 - [NookKit](https://github.com/acnhmodding/nookkit) by acnhmodding: the JSON patch mod format (Message, Bcsv, Pack)
   that Project Dodo applies in memory (`runtime/src/nookkit.cpp`, reimplemented in C++).
