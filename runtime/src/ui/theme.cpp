@@ -1,4 +1,4 @@
-// The shared Animal Crossing look (theme.h): style, fonts and icons.
+// Project Dodo's shared look (theme.h): style, fonts, icons and the screen's parts.
 #include "ui/theme.h"
 
 #include <algorithm>
@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <string>
 #include <vector>
 
 // stb_truetype, the rasterizer Dear ImGui already uses. A second static copy so a system font can be rejected
@@ -394,42 +395,42 @@ void theme_apply_style(float scale) {
     s.FrameRounding *= 2;  // pills (clamped to half the height)
     s.PopupRounding *= 1.4f;
     s.WindowRounding *= 30.0f / 28.0f;
-    // ACNHRecomp-Importer's island notice board: sand, a paper board, bark ink, lagoon for focus and sliders, sun
-    // yellow for the chosen.
+    // Project Dodo's colours (theme.h): a cream page, paper fields edged in sand, deep green ink, dodo green for what
+    // is chosen and for focus, coral for the one action.
     auto rgb = [](int r, int g, int b, float a = 1.0f) { return ImVec4(r / 255.0f, g / 255.0f, b / 255.0f, a); };
     auto u = [](ImU32 c) { return ImGui::ColorConvertU32ToFloat4(c); };
     ImVec4* c = s.Colors;
     c[ImGuiCol_Text] = u(kThemeInk);
-    c[ImGuiCol_TextDisabled] = rgb(176, 158, 136);
-    c[ImGuiCol_WindowBg] = u(kThemeBoard);
-    c[ImGuiCol_ChildBg] = u(kThemeSand);
+    c[ImGuiCol_TextDisabled] = rgb(150, 166, 158);
+    c[ImGuiCol_WindowBg] = u(kThemeSand);
+    c[ImGuiCol_ChildBg] = u(kThemeBoard);
     c[ImGuiCol_PopupBg] = u(kThemeBoard);
     c[ImGuiCol_Border] = u(kThemeSandDeep);
     c[ImGuiCol_FrameBg] = u(kThemeBoard);
-    c[ImGuiCol_FrameBgHovered] = rgb(255, 250, 230);
-    c[ImGuiCol_FrameBgActive] = u(kThemeSun);
-    c[ImGuiCol_TitleBg] = u(kThemeLeaf);
-    c[ImGuiCol_TitleBgActive] = u(kThemeLeaf);
+    c[ImGuiCol_FrameBgHovered] = rgb(255, 253, 247);
+    c[ImGuiCol_FrameBgActive] = u(kThemeAccentPale);
+    c[ImGuiCol_TitleBg] = u(kThemeHeader);
+    c[ImGuiCol_TitleBgActive] = u(kThemeHeader);
     c[ImGuiCol_ScrollbarBg] = rgb(0, 0, 0, 0);
-    c[ImGuiCol_ScrollbarGrab] = rgb(226, 212, 174);
-    c[ImGuiCol_ScrollbarGrabHovered] = rgb(208, 192, 150);
-    c[ImGuiCol_ScrollbarGrabActive] = rgb(190, 172, 128);
-    c[ImGuiCol_CheckMark] = u(kThemeLeafDeep);
-    c[ImGuiCol_SliderGrab] = u(kThemeLagoon);
-    c[ImGuiCol_SliderGrabActive] = u(kThemeLagoonDeep);
+    c[ImGuiCol_ScrollbarGrab] = rgb(222, 206, 174);
+    c[ImGuiCol_ScrollbarGrabHovered] = rgb(204, 186, 152);
+    c[ImGuiCol_ScrollbarGrabActive] = rgb(184, 165, 130);
+    c[ImGuiCol_CheckMark] = u(kThemeHeader);
+    c[ImGuiCol_SliderGrab] = u(kThemeHeader);
+    c[ImGuiCol_SliderGrabActive] = u(kThemeHeaderSoft);
     c[ImGuiCol_Button] = u(kThemeBoard);  // also a dropdown's arrow box: the same as its frame
-    c[ImGuiCol_ButtonHovered] = rgb(255, 250, 230);
+    c[ImGuiCol_ButtonHovered] = rgb(255, 253, 247);
     c[ImGuiCol_ButtonActive] = u(kThemeSandDeep);
-    c[ImGuiCol_Header] = rgb(250, 236, 168);
-    c[ImGuiCol_HeaderHovered] = rgb(249, 226, 128);
-    c[ImGuiCol_HeaderActive] = u(kThemeSun);
+    c[ImGuiCol_Header] = u(kThemeAccentPale);
+    c[ImGuiCol_HeaderHovered] = rgb(255, 210, 192);
+    c[ImGuiCol_HeaderActive] = rgb(255, 190, 168);
     c[ImGuiCol_Separator] = u(kThemeSandDeep);
     c[ImGuiCol_Tab] = u(kThemeSand);
-    c[ImGuiCol_TabHovered] = rgb(249, 226, 128);
-    c[ImGuiCol_TabSelected] = u(kThemeLeaf);
+    c[ImGuiCol_TabHovered] = u(kThemeAccentPale);
+    c[ImGuiCol_TabSelected] = u(kThemeHeader);
     c[ImGuiCol_PlotHistogram] = u(kThemeLeaf);
     c[ImGuiCol_NavCursor] = u(kThemeLagoonDeep);
-    c[ImGuiCol_ModalWindowDimBg] = rgb(107, 84, 68, 0.4f);
+    c[ImGuiCol_ModalWindowDimBg] = rgb(20, 69, 61, 0.45f);
 }
 
 ImU32 theme_shade(ImU32 c, float k) {
@@ -723,6 +724,300 @@ void theme_icon(ImDrawList* dl, int icon, ImVec2 c, float r, ImU32 col) {
             dl->AddCircleFilled(P(0, -0.32f), t * 0.8f, col);
             break;
     }
+}
+
+// ---- Project Dodo's screen ---------------------------------------------------------------------------------------
+// Based on the Horizons fork's redesign (ProjectHorizons/Horizons 6799542 by Rafa, MIT): the mechanics of its rows,
+// focus, switches, values and key guides; the shapes and colours are Project Dodo's own.
+
+namespace {
+float eased(ImGuiID id, float target, float speed = 14.0f) {
+    float* v = ImGui::GetStateStorage()->GetFloatRef(id, target);
+    *v += (target - *v) * std::min(1.0f, ImGui::GetIO().DeltaTime * speed);
+    if (std::fabs(target - *v) < 0.01f) *v = target;
+    return *v;
+}
+ImU32 with_alpha(ImU32 c, float a) {
+    return (c & ~IM_COL32_A_MASK) | (ImU32(std::clamp(a, 0.0f, 1.0f) * float((c >> IM_COL32_A_SHIFT) & 0xFF)) << IM_COL32_A_SHIFT);
+}
+float font_px(ImFont* f) { return f->FontSize * ImGui::GetIO().FontGlobalScale; }
+}  // namespace
+
+void theme_header(ImDrawList* dl, ImVec2 a, ImVec2 b, float scale) {
+    dl->AddRectFilled(a, b, kThemeHeader);
+    // A cream line just above the band's edge and the coral one under it: the emblem's colours, a horizon.
+    dl->AddRectFilled(ImVec2(a.x, b.y - 5 * scale), ImVec2(b.x, b.y - 3 * scale), with_alpha(kThemeCream, 0.18f));
+    dl->AddRectFilled(ImVec2(a.x, b.y - 3 * scale), b, kThemeAccent);
+}
+
+float theme_brand_width(float scale, ImFont* title, ImFont* body, bool tagline) {
+    const float ts = font_px(title) * 0.95f, bs = font_px(body) * 0.8f;
+    float w = title->CalcTextSizeA(ts, FLT_MAX, 0, "Project Dodo").x;
+    if (tagline) w = std::max(w, body->CalcTextSizeA(bs, FLT_MAX, 0, "New Horizons Recomp").x);
+    return 48 * scale + 12 * scale + w;
+}
+
+float theme_brand(ImDrawList* dl, ImVec2 left_cy, float scale, ImFont* title, ImFont* body, bool tagline) {
+    const float e = 48 * scale;
+    theme_emblem(dl, ImVec2(left_cy.x + e * 0.5f, left_cy.y), e * 16 / 14);  // the tile 14 of its 16 units
+    const float ts = font_px(title) * 0.95f, bs = font_px(body) * 0.8f;
+    const ImVec2 n = title->CalcTextSizeA(ts, FLT_MAX, 0, "Project Dodo");
+    const float th = n.y + (tagline ? body->CalcTextSizeA(bs, FLT_MAX, 0, "X").y * 0.92f : 0);
+    const float x = left_cy.x + e + 12 * scale, y = std::round(left_cy.y - th * 0.5f);
+    dl->AddText(title, ts, ImVec2(x, y), kThemeCream, "Project Dodo");
+    if (tagline)
+        dl->AddText(body, bs, ImVec2(x + 1 * scale, std::round(y + n.y * 0.92f)), with_alpha(kThemeCream, 0.72f),
+                    "New Horizons Recomp");
+    return theme_brand_width(scale, title, body, tagline);
+}
+
+namespace {
+// The tabs' sizes: a pill 44 high; an icon tab 52 wide; the open one its icon, a gap and its name; caps 34 high.
+struct TabMetrics {
+    float h, icon_w, gap, cap_h, cap_pad, open_w;
+};
+TabMetrics tab_metrics(const char* name, float scale, ImFont* font) {
+    TabMetrics m{44 * scale, 52 * scale, 6 * scale, 30 * scale, 10 * scale, 0};
+    const float fs = font_px(font) * 0.9f;
+    m.open_w = 18 * scale + 22 * scale + 8 * scale + (name ? font->CalcTextSizeA(fs, FLT_MAX, 0, name).x : 0) + 18 * scale;
+    return m;
+}
+float cap_width(const char* key, float scale, ImFont* font) {
+    return std::max(30 * scale, font->CalcTextSizeA(font_px(font) * 0.75f, FLT_MAX, 0, key).x + 16 * scale);
+}
+}  // namespace
+
+float theme_tabs_width(int count, const char* name, const char* l, const char* r, float scale, ImFont* font) {
+    const TabMetrics m = tab_metrics(name, scale, font);
+    float w = m.open_w + float(count - 1) * (m.icon_w + m.gap);
+    if (l && r) w += cap_width(l, scale, font) + cap_width(r, scale, font) + 2 * m.cap_pad;
+    return w;
+}
+
+int theme_tabs(ImVec2 right_cy, int count, int selected, const int* icons, const char* name, const char* l,
+               const char* r, float scale, ImFont* font) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const TabMetrics m = tab_metrics(name, scale, font);
+    const bool caps = l && r;
+    const float fs = font_px(font) * 0.9f, cfs = font_px(font) * 0.75f;
+    float x = right_cy.x - theme_tabs_width(count, name, l, r, scale, font);
+    const float top = right_cy.y - m.h * 0.5f;
+    int picked = -1;
+    auto cap = [&](const char* key, int id, int result) {
+        const float w = cap_width(key, scale, font);
+        const ImVec2 a(x, right_cy.y - m.cap_h * 0.5f), b(x + w, right_cy.y + m.cap_h * 0.5f);
+        ImGui::SetCursorScreenPos(a);
+        ImGui::PushID(id);
+        if (ImGui::InvisibleButton("##cap", ImVec2(w, m.cap_h))) picked = result;
+        const float t = theme_hover();
+        ImGui::PopID();
+        dl->AddRectFilled(a, b, theme_mix(kThemeHeaderSoft, theme_shade(kThemeHeaderSoft, 1.25f), t), 8 * scale);
+        dl->AddRect(a, b, with_alpha(kThemeCream, 0.55f), 8 * scale, 0, 1.5f * scale);
+        const ImVec2 ks = font->CalcTextSizeA(cfs, FLT_MAX, 0, key);
+        dl->AddText(font, cfs, ImVec2(std::round(a.x + (w - ks.x) * 0.5f), std::round(right_cy.y - ks.y * 0.5f)), kThemeCream, key);
+        x += w + m.cap_pad;
+    };
+    if (caps) cap(l, 1, (selected - 1 + count) % count);
+    for (int k = 0; k < count; k++) {
+        const bool open = k == selected;
+        const float w = open ? m.open_w : m.icon_w;
+        const ImVec2 a(x, top), b(x + w, top + m.h);
+        float t = 0;
+        if (caps) {
+            ImGui::SetCursorScreenPos(a);
+            ImGui::PushID(100 + k);
+            if (ImGui::InvisibleButton("##tab", ImVec2(w, m.h))) picked = k;
+            t = open ? 0.0f : theme_hover();
+            ImGui::PopID();
+        }
+        const ImVec2 ic(a.x + (open ? 18 * scale + 11 * scale : w * 0.5f), top + m.h * 0.5f);
+        if (open) {
+            dl->AddRectFilled(a, b, kThemeCream, m.h * 0.5f);
+            theme_icon(dl, icons[k], ic, 11.5f * scale, kThemeHeader);
+            const ImVec2 ns = font->CalcTextSizeA(fs, FLT_MAX, 0, name ? name : "");
+            dl->AddText(font, fs, ImVec2(std::round(ic.x + 11 * scale + 8 * scale), std::round(top + (m.h - ns.y) * 0.5f)),
+                        kThemeHeader, name ? name : "");
+        } else {
+            if (t > 0) dl->AddRectFilled(a, b, with_alpha(kThemeCream, 0.14f * t), m.h * 0.5f);
+            const bool done = !caps && k < selected;
+            if (done) {
+                dl->AddCircleFilled(ic, 13 * scale, kThemeLeafDeep);
+                theme_icon(dl, kIconCheck, ic, 8 * scale, kThemeCream);
+            } else {
+                theme_icon(dl, icons[k], ic, 11.5f * scale, theme_mix(with_alpha(kThemeCream, 0.6f), kThemeCream, t));
+            }
+        }
+        x += w + m.gap;
+    }
+    x += m.cap_pad - m.gap;
+    if (caps) cap(r, 2, (selected + 1) % count);
+    return picked;
+}
+
+void theme_focus_bar(ImDrawList* dl, ImVec2 a, ImVec2 b, float scale) {
+    const float r = std::min(14 * scale, (b.y - a.y) * 0.5f);
+    dl->AddRectFilled(a, b, kThemeAccentPale, r);
+    const float inset = 8 * scale;
+    dl->AddRectFilled(ImVec2(a.x + inset, a.y + inset), ImVec2(a.x + inset + 4 * scale, b.y - inset), kThemeAccent, 2 * scale);
+}
+
+void theme_rule(ImDrawList* dl, ImVec2 p, float w, float scale) {
+    const float h = 2 * scale, lead = std::min(w, 36 * scale);
+    dl->AddRectFilled(ImVec2(p.x + lead + 6 * scale, p.y + h * 0.25f), ImVec2(p.x + w, p.y + h * 0.75f), kThemeSandDeep);
+    dl->AddRectFilled(p, ImVec2(p.x + lead, p.y + h), kThemeAccent, h * 0.5f);
+}
+
+bool theme_nav_driving() {
+    const ImGuiContext& g = *ImGui::GetCurrentContext();
+    return g.NavCursorVisible && g.NavHighlightItemUnderNav;
+}
+
+int theme_value_step(bool pad) {
+    auto down = [](ImGuiKey k) { return ImGui::IsKeyPressed(k, true); };
+    int s = int(down(ImGuiKey_RightArrow)) - int(down(ImGuiKey_LeftArrow));
+    if (pad)
+        s += int(down(ImGuiKey_GamepadDpadRight) || down(ImGuiKey_GamepadLStickRight)) -
+             int(down(ImGuiKey_GamepadDpadLeft) || down(ImGuiKey_GamepadLStickLeft));
+    return std::clamp(s, -1, 1);
+}
+
+float theme_switch_width(float scale) { return 56 * scale; }
+
+void theme_switch(ImDrawList* dl, ImVec2 a, ImVec2 b, bool on, float scale) {
+    const float w = theme_switch_width(scale), h = 30 * scale, cy = std::round((a.y + b.y) * 0.5f);
+    const ImVec2 p(b.x - w, cy - h * 0.5f), q(b.x, cy + h * 0.5f);
+    const float t = eased(ImGui::GetItemID() ^ 0x5717c4u, on ? 1.0f : 0.0f);
+    dl->AddRectFilled(p, q, theme_mix(kThemeDim, kThemeHeader, t), h * 0.5f);
+    const float kr = h * 0.5f - 3 * scale;
+    const ImVec2 k(p.x + 3 * scale + kr + (w - 6 * scale - 2 * kr) * t, cy);
+    dl->AddCircleFilled(ImVec2(k.x, k.y + 1 * scale), kr, IM_COL32(0, 0, 0, 40));
+    dl->AddCircleFilled(k, kr, kThemeCream);
+    if (t > 0.5f) theme_icon(dl, kIconCheck, k, kr * 0.62f, with_alpha(kThemeHeader, (t - 0.5f) * 2));
+}
+
+int theme_value(ImVec2 p, float width, float h, const char* text, ImU32 col, bool arrows, float scale) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    ImFont* f = ImGui::GetFont();
+    const float fs = ImGui::GetFontSize(), chev = 18 * scale, cy = p.y + h * 0.5f;
+    float room = width - 2 * chev - 8 * scale;
+    std::string shown = text;
+    if (f->CalcTextSizeA(fs, FLT_MAX, 0, shown.c_str()).x > room) {  // whole UTF-8 characters, then "…"
+        while (!shown.empty() && f->CalcTextSizeA(fs, FLT_MAX, 0, (shown + "\xe2\x80\xa6").c_str()).x > room) {
+            shown.pop_back();
+            while (!shown.empty() && (uint8_t(shown.back()) & 0xC0) == 0x80) shown.pop_back();
+            if (!shown.empty() && uint8_t(shown.back()) >= 0xC0) shown.pop_back();
+        }
+        shown += "\xe2\x80\xa6";
+        if (ImGui::IsMouseHoveringRect(p, ImVec2(p.x + width, p.y + h))) ImGui::SetTooltip("%s", text);
+    }
+    const ImVec2 ts = f->CalcTextSizeA(fs, FLT_MAX, 0, shown.c_str());
+    const float right = p.x + width - chev, tx = right - ts.x;
+    dl->AddText(f, fs, ImVec2(std::round(tx), std::round(cy - ts.y * 0.5f)), col, shown.c_str());
+    int zone = 0;
+    if (arrows) {
+        const float a = 5 * scale;
+        auto chevron = [&](float x, int dir) {
+            const ImVec2 lo(x - chev * 0.5f, p.y), hi(x + chev * 0.5f, p.y + h);
+            const bool over = ImGui::IsMouseHoveringRect(lo, hi);
+            if (over) zone = dir;
+            const ImU32 c = over ? kThemeAccent : kThemeInkSoft;
+            dl->AddTriangleFilled(ImVec2(x + a * 0.7f * float(dir), cy), ImVec2(x - a * 0.7f * float(dir), cy - a),
+                                  ImVec2(x - a * 0.7f * float(dir), cy + a), c);
+        };
+        chevron(tx - chev * 0.5f - 4 * scale, -1);
+        chevron(right + chev * 0.5f, 1);
+    }
+    return zone;
+}
+
+int theme_choice_list(const char* id, ImVec2 anchor, const std::vector<std::string>& labels, int current, float scale,
+                      void (*inside)()) {
+    if (!ImGui::IsPopupOpen(id)) return -1;
+    const float pitch = ImGui::GetFrameHeight() + 6 * scale, pad = 10 * scale;
+    float w = 220 * scale;
+    for (const auto& l : labels) w = std::max(w, ImGui::CalcTextSize(l.c_str()).x + 64 * scale);
+    const ImVec2 ds = ImGui::GetIO().DisplaySize;
+    w = std::min(w, ds.x - 16 * scale);
+    const float shown = float(std::min<size_t>(labels.size(), 8));
+    const float h = std::min(shown * pitch + 2 * pad, ds.y - 16 * scale);
+    ImVec2 at(std::clamp(anchor.x - w, 8 * scale, ds.x - w - 8 * scale), anchor.y + 4 * scale);
+    if (at.y + h > ds.y - 8 * scale) at.y = std::max(8 * scale, anchor.y - h - ImGui::GetFrameHeight() - 12 * scale);
+    ImGui::SetNextWindowPos(at, ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(w, h), ImGuiCond_Always);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(pad, pad));
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 1.5f * scale);
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 16 * scale);
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, 0));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImGui::ColorConvertU32ToFloat4(kThemeSandDeep));
+    int picked = -1;
+    if (ImGui::BeginPopup(id, ImGuiWindowFlags_NoSavedSettings)) {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        static ImGuiID opened = 0;  // the current choice gets the focus when the list opens
+        const bool appearing = ImGui::IsWindowAppearing();
+        for (int k = 0; k < int(labels.size()); k++) {
+            ImGui::PushID(k);
+            const ImVec2 p = ImGui::GetCursorScreenPos();
+            const float iw = ImGui::GetContentRegionAvail().x;
+            ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(0, 0, 0, 0));
+            if (ImGui::InvisibleButton("##ch", ImVec2(iw, pitch), ImGuiButtonFlags_EnableNav)) picked = k;
+            ImGui::PopStyleColor();
+            if (appearing && k == current) ImGui::SetKeyboardFocusHere(-1), ImGui::SetScrollHereY(0.5f), opened = ImGui::GetItemID();
+            const bool lit = theme_nav_driving() ? ImGui::IsItemFocused() : ImGui::IsItemHovered();
+            theme_hover();
+            if (lit) theme_focus_bar(dl, p, ImVec2(p.x + iw, p.y + pitch), scale);
+            const ImVec2 ts = ImGui::CalcTextSize(labels[size_t(k)].c_str());
+            if (k == current) dl->AddCircleFilled(ImVec2(p.x + 26 * scale, p.y + pitch * 0.5f), 5 * scale, kThemeAccent);
+            dl->AddText(ImVec2(p.x + 42 * scale, std::round(p.y + (pitch - ts.y) * 0.5f)), kThemeInk, labels[size_t(k)].c_str());
+            ImGui::PopID();
+        }
+        (void)opened;
+        if (inside) inside();
+        if (picked >= 0 || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(4);
+    return picked;
+}
+
+float theme_key_guide_width(const char* key, const char* label, float scale) {
+    const float h = 34 * scale, fs = ImGui::GetFontSize() * 0.9f;
+    ImFont* f = ImGui::GetFont();
+    float w = f->CalcTextSizeA(fs, FLT_MAX, 0, label).x + (*key ? 16 * scale : 32 * scale);
+    if (*key) w += 5 * scale + std::max(h - 10 * scale, f->CalcTextSizeA(fs * 0.85f, FLT_MAX, 0, key).x + 14 * scale) + 10 * scale;
+    return w;
+}
+
+bool theme_key_guide(const char* key, const char* label, ImVec2 right_cy, float scale, float* width, bool nav) {
+    const float h = 34 * scale, w = theme_key_guide_width(key, label, scale), fs = ImGui::GetFontSize() * 0.9f;
+    ImFont* f = ImGui::GetFont();
+    const ImVec2 a(right_cy.x - w, right_cy.y - h * 0.5f), b(right_cy.x, right_cy.y + h * 0.5f);
+    ImGui::SetCursorScreenPos(a);
+    ImGui::PushID(label);
+    ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(0, 0, 0, 0));
+    const bool clicked = ImGui::InvisibleButton("##guide", ImVec2(w, h), nav ? ImGuiButtonFlags_EnableNav : 0);
+    ImGui::PopStyleColor();
+    const float t = std::max(theme_hover(), nav && theme_nav_focused() ? 1.0f : 0.0f);
+    const bool down = ImGui::IsItemActive();
+    ImGui::PopID();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    ImU32 face = theme_mix(kThemeHeader, kThemeHeaderSoft, t);
+    if (down) face = theme_shade(kThemeHeader, 0.85f);
+    dl->AddRectFilled(a, b, face, h * 0.5f);
+    float x = a.x + (*key ? 5 * scale : 16 * scale);
+    if (*key) {
+        const float cs = fs * 0.85f, ch = h - 10 * scale;
+        const ImVec2 ks = f->CalcTextSizeA(cs, FLT_MAX, 0, key);
+        const float cw = std::max(ch, ks.x + 14 * scale);
+        const ImVec2 ca(x, right_cy.y - ch * 0.5f), cb(x + cw, right_cy.y + ch * 0.5f);
+        dl->AddRectFilled(ca, cb, kThemeCream, ch * 0.5f);
+        dl->AddText(f, cs, ImVec2(std::round(ca.x + (cw - ks.x) * 0.5f), std::round(right_cy.y - ks.y * 0.5f)), kThemeHeader, key);
+        x += cw + 10 * scale;
+    }
+    const ImVec2 ls = f->CalcTextSizeA(fs, FLT_MAX, 0, label);
+    dl->AddText(f, fs, ImVec2(std::round(x), std::round(right_cy.y - ls.y * 0.5f)), kThemeCream, label);
+    if (width) *width = w;
+    return clicked;
 }
 
 }  // namespace nx::ui
