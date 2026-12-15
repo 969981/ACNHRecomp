@@ -349,6 +349,7 @@ bool pass_open();  // a render pass is being recorded
 bool render_pass_objects();
 bool vk_dynamic_rendering();
 bool vk_intel_windows_legacy();  // Intel's Windows driver, 101.2xxx branch or older (nvn_vk.cpp)
+bool vk_intel_windows();         // Intel's Windows driver, any version
 void hang_note(const ShaderInfo* vs, const ShaderInfo* fs);  // a draw's program, for the GPU hang report
 // nvn_checkpoints.cpp (NX_GPU_CHECKPOINTS=1): a mark the GPU writes when everything recorded before it has finished,
 // named after the work that follows (outside render passes); a program drawn after the last one; and the report of

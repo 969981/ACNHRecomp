@@ -463,14 +463,20 @@ static const std::pair<const std::vector<const ShaderInfo*>, ProgramLayout>& sha
             vb.stageFlags |= stage_bit(s->stage);
         }
     ProgramLayout pl;
-    // On by default on Android, macOS and Windows (NX_DYNAMIC_UBO=0/1 overrides; RTX 4060 Ti, island: the replay
-    // 15.5 -> 13.0 ms a frame, the sets per submit 4,560 -> 295). On the Mac every frame once came out black
+    // On by default (Linux too), except on Intel's Windows driver (NX_DYNAMIC_UBO=0/1 overrides; RTX 4060 Ti, island:
+    // the replay 15.5 -> 13.0 ms a frame, the sets per submit 4,560 -> 295). On the Mac every frame once came out black
     // and the GPU hung a few thousand frames in (2026-10-01), with MoltenVK's Metal argument buffers on; with them off
     // (platform_mac.cpp) the island, menus, day and night drew right over ~40,000 frames (2026-10-26), and the sets
     // made per submit fell from ~27,000 to ~1,100 in a heavy island scene (replay -1 ms a frame).
     static const uint32_t max_dynamic = [] {
         const char* e = std::getenv("NX_DYNAMIC_UBO");
         if (e && e[0] == '0') return 0u;
+        // 0.12.1 turned them on for Windows, tested on NVIDIA only. On Intel's driver the 3D scene went missing and the
+        // menus flickered (#125, Iris Xe), or flickered and hung (#145, Arc B580): 0.12.0's way there.
+        if (!e && vk_intel_windows()) {
+            log("nvn/vk: uniform buffers without dynamic offsets on Intel's Windows driver (NX_DYNAMIC_UBO=1 turns them on)");
+            return 0u;
+        }
         VkPhysicalDeviceProperties p{};
         p_vkGetPhysicalDeviceProperties(vk_physical(), &p);
         log("nvn/vk: uniform buffers bound with dynamic offsets (up to %u per layout)",

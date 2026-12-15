@@ -803,6 +803,7 @@ bool vk_object_motion() { return g_object_motion; }
 bool vk_pipeline_libraries() { return g_pipeline_libraries; }
 bool vk_dynamic_rendering() { return g_dynamic_rendering; }
 bool vk_intel_windows_legacy() { return g_intel_windows_legacy; }
+bool vk_intel_windows() { return g_oob_not_zero; }  // the driver ID only: robust2 doesn't change it
 const VkPhysicalDeviceFeatures& vk_features() { return g_features; }
 bool vk_robust_buffer_access2() { return g_robust2; }
 uint64_t vk_robust_buffer_align() { return g_robust2 ? g_robust2_align : 16; }
