@@ -104,16 +104,16 @@ std::string shader_hash(const uint8_t* code, uint32_t size) { return sha1_hex(co
 // ---- control section ------------------------------------------------------------------------------------------------
 
 ShaderControl read_control(const uint8_t* control) {
-    ShaderControl c;
-    c.valid = rd32(control) == kShaderControlMagic;
-    c.program_size = rd32(control + 0x6f8);
-    c.const_size = rd32(control + 0x6fc);
-    c.const_offset = rd32(control + 0x700);
-    c.code_size = rd32(control + 0x704);
-    c.program_start = rd32(control + 0x708);
-    for (int i = 0; i < 3; i++) c.local_size[i] = rd32(control + 0x748 + 4 * i);
-    c.shared_size = rd32(control + 0x754);
-    return c;
+    ShaderControlSection s;
+    std::memcpy(&s, control, sizeof s);  // may be unaligned (the cache test reads it from a file)
+    return {.valid = s.magic == kShaderControlMagic,
+            .program_size = s.program_size,
+            .const_size = s.const_size,
+            .const_offset = s.const_offset,
+            .code_size = s.code_size,
+            .program_start = s.program_start,
+            .local_size = {s.local_size[0], s.local_size[1], s.local_size[2]},
+            .shared_size = s.shared_size};
 }
 
 // ---- support buffer -------------------------------------------------------------------------------------------------

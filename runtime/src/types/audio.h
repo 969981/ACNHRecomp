@@ -20,7 +20,45 @@ struct AudioOutParameter {
 };
 static_assert(sizeof(AudioOutParameter) == 0x8);
 
-// nn::audio::dsp: what the processor runs, a list header (0x20 bytes) then the commands
+struct RenderMode {
+    uint32_t execution_mode;
+    uint32_t rendering_device;
+};
+
+// nn::audio::server's render system: ExecuteAudioRendererRendering starts with ldp w8, w9, [x0, #0x48] and renders
+// only when both are 1 (manual mode, CPU device)
+struct AudioRenderSystem {
+    uint8_t _unk_0[0x48];
+    RenderMode mode;
+};
+static_assert(offsetof(AudioRenderSystem, mode) == 0x48);
+
+struct AudioRendererImpl {
+    uint8_t _unk_0[0x60];
+    AudioRenderSystem system;  // AudioRendererImpl::ExecuteAudioRendererRendering: add x0, x0, #0x60
+};
+static_assert(offsetof(AudioRendererImpl, system) == 0x60);
+
+// nn::sf's object around it: its IAudioRenderer methods read the impl's fields 0x10 further (sdk+22c8a4)
+struct AudioRendererObject {
+    uint64_t vtable;
+    uint8_t _unk_8[0x8];
+    AudioRendererImpl impl;
+};
+static_assert(offsetof(AudioRendererObject, impl) == 0x10);
+
+// nn::audio::dsp: what the processor runs, this header then the commands (CommandListProcessor::Setup)
+struct CommandListHeader {
+    uint32_t _unk_0;
+    uint32_t command_count;
+    uint64_t mix_buffers;
+    uint32_t mix_buffer_count;
+    uint32_t sample_count;
+    uint32_t sample_rate;
+    uint8_t _unk_1c[0x4];
+};
+static_assert(sizeof(CommandListHeader) == 0x20);
+
 struct CommandListProcessor {
     uint64_t list;
     uint64_t cursor;  // at the end, after Process
@@ -64,11 +102,6 @@ static_assert(offsetof(DeviceSinkCommand, name) == 0x20);
 static_assert(offsetof(DeviceSinkCommand, buffers) == 0x128);
 static_assert(offsetof(DeviceSinkCommand, inputs) == 0x134);
 static_assert(sizeof(DeviceSinkCommand) == 0x148);  // its header's size
-
-struct RenderMode {
-    uint32_t execution_mode;
-    uint32_t rendering_device;
-};
 
 // os::SystemEventType of an inter-process event
 struct SystemEvent {

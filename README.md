@@ -27,7 +27,7 @@
 </p>
 
 **Project Dodo** (formerly ACNHRecomp) turns the Switch code of *Animal Crossing: New Horizons* (title ID
-`01006F8002326000`; version 3.0.3 recommended, which online play needs; 3.0.2, 2.0.7 and 1.0.0 supported) into
+`01006F8002326000`; update 3.0.3 is required) into
 native code for your computer. It is not an emulator: the game's AArch64 machine code is translated ahead of time into C++ and compiled for the host, the system services the game calls are reimplemented
 natively, and the game's NVN graphics calls are translated to **Vulkan**. It is built on the framework of
 [SuperMarioWonderRecomp](https://github.com/BelmanteGu/SuperMarioWonderRecomp).
@@ -210,9 +210,8 @@ The folder's layout:
 | `game/<platform>/`, `analysis/`, `spirv.pak` | The game's code compiled for each platform chosen, the executables as the loader maps them, the converted shaders | Yes (a release's player) |
 | `gen/` | The game's code recompiled to C++ (ACNHRecomp-Importer's folders; the launcher removes it once compiled). When it was made by the same recompiler as this repository's `recomp/`, the setup uses it instead of recompiling | Optional |
 
-Version 3.0.3 (or 3.0.2) gets every fix of the port (native 60 FPS, wide screens, the mouse), and 3.0.3 plays online
-with Rustendo; 2.0.7 and 1.0.0 play
-with picture, sound and the mouse; any other version is built as it is ([docs/VERSIONS.md](docs/VERSIONS.md)). The
+The game must have update 3.0.3; earlier versions (3.0.2, 2.0.7, 1.0.0) are no longer supported. With an earlier
+version, install update 3.0.3 in your emulator and extract the ExeFS and RomFS again with it applied. The
 setup links to this folder instead of copying it: keep it where it is.
 
 ### To play
@@ -383,6 +382,10 @@ XCI) and keys are never asked for.** This has not been tried with RecompLauncher
 - **Privacy:** `users.txt` can hold the first 10 characters of your account name on this computer. The game's log can
   hold that name, folder names and your Rustendo user name. A report that you send from RecompLauncher can include the
   log by itself, and more of it than its window shows. Look at `recompdata/game/nx_play.log` before you send one.
+- **Play** opens Project Dodo's launcher on RecompLauncher's game folder (without making it the launcher's own), for
+  rebuilds, mods and saves; the launcher starts the game from there. With the launcher's **Quick play** setting on
+  (Settings, off by default, in any launcher), the game starts at once instead, unless the game folder needs preparing
+  again, a rebuild is asked after an update, or a new version is out.
 - **Updates:** when RecompLauncher starts Project Dodo's own launcher, that one leaves updates to it.
 
 ### From the repository, with the launcher
@@ -563,6 +566,8 @@ restart are marked on the screen. Environment variables set on the command line 
 | `input.background` | `0`, `1` | Controllers work while another window is in front (not on Android; off by default) |
 | `input.deadzone` | `5`-`50` (percent) | |
 | `input.key.<action>` | An SDL key name | |
+| `discord.join` | `private` (default), `invite`, `public` | Who can join your island from Discord |
+| `online.auto_open` | `0` (default), `1` | Open your gate by itself once per start (Rustendo, signed in) |
 
 `video.preset` sets the most expensive settings together. Chosen on the settings screen, it writes them (changing
 one of them afterwards turns the preset to `custom`); written by hand in `config.ini`, it fills in only the keys the
@@ -586,6 +591,23 @@ The game's logic runs once per frame, so `video.frame_rate = 60` also makes it r
 1.5 ms on an Intel Iris Xe at 1080p) and shows it half a frame before the real one, which is the added latency. `lsfg`
 uses [lsfg-vk](https://github.com/PancakeTAS/lsfg-vk) instead, with your own copy of Lossless Scaling's `Lossless.dll`.
 
+### Joining a friend's island from Discord
+
+On update 3.0.3, with Rich Presence on (Settings > Online, Discord), while your gate is open to anyone with the Dodo
+Code your Discord profile can show your island as a party. **Who can join** decides who gets a Join button: nobody
+(**Private**, the default: nothing about your gate is published), friends you invite (**Invite only**) or your friends
+(**Public**). A friend who clicks Join flies to your island: from their own island once nothing else is going on, or
+from the title screen with Continue. If their game is closed, Discord starts it through the launcher (Windows and
+Linux; the launcher registers a `discord-<application id>://` handler for the current user). Joining works only
+through Rustendo, with both of you signed in and on the same server; in Local Only mode, signed out, or with your own
+gate open, the game says why and does nothing. What Discord hands the friend who joins is
+`ph1:<random party id>:rustendo:<Dodo Code>` (`rustendo@custom` on a custom server, whose address is not sent).
+
+**Open my island automatically** (Settings > Online, off by default) opens your gate to anyone with the Dodo Code once
+your island has loaded, once per start of the game, as Orville would; only when you are signed in to Rustendo.
+
+The season shown on Discord follows your save's hemisphere (`discord.hemisphere` is no longer read).
+
 ## Controls
 
 Any controller that SDL3 recognises works: Xbox, PlayStation, Switch Pro Controller and Joy-Con, and generic
@@ -598,7 +620,7 @@ one from games to use only the copy's settings.
 - **Button icons:** the game's own on-screen button prompts are redrawn for Xbox, PlayStation or Switch, or match
   the connected controller automatically. The icons are generated during setup from the game's own icon font
   (`tools/make_button_glyphs.py`), so no game artwork is shipped.
-- **Keyboard:** every key can be remapped on the Controls page. Except on 2.0.7, a letter, digit, Space or punctuation
+- **Keyboard:** every key can be remapped on the Controls page. A letter, digit, Space or punctuation
   key set to a button has to be held for a moment (about 0.12 s, longer at a very low frame rate), so that typing a
   name in the game presses no buttons. One exception: with the text already full, a held key still is one. The keys
   set to the sticks act at once, and so do keys that do not type (Enter, Shift, Ctrl, Tab, the arrows): set one of these
@@ -973,7 +995,7 @@ and [docs/STATUS.md](docs/STATUS.md) (problems found and fixed).
   generated `.inc` files are in the repository, regenerating them needs a RenoDX checkout: `tools/gen_spirv_inc.py`).
 - [ACNH 60 FPS + SpeedFix](https://github.com/tmouh/acnh-60fps) by tmouh (CC BY-NC 4.0): the 60 FPS game-speed
   rescaling, downloaded by `tools/setup_60fps.sh` (or, with a release, at the first start) and applied on your
-  machine. Its patches of main for 3.0.2 and 3.0.3 are in `prepare/recomp/acnh/`, unchanged, under that license
+  machine. Its patch of main 3.0.3 is in `prepare/recomp/acnh/`, unchanged, under that license
   (`prepare/recomp/acnh/SPEEDFIX.md`).
 - [NookKit](https://github.com/acnhmodding/nookkit) by acnhmodding: the JSON patch mod format (Message, Bcsv, Pack)
   that Project Dodo applies in memory (`runtime/src/nookkit.cpp`, reimplemented in C++).

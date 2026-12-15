@@ -41,6 +41,7 @@
 #include "imgui_internal.h"
 
 #include "mod_manager.h"
+#include "save_lock.h"
 #include "save_log.h"
 #include "save_profiles.h"
 #include "save_storage.h"
@@ -241,6 +242,8 @@ ImFont* g_title = nullptr;
 ImFont* g_body = nullptr;
 bool g_portrait = false;
 bool g_exit = false;
+// Quick play (launcher.quick_play): the game started at once, once the update check has answered (pages_draw).
+bool g_quick_play = false;
 
 struct Item {
     std::string path;
@@ -3846,6 +3849,12 @@ void page_settings() {
                 if (check) update_check_start();
             }
         }
+        bool quick = li.get("launcher.quick_play", "0") == "1";
+        if (toggle(tr("launcher.quick_play"), &quick)) {
+            li.set("launcher.quick_play", quick ? "1" : "0");
+            if (!li.save()) toast(tr("launcher.settings.save_failed"));
+        }
+        text_small(tr("launcher.quick_play.desc"));
         bool store_on = store::enabled();  // the Mod Store (launcher.store; its list: launcher.store_index_url)
         if (toggle(tr("launcher.store.setting"), &store_on)) {
             li.set("launcher.store", store_on ? "1" : "0");
@@ -4242,7 +4251,7 @@ void popups() {
 
 // ---- entry points ---------------------------------------------------------------------------------------------
 
-void pages_init(SDL_Window* window) {
+void pages_init(SDL_Window* window, bool discord_join) {
     g_window = window;
     Ini& s = settings();
     g_install = s.get("launcher.install", default_install_dir());
@@ -4261,6 +4270,13 @@ void pages_init(SDL_Window* window) {
     g_rebuild_notice = s.get("launcher.rebuild_notice") == "1";
     if (!build.empty()) {
         set_build(build, false);
+        load_game_ini();
+        g_page = Page::Home;
+    }
+    // Started by RecompLauncher (recomplauncher.json): its game folder, not remembered over the player's own.
+    // SDL_getenv: UTF-8 on Windows too.
+    if (const char* root = SDL_getenv("NX_DATA_ROOT"); updated_elsewhere() && root && is_dir(root)) {
+        set_build(root, false);
         load_game_ini();
         g_page = Page::Home;
     }
@@ -4311,6 +4327,21 @@ void pages_init(SDL_Window* window) {
             prep_probe();
             if (n == "preparing") prep_start();
         }
+    }
+    // A friend's Join on Discord with the game closed (discord_url.h): the game, once started, gets the join from Discord.
+    // A game already running gets it itself: a second would only wait for the first one's saves.
+    if (discord_join && g_page == Page::Home && !*g_build_problem) {
+        nx::SaveLock running;
+        if (running.take(g_build.data, false, 0) == nx::SaveLock::Result::Busy) {
+            nx::log("discord: a join with a game already running: left to it");
+            g_exit = true;
+        } else {
+            running.release();
+            play();
+        }
+    } else if (settings().get("launcher.quick_play", "0") == "1" && !std::getenv("NX_LAUNCHER_PAGE") &&
+               g_page == Page::Home && !*g_build_problem && !g_build_stale && !g_rebuild_notice) {
+        g_quick_play = true;  // a folder to prepare or rebuild again stays on the launcher
     }
 }
 
@@ -4428,6 +4459,14 @@ bool pages_draw(float scale, ImFont* title, ImFont* icons) {
     if (first) {
         first = false;
         update_check_start();
+    }
+    // Quick play waits for the update check (when update_check_start runs one); a new release stays on the launcher.
+    if (g_quick_play) {
+        const UpdateInfo u = update_info();
+        if (u.done || updated_elsewhere() || settings().get("launcher.update_check", "1") == "0") {
+            g_quick_play = false;
+            if (!u.available) play();
+        }
     }
     apply_picks();
     if (prepare_running()) prepare_state();  // follows the job (its end) whatever the page

@@ -30,7 +30,7 @@ check(m["format"] == 1 and "game" not in m, "format 1, the copy in inputs")
 for i in m["inputs"]:
     check([f["type"] for f in i["formats"]] == ["folder"], f"input {i['id']}: a folder")
     check("shared" not in i and i.get("role") in ("game", "dlc"), f"input {i['id']}: no keys")
-builds = dict((v, b) for b, v in re.findall(r'\{"([0-9A-F]{32})", "([0-9.]+)"\}', text("launcher/files.cpp")))
+builds = dict((v, b) for b, v in re.findall(r'^([0-9A-F]{32})\s+([0-9.]+)', text("games/acnh/versions.txt"), re.M))
 check(m["inputs"][0]["check"]["nup_build_id"] == builds["3.0.3"], "the copy's build id is 3.0.3's")
 
 # RecompLauncher copies what is in "saves" and "config", to the player's account too: the saves and the player's
@@ -55,13 +55,19 @@ check(not any(m.get(k) for k in ("actions", "mods", "looks")), "nothing that cle
 packages = {p: text(f"tools/package_release_{p}.sh") for p in ("linux", "win", "mac")}
 for name, sh in packages.items():
     check('cp recomplauncher.json "$R/recomplauncher.json"' in sh, f"package {name}: recomplauncher.json")
-for part, program in (("start", "acnh"), ("prepare", "acnh_prepare")):
+# Play opens the launcher (rebuilds, mods, saves), which starts the game from RecompLauncher's folder.
+for part, program in (("start", "ACNHRecomp Launcher"), ("prepare", "acnh_prepare")):
     check(m[part]["program"] == [program + ".exe", program, "ACNHRecomp.app/Contents/MacOS/" + program], part)
     check(f'"$R/{program}.exe"' in packages["win"] and f'"$R/{program}"' in packages["linux"], f"{part}: packaged")
     check(f'"$M/{program}"' in packages["mac"], f"{part}: in the app")
-# The folder as NX_DATA_ROOT, which the player reads on every system (Windows' takes no argument).
+# The folder as NX_DATA_ROOT, which the launcher takes when RECOMPLAUNCHER=1 (pages_init) and hands to the player.
 check(m["start"] == {"program": m["start"]["program"],
-                     "env": {"NX_DATA_ROOT": "{data}/game", "NX_LOG": "{data}/game/nx_play.log"}}, "start: the folder")
+                     "env": {"RECOMPLAUNCHER": "1", "NX_DATA_ROOT": "{data}/game", "NX_LOG": "{data}/game/nx_play.log"}},
+      "start: the folder")
+pages = text("launcher/pages.cpp")
+check('SDL_getenv("NX_DATA_ROOT"); updated_elsewhere()' in pages and 'getenv("RECOMPLAUNCHER")' in text("launcher/desktop.cpp"),
+      "the launcher plays RecompLauncher's folder")
+check('"NX_DATA_ROOT", b.data.c_str()' in text("launcher/pipeline.cpp"), "the launcher passes the folder on")
 for system in ("linux", "mac", "win"):
     check('getenv("NX_DATA_ROOT")' in text(f"runtime/src/platform_{system}.cpp"), f"{system} reads NX_DATA_ROOT")
 check(m["prepare"]["args"] == ["{input:game}", "--dlc={input:dlc}", "--out", "{data}/game", "--progress"], "prepare")

@@ -278,12 +278,8 @@ void CreateAudioRendererManagerByHipc(CPU& c) {
 // renderer's system event, which paces the game's sound thread. In process nothing does that on its own: the
 // renderer object (AudioRendererManagerImpl::AudioRendererImpl) has ExecuteAudioRendererRendering, which generates
 // the frame's commands and runs the sdk's own DSP command processor on the calling thread, and its render system
-// (impl + 0x60) signals its own event, which has no kernel object in process. A guest thread of ours renders every
+// signals its own event, which has no kernel object in process. A guest thread of ours renders every
 // 5 ms and signals the game's event itself, then sends the frame's final mix to the host device.
-// Wonder's sdk (SDK 16.2) has no symbols for these, so they were fixed offsets; SDK 20 (ACNH) exports both, and the
-// symbol wins when it is there.
-constexpr uint64_t kRendererVtable = 0xd04910;     // sdk 16.2: vtable of the sf object wrapping AudioRendererImpl
-constexpr uint64_t kExecuteRendering = 0x20cac8;   // sdk 16.2: AudioRendererImpl::ExecuteAudioRendererRendering
 constexpr const char* kRendererVtableSym =
     "_ZTVN2nn2sf6detail38ObjectImplFactoryWithStatefulAllocatorINS0_13InterfaceInfoINS_5audio6detail14IAudioRenderer"
     "EE4_tABINS7_5_tO2NINS4_6server24AudioRendererManagerImpl17AudioRendererImplEE4typeES6_E4typeENS0_24StatefulAllocat"
@@ -305,77 +301,48 @@ bool renderer_running() {
     return !g_renderers.empty();
 }
 
-uint64_t sdk_base() {
-    static uint64_t base = [] {
-        const LoadedModule* m = module_at(find_symbol("nvnBootstrapLoader"));
-        return m ? m->base : 0;
-    }();
-    return base;
-}
-
 uint64_t renderer_vtable() {
-    static uint64_t v = [] { uint64_t a = find_symbol(kRendererVtableSym); return a ? a : sdk_base() + kRendererVtable; }();
+    static uint64_t v = find_symbol(kRendererVtableSym);
     return v;
 }
 
 uint64_t execute_rendering() {
-    static uint64_t f = [] { uint64_t a = find_symbol(kExecuteRenderingSym); return a ? a : sdk_base() + kExecuteRendering; }();
+    static uint64_t f = [] {
+        uint64_t a = find_symbol(kExecuteRenderingSym);
+        if (!a) fatal("audio: the sdk does not export %s", kExecuteRenderingSym);
+        return a;
+    }();
     return f;
 }
 
 // The AudioRendererImpl behind an AudioRendererHandle: an sf object whose vtable pointer is that one, within two
 // pointer hops of the handle.
 uint64_t find_renderer(uint64_t handle) {
-    uint64_t vptr = renderer_vtable() + 0x10;
+    uint64_t vptr = renderer_vtable() + sizeof(VtablePrefix);
     auto valid = [](uint64_t p) { return p >= kModuleBase && p < kKernelBase + kKernelSize && (p & 7) == 0; };
+    auto impl = [](uint64_t p) { return uint64_t(&as<AudioRendererObject>(p)->impl); };
     for (uint64_t a = 0; a < 0x40; a += 8) {
         uint64_t p = ld<uint64_t>(handle + a);
         if (!valid(p)) continue;
-        if (ld<uint64_t>(p) == vptr) return p + 0x10;
+        if (as<AudioRendererObject>(p)->vtable == vptr) return impl(p);
         for (uint64_t b = 0; b < 0x40; b += 8) {
             uint64_t q = ld<uint64_t>(p + b);
-            if (valid(q) && ld<uint64_t>(q) == vptr) return q + 0x10;
+            if (valid(q) && as<AudioRendererObject>(q)->vtable == vptr) return impl(q);
         }
     }
     return 0;
 }
 
 // ---- the renderer's final mix to the host device ----
-// The command list ends with a DeviceSink command (id 19) naming the final mix's buffers, but the sdk's DSP command
-// processor skips it: on the console the ADSP's sink stage hands those buffers to the output device. So
-// CommandListProcessor::Process is wrapped: after the real one has run the list, the sink's input mix buffers (s32
-// samples in the PCM16 range, one buffer per channel) are summed into g_render.mix; the render thread converts each
-// 5 ms frame to s16 stereo and queues it on the device. Command header: {u32 magic 0xcafebabe; u8 enabled; s8 id;
-// s16 size; u32 estimated time}. DeviceSink (CommandBuffer::Generate<DeviceSink>, sdk+211e10): +0x128 the mix
-// buffers (or the upsampler's), +0x130 input count, +0x134 s16 buffer index per input.
-constexpr uint8_t kCmdDownMix6chTo2ch = 17, kCmdDeviceSink = 19;  // SDK 16.2
-
-// Command ids moved in later SDKs (20.5: DeviceSink is 20, same layout). CommandGenerator::GenerateDeviceSinkCommand
-// ends by calling CommandBuffer's generator, which writes the header: `mov w8, #id` then `strb w8, [x20, #5]`.
-// The id is read from there; DownMix6chTo2ch keeps its distance to it (two below).
-uint8_t device_sink_id() {
-    static uint8_t id = [] {
-        uint64_t f = find_symbol("_ZN2nn5audio6server16CommandGenerator25GenerateDeviceSinkCommandEiPNS1_12SinkInfoBaseE");
-        if (!f) return kCmdDeviceSink;
-        uint64_t gen = 0;
-        for (uint64_t pc = f; pc < f + 0x100; pc += 4) {
-            uint32_t w = ld<uint32_t>(pc);
-            if ((w & 0xFC000000) == 0x94000000) gen = pc + uint64_t(int64_t(int32_t(w << 6) >> 4));  // bl
-            if (w == 0xD65F03C0) break;                                                           // ret
-        }
-        uint32_t last = ~0u;
-        for (uint64_t pc = gen; gen && pc < gen + 0x80; pc += 4) {
-            uint32_t w = ld<uint32_t>(pc);
-            if ((w & 0xFFE0001F) == 0x52800008) last = (w >> 5) & 0xFFFF;  // mov w8, #imm16
-            if (w == 0x39001688 && last < 0x100) {                           // strb w8, [x20, #5]
-                log("audio: DeviceSink command id %u", last);
-                return uint8_t(last);
-            }
-        }
-        return kCmdDeviceSink;
-    }();
-    return id;
-}
+// The command list ends with a DeviceSink command (id 20) naming the final mix's buffers, but the sdk's DSP command
+// processor skips it (DispatchCommand's default case): on the console the ADSP's sink stage hands those buffers to the
+// output device. So CommandListProcessor::Process is wrapped: after the real one has run the list, the sink's input
+// mix buffers (s32 samples in the PCM16 range, one buffer per channel) are summed into g_render.mix; the render thread
+// converts each 5 ms frame to s16 stereo and queues it on the device. Command header: {u32 magic 0xcafebabe;
+// u8 enabled; s8 id; s16 size; u32 estimated time}. DeviceSink (CommandGenerator::GenerateDeviceSinkCommand,
+// sdk+2333f0): +0x128 the mix buffers (or the upsampler's), +0x130 input count, +0x134 s16 buffer index per input.
+// GenerateDeviceSinkCommand writes DownMix6chTo2ch (18) and Upsample (17) before it, as DispatchCommand numbers them.
+constexpr uint8_t kCmdDownMix6chTo2ch = 18, kCmdDeviceSink = 20;
 constexpr int kFrame = 240;          // samples per 5 ms at 48 kHz
 constexpr int kBlocks = 64;          // 320 ms of output blocks
 constexpr uint32_t kMaxQueued = 12;  // 60 ms in the device queue: past that, frames are dropped
@@ -424,7 +391,7 @@ void render_block_done(void* ctx) {
 
 void capture_device_sink(uint64_t address) {  // after Process
     const auto* proc = as<CommandListProcessor>(address);
-    uint64_t cmd = proc->list + 0x20;
+    uint64_t cmd = proc->list + sizeof(CommandListHeader);
     uint32_t count = proc->command_count, samples = proc->sample_count, rate = proc->sample_rate;
     uint32_t frames = rate == 48000 ? samples : kFrame;  // other rates: the upsampler's 48 kHz buffers
     bool downmixed = false;
@@ -432,8 +399,8 @@ void capture_device_sink(uint64_t address) {  // after Process
         const auto* header = as<CommandHeader>(cmd);
         if (header->magic != 0xcafebabe) break;
         if (!header->enabled) continue;
-        if (header->id == device_sink_id() - (kCmdDeviceSink - kCmdDownMix6chTo2ch)) downmixed = true;
-        if (header->id != device_sink_id()) continue;
+        if (header->id == kCmdDownMix6chTo2ch) downmixed = true;
+        if (header->id != kCmdDeviceSink) continue;
 
         const auto* sink = as<DeviceSinkCommand>(cmd);
         uint64_t buffers = sink->buffers;
@@ -695,29 +662,11 @@ void OpenAudioRenderer(CPU& c) {
     log("audio: renderer opened (result %llx), impl %llx", (unsigned long long)rc, (unsigned long long)impl);
     if (!impl) return;
     // ExecuteAudioRendererRendering only renders in the manual execution mode on the CPU rendering device
-    // (AudioRenderSystem::GetExecutionMode / GetRenderingDevice == 1, at render system + 0x2d0 / + 0x2d4); the game
-    // opens the renderer in the automatic mode, where the ADSP renders on its own. Our 5 ms thread is that ADSP, so
-    // the renderer is switched to manual/CPU; otherwise every call failed with 0x40299 and nothing was ever rendered
-    // (streamed music never advanced, and the opening cutscene waited for it forever).
-    // Where the two fields are moves between SDKs (16.2: +0x2d0; 20.5: +0x48; ACNH 1.0.0: +0x2d8; 2.0.7: +0x2b8).
-    // The sdks that export AudioRenderSystem::GetExecutionMode have it as `ldr w0, [x0, #off]`; SDK 20.5 has no such
-    // symbol and AudioRenderSystem::ExecuteAudioRendererRendering starts by loading both with `ldp w8, w9,
-    // [x0, #off]`. The offset is read from whichever is there. Writing at a stale offset corrupts the render system (a
-    // mutex: StartAudioRenderer then deadlocks; in ACNH 2.0.7 every frame failed with 0x40299 and the sound handles
-    // the game stops and waits for never stopped: the island never finished loading).
-    uint64_t system = impl + 0x60;
-    uint64_t mode_off = 0x2d0;
-    if (uint64_t f = find_symbol("_ZNK2nn5audio6server17AudioRenderSystem16GetExecutionModeEv");
-        f && (ld<uint32_t>(f) & 0xFFC003FF) == 0xB9400000) {  // ldr w0, [x0, #imm12 * 4]
-        mode_off = uint64_t((ld<uint32_t>(f) >> 10) & 0xFFF) * 4;
-    } else if (uint64_t g = find_symbol("_ZN2nn5audio6server17AudioRenderSystem29ExecuteAudioRendererRenderingEv")) {
-        uint32_t w = ld<uint32_t>(g);
-        if ((w & 0xFFC003E0) == 0x29400000)  // ldp wT1, wT2, [x0, #imm7 * 4]
-            mode_off = uint64_t(int64_t(int32_t(w << 10) >> 25) * 4);
-    }
-    auto* mode = as<RenderMode>(system + mode_off);
-    log("audio: execution mode %u, rendering device %u (render system +%#llx) -> 1, 1",
-        mode->execution_mode, mode->rendering_device, (unsigned long long)mode_off);
+    // (AudioRenderSystem::mode, both 1); the game opens the renderer in the automatic mode, where the ADSP renders on
+    // its own. Our 5 ms thread is that ADSP, so the renderer is switched to manual/CPU; otherwise every call fails
+    // with 0x40299 and nothing is rendered.
+    auto* mode = &as<AudioRendererImpl>(impl)->system.mode;
+    log("audio: execution mode %u, rendering device %u -> 1, 1", mode->execution_mode, mode->rendering_device);
     *mode = {.execution_mode = 1, .rendering_device = 1};
     {
         std::lock_guard lk(g_renderers_lock);

@@ -42,6 +42,8 @@
 #include <nx/guest.h>
 #include <nx/runtime.h>
 
+#include "types/movie.h"
+
 namespace nx {
 namespace nvn {
 uint64_t guest_call(CPU& c, uint64_t fn, std::initializer_list<uint64_t> args);
@@ -797,8 +799,7 @@ void Construct(CPU& c) {
     d->type = type, d->out_format = format;
     if (type != kVorbis && format != 4) log("movie: video output format %d asked; NV12 (4) given", format);
     if (type == kVorbis && format != 1) log("movie: audio output format %d asked; PCM16 (1) given", format);
-    st<uint64_t>(self, vtable());
-    st<uint64_t>(self + 8, 0);
+    *as<MovieDecoder>(self) = {.vtable = vtable(), .impl = 0};
     std::lock_guard lk(g_lock);
     g_decoders[self] = std::move(d);
 }

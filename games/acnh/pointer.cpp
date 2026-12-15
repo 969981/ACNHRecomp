@@ -1,8 +1,8 @@
 // Clicking with the mouse (the touch screen) in ACNH's UI. Two UI systems answer it:
-//  - guiTouchManager (main+31c3b50): the game's own touch support, buttons registered in a touch tree (the software
+//  - guiTouchManager (main+31c3b60): the game's own touch support, buttons registered in a touch tree (the software
 //    keyboard, confirmation windows). runtime/src/hle_hid.cpp feeds it touches as the console does; one hook here
 //    reaches the window buttons the game leaves out of reach.
-//  - the focus managers of the layout framework (main+3c48c60): every list with a cursor (dialogue choices, menus).
+//  - the focus managers of the layout framework (main+3c48c70): every list with a cursor (dialogue choices, menus).
 //    They know no touch; a click on one of their items moves the cursor there and presses A, as a player would, and
 //    the mouse moving over one moves the cursor there.
 //  - the message window: a click while it waits for the next page presses A.
@@ -44,7 +44,7 @@ namespace {
 // The windows layer: a window's buttons hang under its content node (window+0x4d0), which has no pane of its own.
 // Opening and activating a window (main+3195360, main+31975e0) clear that node's bit 0 and only a scrolling content
 // pane (main+319b8d0) sets it again, so in the confirmation windows ("Are you OK with ...?": Rethink It / OK) the
-// buttons were out of reach and a click did nothing. In that layer, a node without a pane under an enabled parent is
+// buttons are out of reach. In that layer, a node without a pane under an enabled parent is
 // enabled, below the windows' own nodes (the layer's children): a window that is not up keeps its node off, and with
 // it everything under it.
 void enable_groups(TouchNode* node, int depth) {
@@ -66,9 +66,8 @@ std::atomic<uint64_t> g_gui_click_frame{0};
 
 }  // namespace
 
-// guiTouchManager::update, right before its hit tests (3.0.2: main+31c3f98, x24 = the manager; 2.0.7: main+200eac4,
-// x19, games/acnh/v2_0_7.cpp).
-void acnh_gui_touch_update(uint64_t manager) {
+// guiTouchManager::update, right before its hit tests (main+31c3fa8, x24 = the manager).
+void gui_touch_update(uint64_t manager) {
     auto* m = as<GuiTouchManager>(manager);
     if (!m) return;
 
@@ -82,15 +81,14 @@ void acnh_gui_touch_update(uint64_t manager) {
 
 namespace {
 
-void gui_touch_update(CPU& c) { acnh_gui_touch_update(c.x[24]); }
+void gui_touch(CPU& c) { gui_touch_update(c.x[24]); }
 
 // ---- focus managers -------------------------------------------------------------------------------------------
 
 // A focus manager is an Lp::UI::FocusNavigator, its targets FocusNodes and its cursor entries FocusCursors
-// (acnh_types.h). Setting the focus as the game does (main+31017d0): the old target is told it leaves, main+3c48b68
+// (acnh_types.h). Setting the focus as the game does (main+31017e0): the old target is told it leaves, main+3c48b78
 // (manager, player, target, 0) moves it, the new target's vtable[3] runs and the entry takes its position.
-// 3.0.2's addresses; 2.0.7 passes its own (games/acnh/v2_0_7.cpp).
-uint64_t g_set_focus = 0x3c48b68;
+constexpr uint64_t kSetFocus = 0x3c48b78;
 constexpr float kLayoutToScreen = 1280.0f / 1920.0f;
 // Screen pixels around an item that still count as on it: an item's rectangle is often its text alone (the
 // "Confirm." button: 13 high); a click near no item takes the nearest one this close.
@@ -143,7 +141,7 @@ void set_focus(CPU& c, FocusNavigator* mgr, FocusCursor* entry, FocusNode* targe
         entry->node = nullptr;
     }
 
-    guest(c, g_set_focus, uint64_t(mgr), 0, uint64_t(target), 0);
+    guest(c, kSetFocus, uint64_t(mgr), 0, uint64_t(target), 0);
     guest(c, target->vtable[3], uint64_t(target));
     entry->pos[0] = target->centre[0];
     entry->pos[1] = target->centre[1];
@@ -282,7 +280,7 @@ void focus_hover(CPU& c, uint64_t f) {
     set_focus(c, mgr, entry, t);
 }
 
-// main+3c48c60 (x0 = the manager, w3 bit 0: input blocked), before it reads this frame's input.
+// main+3c48c70 (x0 = the manager, w3 bit 0: input blocked), before it reads this frame's input.
 void focus_input(CPU& c) {
     uint64_t f = g_frame.load();
     if (!g_click.pending) focus_hover(c, f);
@@ -333,7 +331,7 @@ void focus_input(CPU& c) {
 
 // ---- the design editor -------------------------------------------------------------------------------------------
 
-// Vtables (main+; 3.0.2 and 3.0.3): the delegates of a page's button, MyDesignEditPage, MyDesignEditCanvasCtrl and its
+// Vtables (main+): the delegates of a page's button, MyDesignEditPage, MyDesignEditCanvasCtrl and its
 // delegates. Other versions' objects have none of them.
 constexpr uint64_t kPageButton = 0x4a5efe8, kMyDesignEditPage = 0x49f2b70;
 constexpr uint64_t kCanvasCtrl = 0x4a00868, kCanvasCtrlDelegate = 0x4a00b30;
@@ -408,12 +406,12 @@ void canvas_input(CPU& c, const KeyHandler* h, uint64_t f) {
 
 // ---- messages ---------------------------------------------------------------------------------------------------
 
-// The layout framework's button handlers (main+3c4b870 runs them after the page's focus manager, main+3c4b1fc each,
+// The layout framework's button handlers (main+3c4b880 runs them after the page's focus manager, main+3c4b20c each,
 // x0 = it, w3 bit 0: input blocked) are Lp::UI::KeyHandlers (acnh_types.h), the object their trigger delegate
 // calls their owner. The message window's page turner (class main+0x49fc8f0, its handlers on the buttons A and B
 // advance the text) is on only while a page is fully shown and waits, the ▼ under it. A click then (one no list item
 // took in two frames, anywhere on the screen) presses A; with no message waiting, a click in the world does nothing.
-uint64_t g_page_turner = 0x49fc8f0;
+constexpr uint64_t kPageTurner = 0x49fc8f0;
 
 void button_input(CPU& c) {
     auto* h = as<KeyHandler>(c.x[0]);
@@ -434,7 +432,7 @@ void button_input(CPU& c) {
         if (!known) log("acnh: a button handler is on, owner class %s", describe(vt).c_str());
     }
 
-    if (!owner || *owner != kModuleBase + g_page_turner) return;
+    if (!owner || *owner != kModuleBase + kPageTurner) return;
 
     uint64_t f = g_frame.load();
     if (!g_click.pending) {
@@ -455,18 +453,8 @@ void button_input(CPU& c) {
 
 }  // namespace
 
-// For 2.0.7 (games/acnh/v2_0_7.cpp): the same hooks at its own addresses.
-void acnh_focus_input(CPU& c, uint64_t set_focus) {
-    g_set_focus = set_focus;
-    focus_input(c);
-}
-void acnh_button_input(CPU& c, uint64_t page_turner) {
-    g_page_turner = page_turner;
-    button_input(c);
-}
-
-NX_HOOK(0x31c3f98, gui_touch_update);
-NX_HOOK(0x3c48c60, focus_input);
-NX_HOOK(0x3c4b1fc, button_input);
+NX_HOOK(0x31c3fa8, gui_touch);
+NX_HOOK(0x3c48c70, focus_input);
+NX_HOOK(0x3c4b20c, button_input);
 
 }  // namespace nx

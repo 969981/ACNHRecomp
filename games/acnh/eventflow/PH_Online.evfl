@@ -1,0 +1,140 @@
+# Our online flows (EventFlow/PH_Online.bfevfl, served by the runtime: runtime/src/online_flows.cpp).
+# They only call the game's own actions and subflows, with its texts, as Orville's flows do
+# (SNPC_dod_20_Airport_InetHost, SNPC_dod_21_Airport_InetVisitor) but without him:
+#   JoinFromIsland  join the session whose Dodo Code is in the keyboard text, from the player's island
+#   JoinFromTitle   the same from the GrowUp stage after Continue, in place of System_GrowUp::Continue; a failed join
+#                   ends as Continue does, on the player's island
+#   OpenGate        open the gate to anyone with the Dodo Code
+# Cross-file calls need the entries the runtime adds to EventFlow/Info/EventFlowInfoProduct.byml.
+# NetAllSessionIsFull and NetFindOnlyOneSessionIsOver8NX are inverted bools (0 = true, functions.csv), which the
+# compiler takes into account: `if Query():` is the true case.
+# Build with EventFlowToCode (eventflow-csharp), outside the project's build:
+#   dotnet EventFlowToCode.CLI.dll compile PH_Online.evfl --functions functions.csv -o PH_Online.bfevfl
+
+# Orville's checks before a trip (SNPC_dod_AirPort::Root, SNPC_dod_01_Airport_NormalSeq): travel unlocked, on the
+# player's own island, not dreaming, the day's GrowUp done (5 AM), no Party Play; after the login, a profile the server
+# refused (SNPC_dod_21_Airport_InetVisitor, SNPC_dod_20_Airport_InetHost)
+flow JoinFromIsland():
+    if (not System.EventFlags['cPlayer:OdekakeTutorial']) or (EventFlowSystemActor.NetIsDreaming()) or (not EventFlowSystemActor.IsMyVillage()) or (EventFlowSystemActor.EnvHourOverGrowUp()) or (EventFlowSystemActor.IsSharePlay(0)):
+        EventFlowSystemActor.OpenMessageWindow('Dialog/DIALOG_Msg:10702', true)
+        EventFlowSystemActor.ExitFlowchart()
+    EventFlowSystemActor.CheckFreeCommunication(true)
+    if not EventFlowSystemActor.IsApprovedFreeCommunication():
+        EventFlowSystemActor.ExitFlowchart()
+    run FirstInternet()
+    run System_ServerRegistration::UserRegist(WithLogin=true, Terminate=true, WithSave=true)
+    if (System.EventFlags['cPlayer:UploadPlayerProfileIllegal']) and (not System.EventFlags['cPlayer:ImprovePlayerProfile']):
+        run Fail(Message='Dialog/DIALOG_Msg:10702', Home=false)
+    else:
+        run Join(Home=false)
+
+flow JoinFromTitle():
+    run System_GrowUp::DateCheck()
+    EventFlowSystemActor.TimeLock('cLock')
+    run System_GrowUp::CallGrowUpGameWeatherProcess()
+    run System_GrowUp::BCATProcess()
+    EventFlowSystemActor.SaveGrowUp('cStart')
+    run System_WherearenGrowUp::WherearenProcess()
+    run System_GrowUp::CallGrowUpPatchProcess()
+    EventFlowSystemActor.TimeLock('cUnlock')
+    run System_GrowUp::NSOProcess()
+    run System_GrowUp::NSOOptimizeEnd()
+    run System_GrowUp::Save()
+    if (not System.EventFlags['cPlayer:OdekakeTutorial']) or (EventFlowSystemActor.NetIsDreaming()) or (not EventFlowSystemActor.IsMyVillage()) or (EventFlowSystemActor.EnvHourOverGrowUp()) or (EventFlowSystemActor.IsSharePlay(0)):
+        EventFlowSystemActor.OpenMessageWindow('Dialog/DIALOG_Msg:10702', true)
+        run GoHome()
+    else:
+        EventFlowSystemActor.CheckFreeCommunication(true)
+        if not EventFlowSystemActor.IsApprovedFreeCommunication():
+            run GoHome()
+        else:
+            run FirstInternet()
+            run System_ServerRegistration::UserRegist(WithLogin=true, Terminate=false, WithSave=true)
+            if EventFlowSystemActor.CheckErrorType(2):
+                run GoHome()
+            elif (System.EventFlags['cPlayer:UploadPlayerProfileIllegal']) and (not System.EventFlags['cPlayer:ImprovePlayerProfile']):
+                run Fail(Message='Dialog/DIALOG_Msg:10702', Home=true)
+            else:
+                run Join(Home=true)
+
+# Started by the game itself (online.auto_open): a check that fails ends it without a word
+flow OpenGate():
+    if (not System.EventFlags['cPlayer:OdekakeTutorial']) or (EventFlowSystemActor.NetIsDreaming()) or (not EventFlowSystemActor.IsMyVillage()) or (EventFlowSystemActor.EnvHourOverGrowUp()) or (EventFlowSystemActor.IsSharePlay(0)):
+        EventFlowSystemActor.ExitFlowchart()
+    EventFlowSystemActor.CheckFreeCommunication(true)
+    if not EventFlowSystemActor.IsApprovedFreeCommunication():
+        EventFlowSystemActor.ExitFlowchart()
+    run FirstInternet()
+    run System_ServerRegistration::UserRegist(WithLogin=true, Terminate=true, WithSave=true)
+    if (System.EventFlags['cPlayer:UploadPlayerProfileIllegal']) and (not System.EventFlags['cPlayer:ImprovePlayerProfile']):
+        EventFlowSystemActor.NetEndSessionVillage('cEndVillageSession', false)
+        EventFlowSystemActor.ExitFlowchart()
+    EventFlowSystemActor.NetCreateSessionVillage('cPassword', false)
+    if System.EventFlags['cPlayer:EquipLicenseHelmet']:
+        System.EventFlags['cPlayer:EquipLicenseHelmet'] = false
+        Player.PlayerOutfitFieldMakeToolKit('cOff')
+    EventFlowSystemActor.OpenVillageGate(false)
+
+local flow FirstInternet():
+    if not System.EventFlags['cPlayer:OdekakeFirstInternet']:
+        EventFlowSystemActor.OpenMessageWindow('Dialog/DIALOG_Msg:0804', true)
+        System.EventFlags['cPlayer:OdekakeFirstInternet'] = true
+
+local flow Join(Home: bool):
+    EventFlowSystemActor.MessageLockNext(1)
+    EventFlowSystemActor.OpenMessageWindow('TalkSys/SYS_Network:003', false)
+    EventFlowSystemActor.NetFindSessionVillage('cPassword')
+    EventFlowSystemActor.MessageSuspend()
+    EventFlowSystemActor.MessageUnlockNext()
+    switch EventFlowSystemActor.NetFoundVillageNum():
+        case 0:
+            run Fail(Message='Dialog/DIALOG_Msg:10702', Home=Home)
+        default:
+            if EventFlowSystemActor.NetAllSessionIsFull():
+                run Fail(Message='Dialog/DIALOG_Msg:0803', Home=Home)
+            elif EventFlowSystemActor.NetFindOnlyOneSessionIsOver8NX():
+                run Fail(Message='Dialog/DIALOG_Msg:10702', Home=Home)
+            else:
+                run Depart(Home=Home)
+
+local flow Depart(Home: bool):
+    EventFlowSystemActor.MessageLockNext(1)
+    EventFlowSystemActor.OpenMessageWindow('TalkSys/SYS_Network:004', false)
+    EventFlowSystemActor.NetJoinSessionVillage()
+    EventFlowSystemActor.NetDemoLock(0)
+    EventFlowSystemActor.MessageSuspend()
+    EventFlowSystemActor.MessageUnlockNext()
+    if EventFlowSystemActor.CheckErrorType(2):
+        run Fail(Message='Dialog/DIALOG_Msg:10702', Home=Home)
+    else:
+        if Home:
+            System.EventFlags['cPlayer:EquipLicenseHelmet'] = false
+        else:
+            run PutAway()
+        EventFlowSystemActor.NetEnterVillage()
+
+# What Orville puts away before a visit (SNPC_dod_AirPort::LandMakingRemove_Visitor, RentalMannequinCodeRemove)
+local flow PutAway():
+    if System.EventFlags['cPlayer:EquipLicenseHelmet']:
+        if Player.HotelMannequinIsRentalAny():
+            Player.HotelMannequinRental(false, true, true, false)
+        else:
+            System.EventFlags['cPlayer:EquipLicenseHelmet'] = false
+            Player.PlayerOutfitFieldMakeToolKit('cOff')
+    elif Player.HotelMannequinIsRentalAny():
+        Player.HotelMannequinRental(false, false, true, false)
+
+local flow Fail(Message: str, Home: bool):
+    EventFlowSystemActor.NetEndSessionVillage('cEndVillageSession', false)
+    EventFlowSystemActor.OpenMessageWindow(Message, true)
+    if Home:
+        run GoHome()
+
+# How System_GrowUp::ContinueCommon ends
+local flow GoHome():
+    if not System.EventFlags['cPlayer:TownNewsReserve']:
+        EventFlowSystemActor.SystemRequestChangeStage('cMainFieldPlayerHouse', 'cCircle', 'cCircle', 'cBlack', 1.0, 1.0)
+    elif (System.EventFlags['cLand:BuiltTownOffice']) and (not System.EventFlags['cLand:BuiltTownOfficeToday']):
+        EventFlowSystemActor.SystemRequestChangeStage('cGrowUpTalk', 'cCircle', 'cCircle', 'cBlack', 1.0, 1.0)
+    else:
+        EventFlowSystemActor.SystemRequestChangeStage('cGrowUpTalkEventPlaza', 'cCircle', 'cCircle', 'cBlack', 1.0, 1.0)

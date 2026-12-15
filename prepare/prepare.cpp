@@ -260,18 +260,14 @@ Tree tree_of(const fs::path& dir) {
 
 // ---- ACNH's data ------------------------------------------------------------------------------------------------
 
-// tmouh's SpeedFix for this build of main (prepare/recomp/acnh/SPEEDFIX.md), "" for a version it was not made for
+// tmouh's SpeedFix for main 3.0.3 (prepare/recomp/acnh/SPEEDFIX.md), "" for any other build
 std::string speedfix_for(const std::string& build_id) {
-    const char* file = build_id == "FCD2BB238ABE99E925B4E452DF1F41F1"   ? "speedfix-3.0.2.pchtxt"
-                       : build_id == "FF1D1C05670DB6021C85B624A710B963" ? "speedfix-3.0.3.pchtxt"
-                                                                        : nullptr;
-    if (!file) return "";
-    auto it = rc::acnh_data().find(file);
+    if (build_id != "FF1D1C05670DB6021C85B624A710B963") return "";  // main 3.0.3
+    auto it = rc::acnh_data().find("speedfix-3.0.3.pchtxt");
     return it == rc::acnh_data().end() ? "" : it->second;
 }
 
-// The hooks of main for this build id ("" when the version is not known: recompiled without hooks, as setup_acnh.py
-// does), and the hooks file's name in ACNHRecomp (games/acnh/...).
+// The hooks of main for this build id ("" when it is not 3.0.3's), and the hooks file's name in ACNHRecomp (games/acnh/...).
 void hooks_for(const std::string& build_id, std::string& text, std::string& repo_path) {
     std::istringstream in(rc::acnh_data().at("versions.txt"));
     std::string ln;
@@ -336,7 +332,7 @@ public:
     }
 
 private:
-    // Whether main of this build gets the 60 FPS variant: a version whose hooks and SpeedFix are known (3.0.2, 3.0.3).
+    // Whether main of this build gets the 60 FPS variant: 3.0.3, whose hooks and SpeedFix are known.
     bool variant_applies() const {
         std::string text, path;
         hooks_for(build_id_, text, path);

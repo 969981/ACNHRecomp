@@ -82,8 +82,8 @@ game's settings (About).
 
 Needs: $NEEDS
 
-Settings: in the launcher (Settings), or in the game with F1 (on a controller: Minus + Plus). Version 3.0.2 or
-3.0.3 of the game gets every fix of the port.
+Settings: in the launcher (Settings), or in the game with F1 (on a controller: Minus + Plus). The game must
+have update 3.0.3: with an earlier version, install update 3.0.3 in your emulator and extract the ExeFS and RomFS again.
 
 Problems, questions, saves: our Discord (https://discord.gg/VJW9Dtdu7a) or the issues of
 https://github.com/Nycolazs/ACNHRecomp. A report made in the game's settings (About > Report a problem) helps a lot.
@@ -123,8 +123,8 @@ fi
   [ -z "$texts" ] || { echo "The licence texts that came with the libraries above: $texts"; echo; }
   echo "Built into the launcher and acnh_prepare (the preparation of the game folder): Capstone 5.0.7, which the"
   echo "recompiler disassembles the game's code with (https://www.capstone-engine.org, BSD 3-clause, with LLVM's licence"
-  echo "for its tables: LICENSE-capstone.txt, LICENSE-capstone-llvm.txt); and tmouh's \"ACNH 60 FPS + SpeedFix\" patches of"
-  echo "main for 3.0.2 and 3.0.3 (https://github.com/tmouh/acnh-60fps), unchanged, by tmouh, licensed CC BY-NC 4.0"
+  echo "for its tables: LICENSE-capstone.txt, LICENSE-capstone-llvm.txt); and tmouh's \"ACNH 60 FPS + SpeedFix\" patch of"
+  echo "main 3.0.3 (https://github.com/tmouh/acnh-60fps), unchanged, by tmouh, licensed CC BY-NC 4.0"
   echo "(https://creativecommons.org/licenses/by-nc/4.0/; SPEEDFIX.txt), with which the preparation recompiles main for"
   echo "the native 60 FPS."
   echo

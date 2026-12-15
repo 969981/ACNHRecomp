@@ -61,6 +61,24 @@ struct SafeString {
 };
 static_assert(sizeof(SafeString) == 0x10);
 
+// A string in a buffer of its own (sead::FixedSafeStringBase)
+template <typename Char, int N>
+struct FixedSafeString {
+    const void* vtable;
+    Char* string_top;  // buffer
+    int32_t capacity;  // N
+    Char buffer[N];
+};
+static_assert(sizeof(FixedSafeString<char, 128>) == 0x98);  // buffer at 0x14
+
+// A wide string in a buffer elsewhere (sead::BufferedSafeStringBase<char16_t>)
+struct WBufferedSafeString {
+    const void* vtable;
+    char16_t* string_top;
+    int32_t capacity;  // in characters, the terminator included
+};
+static_assert(offsetof(WBufferedSafeString, capacity) == 0x10);
+
 struct Heap;
 
 struct IDisposer {

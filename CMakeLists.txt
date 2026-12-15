@@ -128,6 +128,17 @@ if(WIN32)
     add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN)
 endif()
 
+# Our online flows (games/acnh/eventflow/PH_Online.evfl, compiled outside the build), served by
+# runtime/src/online_flows.cpp:
+# the .bfevfl's bytes as kOnlineFlow in ${NX_GEN_INC}/online_flow.inc
+set(NX_GEN_INC "${CMAKE_BINARY_DIR}/gen_inc")
+set(NX_ONLINE_FLOW "${CMAKE_SOURCE_DIR}/games/acnh/eventflow/PH_Online.bfevfl")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${NX_ONLINE_FLOW}")
+file(READ "${NX_ONLINE_FLOW}" hex HEX)
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," hex "${hex}")
+file(WRITE "${NX_GEN_INC}/online_flow.tmp" "static const unsigned char kOnlineFlow[] = {${hex}};\n")
+configure_file("${NX_GEN_INC}/online_flow.tmp" "${NX_GEN_INC}/online_flow.inc" COPYONLY)
+
 # Unit tests of runtime pieces that build without the game (docs/nvn/WINDOWS-PLAN.md, "Test plan"): ctest.
 option(NX_TESTS "Build the standalone unit tests" OFF)
 include(FetchContent)
@@ -259,17 +270,37 @@ if(NX_TESTS AND NOT ANDROID)
     add_executable(shortcut_test tests/shortcut_test.cpp)
     target_include_directories(shortcut_test PRIVATE launcher runtime/src)
     add_test(NAME shortcut COMMAND shortcut_test)
+    add_executable(discord_url_test tests/discord_url_test.cpp)
+    target_include_directories(discord_url_test PRIVATE launcher)
+    add_test(NAME discord_url COMMAND discord_url_test)
     # Needs the game's RomFS: run by hand, nookkit_test <data root>/extract/romfs.
-    add_executable(nookkit_test tests/nookkit_test.cpp runtime/src/nookkit.cpp)
-    target_include_directories(nookkit_test PRIVATE runtime/src runtime/include)
+    add_executable(nookkit_test tests/nookkit_test.cpp runtime/src/nookkit.cpp runtime/src/online_flows.cpp
+        runtime/src/byml.cpp)
+    target_include_directories(nookkit_test PRIVATE runtime/src runtime/include "${NX_GEN_INC}")
     target_link_libraries(nookkit_test PRIVATE libzstd_static)
     # Needs the game's RomFS: run by hand, glyph_font_test <data root>/extract/romfs [<out>].
-    add_executable(glyph_font_test tests/glyph_font_test.cpp runtime/src/glyph_font.cpp runtime/src/nookkit.cpp)
-    target_include_directories(glyph_font_test PRIVATE runtime/src runtime/include)
+    add_executable(glyph_font_test tests/glyph_font_test.cpp runtime/src/glyph_font.cpp runtime/src/nookkit.cpp
+        runtime/src/online_flows.cpp runtime/src/byml.cpp)
+    target_include_directories(glyph_font_test PRIVATE runtime/src runtime/include "${NX_GEN_INC}")
     target_link_libraries(glyph_font_test PRIVATE libzstd_static)
     add_executable(polygon_offset_test tests/polygon_offset_test.cpp)
     target_include_directories(polygon_offset_test PRIVATE runtime/src/nvn)
     add_test(NAME polygon_offset COMMAND polygon_offset_test)
+    add_executable(byml_test tests/byml_test.cpp runtime/src/byml.cpp)
+    target_include_directories(byml_test PRIVATE runtime/src)
+    add_test(NAME byml COMMAND byml_test)
+    # Needs the game's RomFS: run by hand, byml_dump_test <data root>/extract/romfs.
+    add_executable(byml_dump_test tests/byml_dump_test.cpp runtime/src/byml.cpp)
+    target_include_directories(byml_dump_test PRIVATE runtime/src)
+    add_executable(online_flows_test tests/online_flows_test.cpp runtime/src/online_flows.cpp runtime/src/byml.cpp)
+    target_include_directories(online_flows_test PRIVATE runtime/src runtime/include "${NX_GEN_INC}")
+    add_test(NAME online_flows COMMAND online_flows_test)
+    add_executable(online_join_test tests/online_join_test.cpp runtime/src/online_join.cpp)
+    target_include_directories(online_join_test PRIVATE runtime/src)
+    add_test(NAME online_join COMMAND online_join_test)
+    add_executable(discord_join_test tests/discord_join_test.cpp runtime/src/discord_join.cpp)
+    target_include_directories(discord_join_test PRIVATE runtime/src)
+    add_test(NAME discord_join COMMAND discord_join_test)
     add_executable(tiling_test tests/tiling_test.cpp runtime/src/nvn/nvn_tiling.cpp)
     target_include_directories(tiling_test PRIVATE runtime/src/nvn)
     add_test(NAME tiling COMMAND tiling_test --selftest)
@@ -900,7 +931,9 @@ endif()
 target_sources(${NX_GAME} PRIVATE runtime/src/hle_ssl.cpp runtime/src/hle_npns.cpp runtime/src/rustendo_status.cpp
     runtime/src/save_unlink.cpp runtime/src/nex_watch.cpp runtime/src/host_ping.cpp)
 target_link_libraries(${NX_GAME} PRIVATE mbedtls mbedx509 mbedcrypto)
-target_sources(${NX_GAME} PRIVATE runtime/src/nookkit.cpp)
+target_sources(${NX_GAME} PRIVATE runtime/src/nookkit.cpp runtime/src/byml.cpp runtime/src/online_flows.cpp
+    runtime/src/online_join.cpp runtime/src/discord_join.cpp)
+target_include_directories(${NX_GAME} PRIVATE "${NX_GEN_INC}")  # online_flow.inc
 target_link_libraries(${NX_GAME} PRIVATE libzstd_static)
 if(WIN32)
     set(ZLIB_USE_STATIC_LIBS ON)  # vcpkg's static zlib (tools/setup_acnh.py): zs.lib

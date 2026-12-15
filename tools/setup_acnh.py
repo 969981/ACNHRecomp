@@ -7,8 +7,7 @@ usage: python3 tools/setup_acnh.py --game <game folder> [--mod <name>=<zip>]... 
        python3 tools/setup_acnh.py [--out <folder>]          (later runs: the game folder is linked, the rest is checked)
   The game folder holds the game's executables and files as your own console dump gives them: exefs/ (main, sdk,
   subsdk0, main.npdm) and romfs/ (the update applied; extract/romfs/ is accepted too), and aoc/<index>/ for add-on
-  content. It is linked into the data folder, not copied: keep it where it is. Any version of the game builds
-  (games/acnh/versions.txt, docs/VERSIONS.md); one version per --out folder.
+  content. It is linked into the data folder, not copied: keep it where it is. The game must have update 3.0.3.
   env: JOBS=<compile jobs> (default: free RAM / 700 MB, at most the core count)   FORCE=<stage> to redo one stage
        (game, recomp, shaders, harness, glyphs)
 
@@ -586,11 +585,13 @@ def main():
 
     # ---- version ------------------------------------------------------------------------------------------------
     say("version")
-    # Main's build id picks the profile (games/acnh/versions.txt): the hooks file of a known build, none for the others.
+    # Main must be 3.0.3's (games/acnh/versions.txt): its hooks are games/acnh/hooks.txt.
     run([py, "-I", "tools/acnh_version.py", G])
     get = lambda k: subprocess.run([py, "-I", "tools/acnh_version.py", G, "--get", k], capture_output=True,
                                    text=True, cwd=ROOT).stdout.strip()
     hooks, version = get("hooks"), get("version")
+    if hooks == "-":
+        fail(f"the game's main is version {version}, not 3.0.3: install update 3.0.3 and dump the game again")
 
     # ---- recompile ----------------------------------------------------------------------------------------------
     say("recompile (main, sdk, subsdk0)")
@@ -602,7 +603,7 @@ def main():
         if mod == "main" and hooks != "-":
             h = ["--hooks", hooks]  # instructions that call the runtime first, at the addresses of this build only
         pch = os.path.join(G, "speedfix_main.pchtxt")
-        if mod == "main" and version in ("3.0.2", "3.0.3") and os.path.exists(pch):
+        if mod == "main" and version == "3.0.3" and os.path.exists(pch):
             h += ["--variant", pch]  # the native 60 FPS variant (tools/setup_60fps.sh; tmouh's patch has both builds)
         profile = " ".join(h) or "none"
         gen = os.path.join(G, "gen", mod)

@@ -571,8 +571,10 @@ const char* const kToolchainFault = "the toolchain files the preparation carries
 //      not confirmed against the game's binary): every platform's library is built again, the Importer's too
 //   6: guest LDAR kept as LDAR on the arm64 targets (no RCPC), and main's new hooks (the tool ring's projection on
 //      3.0.2 and 3.0.3, the depth of field's texel size on 3.0.3): every platform's library is built again
-constexpr int kRevision = 6;
-static int first_good_revision(const std::string&) { return 6; }
+//   7: 3.0.3 only: main 3.0.3's hooks gain the amiibo camp gate (games/acnh/hooks.txt), which the 0.13.0 test builds'
+//      revision 6 lacks: every platform's library is built again
+constexpr int kRevision = 7;
+static int first_good_revision(const std::string&) { return 7; }
 
 static bool x86_target(const Target& t) { return std::string(t.triple).rfind("x86_64", 0) == 0; }
 

@@ -1,9 +1,9 @@
 #!/bin/bash
-# Native 60 FPS for ACNH 3.0.2 and 3.0.3: the game's logic at 60 updates a second with every per-update amount rescaled, so it
+# Native 60 FPS for ACNH 3.0.3: the game's logic at 60 updates a second with every per-update amount rescaled, so it
 # plays at its normal speed (Settings > Video > Frame rate > 60).
 #
 # The rescaling is tmouh's "ACNH 60 FPS + SpeedFix" (https://github.com/tmouh/acnh-60fps, CC BY-NC 4.0): 6,417
-# code and data words for main (3.0.2 or 3.0.3, one patch each), 1,437 values in romfs/Pack/StaticParam.pack and three villager tables, each
+# code and data words for main 3.0.3, 1,437 values in romfs/Pack/StaticParam.pack and three villager tables, each
 # measured against the 30 FPS game. It is not part of this repository: this script downloads it (a pinned commit)
 # into private/, builds the parameter file from your own dump, and recompiles main with the patch as a second body
 # of every function it changes (recomp --variant): one build plays at 30 or at 60, picked in the settings.
@@ -24,11 +24,8 @@ say() { printf '\n== %s\n' "$*"; }
 
 [ -f "$G/exefs/main" ] && [ -d "$G/extract/romfs" ] || { echo "run tools/setup_acnh.py first"; exit 1; }
 id=$("$PY" -c "print(open('$G/exefs/main','rb').read(0x50)[0x40:0x50].hex().upper())")
-case "$id" in  # tmouh's patch for this build of main, and this build's hooks (games/acnh/versions.txt)
-  FCD2BB238ABE99E925B4E452DF1F41F1) PCH=speedfix_main_302.pchtxt HOOKS=games/acnh/hooks.txt ;;
-  FF1D1C05670DB6021C85B624A710B963) PCH=speedfix_main.pchtxt HOOKS=games/acnh/hooks-3.0.3.txt ;;
-  *) echo "main is not 3.0.2 or 3.0.3 (build id $id)"; exit 1 ;;
-esac
+[ "$id" = FF1D1C05670DB6021C85B624A710B963 ] || { echo "main is not 3.0.3's (build id $id)"; exit 1; }
+PCH=speedfix_main.pchtxt HOOKS=games/acnh/hooks.txt  # tmouh's patch for main 3.0.3, and its hooks
 
 say "download the SpeedFix ($REPO_URL @ ${COMMIT:0:7})"
 if [ ! -d "$SRC/.git" ]; then

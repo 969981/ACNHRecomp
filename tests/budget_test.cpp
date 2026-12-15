@@ -16,22 +16,13 @@ void expect(bool ok, const char* what, int line) {
 
 constexpr uint64_t kMiB = 1ull << 20;
 
-const nx::BudgetTable* table_for(const char* version) {
-    for (const nx::BudgetTable& b : nx::kBudgetTables)
-        if (std::strcmp(b.version, version) == 0) return &b;
-    return nullptr;
-}
-
 uint64_t sum(const uint64_t (&values)[6]) {
     uint64_t total = 0;
     for (uint64_t v : values) total += v;
     return total;
 }
 
-void moved(const char* version, uint64_t scene_extra) {
-    const nx::BudgetTable* b = table_for(version);
-    EXPECT(b != nullptr);
-    if (!b) return;
+void moved(const nx::BudgetTable* b, uint64_t scene_extra) {
     const nx::BudgetValues v = nx::budget_values(*b);
     EXPECT(b->scene_extra == scene_extra);
     EXPECT(v.sys == b->values[0] + 64 * kMiB);
@@ -41,11 +32,8 @@ void moved(const char* version, uint64_t scene_extra) {
 }
 
 void check() {
-    moved("3.0.3", 8 * kMiB);
-    moved("3.0.2", 0);
-    moved("2.0.7", 0);
-    // 1.0.0 has no scene extra either (only its cSys moves).
-    moved("1.0.0", 0);
+    EXPECT(std::strcmp(nx::kBudget303.version, "3.0.3") == 0);
+    moved(&nx::kBudget303, 8 * kMiB);
 }
 
 }  // namespace

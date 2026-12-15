@@ -1,0 +1,20 @@
+# The pre-commit guard (tools/check_no_game_data.sh) on each pull request, for whoever has not installed it as a hook.
+# Its own workflow, so that every pull request is checked, docs-only ones too.
+name: No game data
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  game-data:
+    name: No game data
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # the base commit, for the range
+      - run: bash tools/check_no_game_data.sh "${{ github.event.pull_request.base.sha }}...HEAD"

@@ -4,7 +4,7 @@
 //
 //   Check      the inputs (io/inputs.h probe()), the game folder, the free space and the tools
 //   ExeFS      exefs/main, sdk, subsdk0, main.npdm copied; analysis/<module>.bin, the flat images the loader maps
-//   Recompile  gen/<module>/: the modules to C++ (recomp/), main with the native 60 FPS variant on 3.0.2 / 3.0.3
+//   Recompile  gen/<module>/: the modules to C++ (recomp/), main with the native 60 FPS variant
 //   Shaders    spirv/: the game's shaders to SPIR-V (the shader tool: tools/maxwell/spirv_harness, built native)
 //   Packs      romfs.pak from the player's RomFS (unless in place), aoc/<index>/ for add-ons, spirv.pak
 //   Compile    game/<platform>/: the game's library for each platform chosen (gamelib/, with zig); gen/ goes after
@@ -38,7 +38,7 @@ struct Options {
     // The game folder: empty, or a game folder prepared before. "" with in_place: the folder holding the RomFS.
     std::string out;
     std::vector<std::string> platforms;  // gl::targets() names; empty: this device's (gl::host_target())
-    bool variant_60fps = true;           // main with tmouh's SpeedFix as a second body (3.0.2, 3.0.3)
+    bool variant_60fps = true;           // main with tmouh's SpeedFix as a second body
     // The player's RomFS stays loose where it is, as the game folder's romfs/ (or extract/romfs/): no romfs.pak, no
     // copy. Taken on its own when the RomFS already is there.
     bool in_place = false;
