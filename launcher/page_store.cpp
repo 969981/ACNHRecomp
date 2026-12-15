@@ -9,6 +9,7 @@
 // a store mod is at most a few MB of text.
 #include "launcher.h"
 #include "mod_store.h"
+#include "ui/theme.h"
 
 #include <SDL3/SDL.h>
 
@@ -49,13 +50,13 @@ std::string s8(const fs::path& p) {
     return std::string(u.begin(), u.end());
 }
 
-// The launcher's colours (pages.cpp): the island notice board.
+// The launcher's colours (pages.cpp): Project Dodo's (ui/theme.h).
 constexpr unsigned rgb(int r, int g, int b, int a = 255) { return IM_COL32(r, g, b, a); }
-const unsigned kInk = rgb(107, 84, 68), kInkSoft = rgb(154, 133, 113), kSand = rgb(251, 244, 220);
-const unsigned kSandDeep = rgb(241, 230, 194), kBoard = rgb(255, 252, 240), kGreen = rgb(120, 195, 106);
-const unsigned kLeafDeep = rgb(78, 154, 69), kLeafPale = rgb(227, 243, 220), kMint = rgb(78, 195, 179);
-const unsigned kOrange = rgb(240, 164, 58), kRed = rgb(236, 122, 107), kBlue = rgb(92, 172, 222);
-const unsigned kWhite = rgb(255, 255, 255), kPurple = rgb(166, 138, 214), kYellow = rgb(246, 211, 74);
+const unsigned kInk = nx::ui::kThemeInk, kInkSoft = nx::ui::kThemeInkSoft, kSand = nx::ui::kThemeSand;
+const unsigned kSandDeep = nx::ui::kThemeSandDeep, kBoard = nx::ui::kThemeBoard, kGreen = nx::ui::kThemeLeaf;
+const unsigned kLeafDeep = nx::ui::kThemeLeafDeep, kLeafPale = nx::ui::kThemeLeafPale, kMint = nx::ui::kThemeLagoon;
+const unsigned kOrange = nx::ui::kThemeBell, kRed = nx::ui::kThemeCoral, kBlue = rgb(92, 172, 222);
+const unsigned kWhite = rgb(255, 255, 255), kPurple = rgb(166, 138, 214), kYellow = nx::ui::kThemeSun;
 
 ImVec4 col4(unsigned c) { return ImGui::ColorConvertU32ToFloat4(c); }
 

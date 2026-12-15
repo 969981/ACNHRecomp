@@ -158,6 +158,8 @@ void page_nav_item() {
 }
 std::string g_toast;
 double g_toast_until = 0;
+bool g_slider_held = false;  // a slider under the finger this frame: it takes the drag, the page does not scroll
+
 bool g_restart_note = false;
 void drag_scroll(bool horizontal = false);  // below: a finger dragged over a list scrolls it
 void section(const char* key);
@@ -263,11 +265,20 @@ void store(const std::string& key, const std::string& value) {
 }
 
 // A setting row: name and explanation on the left, the control on the right (below when narrow).
+// Hovered, or holding the focus while a keyboard or controller drives, the focus bar lies under it (Project Dodo's
+// screen, docs/UI_DESIGN.md: based on the Horizons fork's rows, ProjectHorizons/Horizons 6799542 by Rafa, MIT).
 void row(const char* label, const char* desc, const std::function<void(float width)>& control) {
     float avail = ImGui::GetContentRegionAvail().x;
     bool narrow = avail < 560.0f * g_scale;
     float ctrl_w = narrow ? avail : std::min(360.0f * g_scale, avail * 0.45f);
     ImGui::PushID(label);
+    const ImGuiID scope = ImGui::GetID("##row");
+    const ImVec2 row_min = ImGui::GetCursorScreenPos();
+    ImDrawList* row_dl = ImGui::GetWindowDrawList();
+    ImDrawListSplitter split;  // the bar under the row, drawn once its height is known
+    split.Split(row_dl, 2);
+    split.SetCurrentChannel(row_dl, 1);
+    ImGui::PushFocusScope(scope);
     ImGui::BeginGroup();
     float text_w = narrow ? avail : avail - ctrl_w - 16.0f * g_scale;
     ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + text_w);
@@ -303,9 +314,20 @@ void row(const char* label, const char* desc, const std::function<void(float wid
         ImGui::SetWindowFontScale(1.0f);
         ImGui::PopStyleColor();
     }
+    ImGui::PopFocusScope();
+    {
+        const ImGuiContext& ctx = *ImGui::GetCurrentContext();
+        const float pad = 6.0f * g_scale;
+        const ImVec2 a(row_min.x - 10.0f * g_scale, row_min.y - pad);
+        const ImVec2 b(row_min.x + avail + 6.0f * g_scale, std::max(ImGui::GetItemRectMax().y, ImGui::GetCursorScreenPos().y) + pad);
+        const bool focused = ctx.NavCursorVisible && ctx.NavFocusScopeId == scope && ctx.NavWindow == ImGui::GetCurrentWindow();
+        const bool hovered = ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(a, b, false) && !g_slider_held;
+        split.SetCurrentChannel(row_dl, 0);
+        if (theme_nav_driving() ? focused : hovered) theme_focus_bar(row_dl, a, b, g_scale);
+        split.Merge(row_dl);
+    }
     ImGui::PopID();
-    ImGui::Dummy(ImVec2(0, 2.0f * g_scale));
-    dashes();
+    ImGui::Dummy(ImVec2(0, 10.0f * g_scale));
 }
 
 using Choices = std::vector<std::pair<std::string, std::string>>;  // value, shown text (already translated)
@@ -394,53 +416,32 @@ void combo(const std::string& key, const std::string& fallback, const Choices& c
 // and an empty ring when off, the change fading over 0.16 s; "On" / "Off" in it. Left / right set it from the keyboard
 // or a controller. Returns whether the value flipped this frame.
 bool draw_toggle_pill(bool& on, float width = 0) {
-    float h = ImGui::GetFrameHeight(), ir = h * 0.24f;
-    const char* label = tr(on ? "common.on" : "common.off");
-    ImVec2 ts = ImGui::CalcTextSize(label);
-    float chip_w = 10.0f * g_scale + 2 * ir + 7.0f * g_scale + std::max(ts.x, std::max(ImGui::CalcTextSize(tr("common.on")).x,
-                                                                         ImGui::CalcTextSize(tr("common.off")).x)) +
-                   16.0f * g_scale;
-    float hit_w = width > 0 ? std::max(width, chip_w) : chip_w;
+    const float h = ImGui::GetFrameHeight(), sw = theme_switch_width(g_scale);
+    const float hit_w = width > 0 ? std::max(width, sw) : sw;
     ImVec2 p = ImGui::GetCursorScreenPos();
     ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(0, 0, 0, 0));
     bool clicked = ImGui::InvisibleButton("##t", ImVec2(hit_w, h), ImGuiButtonFlags_EnableNav);
     ImGui::PopStyleColor();
     page_nav_item();
-    bool focused = ImGui::IsItemFocused();
-    const float hover = theme_hover();
+    const bool focused = ImGui::IsItemFocused();
+    theme_hover();
     bool changed = false;
-
     if (clicked) {
         on = !on;
         changed = true;
     } else if (focused) {
-        if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow, true)) {
-            if (on) {
-                on = false;
-                changed = true;
-            }
-        } else if (ImGui::IsKeyPressed(ImGuiKey_RightArrow, true)) {
-            if (!on) {
-                on = true;
-                changed = true;
-            }
-        }
+        if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow, true) && on) on = false, changed = true;
+        else if (ImGui::IsKeyPressed(ImGuiKey_RightArrow, true) && !on) on = true, changed = true;
     }
-    float* anim = ImGui::GetStateStorage()->GetFloatRef(ImGui::GetItemID() ^ 0x70661eu, on ? 1.0f : 0.0f);
-    *anim += ((on ? 1.0f : 0.0f) - *anim) * std::min(1.0f, ImGui::GetIO().DeltaTime / 0.16f * 3);
-    if (std::fabs((on ? 1.0f : 0.0f) - *anim) < 0.01f) *anim = on ? 1.0f : 0.0f;
-    const float t = *anim;
-
+    // Project Dodo's switch (theme_switch) at the control's right; a teal ring under keyboard or controller focus.
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    ImVec2 q(p.x + chip_w, p.y + h);
-    dl->AddRectFilled(p, q, theme_mix(kThemeBoard, kThemeLeafPale, t), h * 0.5f);
-    ImU32 edge = theme_mix(theme_mix(kThemeSandDeep, kThemeLeaf, t), kThemeLagoon, hover * (1 - t));
-    dl->AddRect(p, q, focused ? kThemeLagoonDeep : edge, h * 0.5f, 0, (focused ? 3.0f : 1.5f) * g_scale);
-    ImVec2 c(p.x + 10.0f * g_scale + ir, p.y + h * 0.5f);
-    if (t > 0) dl->AddCircleFilled(c, ir * t, kThemeLeafDeep);
-    if (t < 1) dl->AddCircle(c, ir - 1.0f * g_scale, theme_mix(kThemeInkSoft, kThemeLeafDeep, t), 0, 1.8f * g_scale);
-    if (t > 0.5f) theme_icon(dl, kIconCheck, c, ir * 0.75f, IM_COL32(255, 255, 255, 255));
-    dl->AddText(ImVec2(c.x + ir + 7.0f * g_scale, p.y + (h - ts.y) * 0.5f), kThemeInk, label);
+    const ImVec2 q(p.x + hit_w, p.y + h);
+    theme_switch(dl, p, q, on, g_scale);
+    if (focused && ImGui::GetCurrentContext()->NavCursorVisible) {
+        const float th = 30.0f * g_scale, cy = std::round(p.y + h * 0.5f);
+        dl->AddRect(ImVec2(q.x - sw - 3 * g_scale, cy - th * 0.5f - 3 * g_scale), ImVec2(q.x + 3 * g_scale, cy + th * 0.5f + 3 * g_scale),
+                    kThemeLagoonDeep, th * 0.5f + 3 * g_scale, 0, 2.5f * g_scale);
+    }
     return changed;
 }
 
@@ -457,7 +458,6 @@ void toggle(const std::string& key, bool fallback, float width = 0) {
     }
 }
 
-bool g_slider_held = false;  // a slider under the finger this frame: it takes the drag, the page does not scroll
 
 
 bool slider_control(int& v, int lo, int hi, const char* fmt, float width) {
@@ -757,18 +757,17 @@ bool lsfg_available() {
 // A heading over a group of rows.
 void section(const char* key) {
     ImGui::Dummy(ImVec2(0, 8 * g_scale));
-    // A leaf, then the heading in the title font.
+    // The heading in the title font, the coral rule under it (theme_rule).
     ImDrawList* dl = ImGui::GetWindowDrawList();
     ImVec2 p = ImGui::GetCursorScreenPos();
     ImFont* f = g_title_font ? g_title_font : ImGui::GetFont();
     const float fs = (g_title_font ? f->FontSize * ImGui::GetIO().FontGlobalScale * 0.78f : ImGui::GetFontSize() * 1.18f);
-    const ImVec2 ts = f->CalcTextSizeA(fs, FLT_MAX, 0, tr(key));
-    const float leaf = fs * 0.95f;
-    theme_leaf(dl, ImVec2(p.x + leaf * 0.5f, p.y + ts.y * 0.5f), leaf, -0.5f);
-    dl->AddText(f, fs, ImVec2(p.x + leaf + 8 * g_scale, p.y), kThemeInk, tr(key));
-    ImGui::Dummy(ImVec2(ImGui::GetContentRegionAvail().x, ts.y));
-    dashes();
-    ImGui::Dummy(ImVec2(0, 4 * g_scale));
+    const float w = ImGui::GetContentRegionAvail().x;
+    const ImVec2 ts = f->CalcTextSizeA(fs, FLT_MAX, w, tr(key));
+    dl->AddText(f, fs, ImVec2(p.x + 4 * g_scale, p.y), kThemeInk, tr(key), nullptr, w);
+    ImGui::Dummy(ImVec2(w, ts.y + 4 * g_scale));
+    theme_rule(dl, ImGui::GetCursorScreenPos(), w, g_scale);
+    ImGui::Dummy(ImVec2(0, 8 * g_scale));
 }
 
 // The choice that matches the console, tagged as such ("1080p (TV mode) · console original").
@@ -1985,18 +1984,6 @@ NavNames nav_names() {
     return {"L / R", "D-Pad", "A", "B"};
 }
 
-// nav.hint with its button names ("L / R", "D-Pad", "A", "B" in every language) replaced by n's.
-std::string nav_hint(const NavNames& n) {
-    std::string h = tr("nav.hint");
-    auto sub = [&](const std::string& from, const std::string& to) {
-        if (size_t at = h.find(from); at != std::string::npos) h.replace(at, from.size(), to);
-    };
-    sub("L / R  ", n.tabs + "  ");
-    sub("D-Pad  ", n.move + "  ");
-    sub("    A  ", "    " + n.ok + "  ");
-    sub("    B  ", "    " + n.back + "  ");
-    return h;
-}
 
 // A shoulder button's label with a drawn arrow: "◀ L1" or "R1 ▶", centred in the button at p of the given size.
 void bumper_label(ImDrawList* dl, ImVec2 p, ImVec2 size, const std::string& label, bool left, ImU32 col) {
@@ -2115,8 +2102,8 @@ bool settings_draw(float scale, ImFont* title, float opening) {
     }
     bool portrait = ds.x < ds.y * 1.2f;
     g_slider_held = false;  // set again by a slider still held (slider)
-    // Dim the game, in bark.
-    ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), ds, rgb(60, 45, 30, 130));
+    // Dim the game, in dodo green.
+    ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), ds, rgb(10, 36, 32, 140));
     ImVec2 size = portrait ? ImVec2(ds.x * 0.96f, ds.y * 0.94f)
                            : ImVec2(std::min(ds.x * 0.92f, 1180.0f * scale), std::min(ds.y * 0.9f, 680.0f * scale));
     const float remaining = 1.0f - opening;
@@ -2127,35 +2114,44 @@ bool settings_draw(float scale, ImFont* title, float opening) {
         const ImVec2 at(std::floor(ds.x * 0.5f - size.x * 0.5f), std::floor(ds.y * 0.5f + slide - size.y * 0.5f));
         ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(at.x, at.y + 6 * scale),
                                                       ImVec2(at.x + size.x, at.y + size.y + 6 * scale),
-                                                      rgb(138, 106, 58, 60), ImGui::GetStyle().WindowRounding);
+                                                      rgb(6, 24, 21, 70), ImGui::GetStyle().WindowRounding);
     }
     bool open = true;
     ImGui::Begin("##settings", nullptr,
                  ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
                      ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar);
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    {  // the board's stitched edge
-        const ImVec2 wp = ImGui::GetWindowPos(), ws = ImGui::GetWindowSize();
-        theme_stitch(dl, ImVec2(wp.x + 8 * scale, wp.y + 8 * scale), ImVec2(wp.x + ws.x - 8 * scale, wp.y + ws.y - 8 * scale),
-                     std::max(0.0f, ImGui::GetStyle().WindowRounding - 7 * scale), scale);
-    }
-    // Header: the emblem and the title in bark, Resume at the right, the dashes under them.
+    // Header: the dodo-green band across the card's top (docs/UI_DESIGN.md) with the emblem, "Project Dodo" and the
+    // page's name, Resume at the right.
     {
         ImVec2 p = ImGui::GetCursorScreenPos();
         float h = 56.0f * scale, w = ImGui::GetContentRegionAvail().x;
-        theme_emblem(dl, ImVec2(p.x + 22 * scale, p.y + h * 0.5f), 42 * scale);
-        ImGui::PushFont(title);
-        ImVec2 ts = ImGui::CalcTextSize(tr("app.title"));
-        dl->AddText(ImVec2(p.x + 52 * scale, p.y + (h - ts.y) * 0.5f), kThemeInk, tr("app.title"));
-        ImGui::PopFont();
+        const ImVec2 wp = ImGui::GetWindowPos(), ws = ImGui::GetWindowSize();
+        const float band = p.y - wp.y + h + 10 * scale;
+        dl->AddRectFilled(wp, ImVec2(wp.x + ws.x, wp.y + band), kThemeHeader, ImGui::GetStyle().WindowRounding,
+                          ImDrawFlags_RoundCornersTop);
+        dl->AddRectFilled(ImVec2(wp.x, wp.y + band - 3 * scale), ImVec2(wp.x + ws.x, wp.y + band), kThemeAccent);
+        ImFont* body = ImGui::GetFont();
+        const float bw_brand = theme_brand(dl, ImVec2(p.x, p.y + h * 0.5f), scale, title, body, false);
+        {  // the page's name after the brand, as the launcher's open tab (where it fits beside Resume)
+            const char* name = tr(kPages[std::clamp(g_page, 0, page_count() - 1)].key);
+            const ImVec2 ns = ImGui::CalcTextSize(name);
+            const float x = p.x + bw_brand + 18 * scale, ph = ns.y + 14 * scale;
+            if (!portrait && x + ns.x + 60 * scale < p.x + w - 260 * scale) {
+                const ImVec2 a(x, p.y + (h - ph) * 0.5f), b(x + ns.x + 28 * scale + 22 * scale, a.y + ph);
+                dl->AddRectFilled(a, b, kThemeCream, ph * 0.5f);
+                theme_icon(dl, kPages[std::clamp(g_page, 0, page_count() - 1)].icon, ImVec2(a.x + 14 * scale + 8 * scale, a.y + ph * 0.5f),
+                           9 * scale, kThemeHeader);
+                dl->AddText(ImVec2(a.x + 14 * scale + 22 * scale, a.y + 7 * scale), kThemeHeader, name);
+            }
+        }
         std::string resume_text = touch_only() ? std::string(tr("common.resume"))
                                                : std::string(tr("common.resume")) + " (" + nav_names().back + ")";
         float bw = std::max(130.0f * scale, ImGui::CalcTextSize(resume_text.c_str()).x + 36 * scale);
         ImGui::SetCursorScreenPos(ImVec2(p.x + w - bw - 4 * scale, p.y + (h - ImGui::GetFrameHeight()) * 0.5f - 2 * scale));
         if (theme_button(resume_text.c_str(), ImVec2(bw, 0), kThemeSun)) open = false;
         action_nav_item(kResumeFocus);
-        theme_dashes(dl, ImVec2(p.x, p.y + h + 8 * scale), w, scale);
-        ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + h + 20 * scale));
+        ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + h + 24 * scale));
     }
     // Gamepad shoulder buttons (L/R/ZL/ZR) & PageUp/PageDown to switch tabs from anywhere
     if (g_capturing < 0 && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) {
@@ -2217,8 +2213,8 @@ bool settings_draw(float scale, ImFont* title, float opening) {
         ImGui::PushID("bumper_l");
         if (ImGui::InvisibleButton("##l", ImVec2(bw, bh))) g_page = (g_page - 1 + page_count()) % page_count();
         const float l_t = std::max(theme_hover(), l_down ? 1.0f : 0.0f);
-        ImU32 l_bg = theme_mix(kThemeBoard, kThemeSun, l_t);
-        ImU32 l_border = theme_mix(kThemeSandDeep, kThemeSunDeep, l_t);
+        ImU32 l_bg = theme_mix(kThemeBoard, kThemeAccentPale, l_t);
+        ImU32 l_border = theme_mix(kThemeSandDeep, kThemeAccent, l_t);
         ImU32 l_text_col = kThemeInk;
         dl->AddRectFilled(p_l, ImVec2(p_l.x + bw, p_l.y + bh), l_bg, bh * 0.5f);
         dl->AddRect(p_l, ImVec2(p_l.x + bw, p_l.y + bh), l_border, bh * 0.5f, 0, 1.5f * scale);
@@ -2231,8 +2227,8 @@ bool settings_draw(float scale, ImFont* title, float opening) {
         ImGui::PushID("bumper_r");
         if (ImGui::InvisibleButton("##r", ImVec2(bw, bh))) g_page = (g_page + 1) % page_count();
         const float r_t = std::max(theme_hover(), r_down ? 1.0f : 0.0f);
-        ImU32 r_bg = theme_mix(kThemeBoard, kThemeSun, r_t);
-        ImU32 r_border = theme_mix(kThemeSandDeep, kThemeSunDeep, r_t);
+        ImU32 r_bg = theme_mix(kThemeBoard, kThemeAccentPale, r_t);
+        ImU32 r_border = theme_mix(kThemeSandDeep, kThemeAccent, r_t);
         ImU32 r_text_col = kThemeInk;
         dl->AddRectFilled(p_r, ImVec2(p_r.x + bw, p_r.y + bh), r_bg, bh * 0.5f);
         dl->AddRect(p_r, ImVec2(p_r.x + bw, p_r.y + bh), r_border, bh * 0.5f, 0, 1.5f * scale);
@@ -2249,8 +2245,8 @@ bool settings_draw(float scale, ImFont* title, float opening) {
         ImGui::PushID("bumper_l");
         if (ImGui::InvisibleButton("##l", ImVec2(bw, bh))) g_page = (g_page - 1 + page_count()) % page_count();
         const float l_t = std::max(theme_hover(), l_down ? 1.0f : 0.0f);
-        ImU32 l_bg = theme_mix(kThemeBoard, kThemeSun, l_t);
-        ImU32 l_border = theme_mix(kThemeSandDeep, kThemeSunDeep, l_t);
+        ImU32 l_bg = theme_mix(kThemeBoard, kThemeAccentPale, l_t);
+        ImU32 l_border = theme_mix(kThemeSandDeep, kThemeAccent, l_t);
         ImU32 l_text_col = kThemeInk;
         dl->AddRectFilled(p_l, ImVec2(p_l.x + bw, p_l.y + bh), l_bg, bh * 0.5f);
         dl->AddRect(p_l, ImVec2(p_l.x + bw, p_l.y + bh), l_border, bh * 0.5f, 0, 1.5f * scale);
@@ -2300,16 +2296,15 @@ bool settings_draw(float scale, ImFont* title, float opening) {
         ImVec2 q = ImGui::GetItemRectMax();
         ImDrawList* cl = ImGui::GetWindowDrawList();
         const float lip = 4.0f * scale;
-        if (sel) theme_lip(cl, p, ImVec2(q.x - p.x, bh - lip), lip, (bh - lip) * 0.5f, kThemeSun, kThemeSunDeep, kThemeSunDeep, 1.5f * scale, false);
-        else if (t > 0) cl->AddRectFilled(p, ImVec2(q.x, q.y - lip), theme_mix(kThemeBoard, kThemeSand, t), (bh - lip) * 0.5f);
-        if (focus) cl->AddRect(p, ImVec2(q.x, q.y - lip), kThemeLagoonDeep, (bh - lip) * 0.5f, 0, 3.0f * scale);
+        if (sel) cl->AddRectFilled(p, ImVec2(q.x, q.y - lip), kThemeHeader, (bh - lip) * 0.5f);
+        else if (t > 0) cl->AddRectFilled(p, ImVec2(q.x, q.y - lip), theme_mix(kThemeSand, kThemeAccentPale, t), (bh - lip) * 0.5f);
+        if (focus) cl->AddRect(p, ImVec2(q.x, q.y - lip), sel ? kThemeAccent : kThemeLagoonDeep, (bh - lip) * 0.5f, 0, 3.0f * scale);
         const ImVec2 c(p.x + (bh - lip) * 0.5f, p.y + (bh - lip) * 0.5f);
         const float r = (bh - lip) * 0.36f;
-        cl->AddCircleFilled(c, r, theme_shade(kPages[k].color, 1.62f));
-        cl->AddCircle(c, r - 1.0f * scale, theme_shade(kPages[k].color, 1.25f), 0, 2.0f * scale);
-        theme_icon(cl, kPages[k].icon, c, r * 0.62f, theme_shade(kPages[k].color, 0.68f));
+        cl->AddCircleFilled(c, r, sel ? kThemeCream : theme_shade(kPages[k].color, 1.62f));
+        theme_icon(cl, kPages[k].icon, c, r * 0.62f, sel ? kThemeHeader : theme_shade(kPages[k].color, 0.62f));
         ImVec2 ts = ImGui::CalcTextSize(label);
-        cl->AddText(ImVec2(p.x + bh + 2 * scale, p.y + (bh - lip - ts.y) * 0.5f), kThemeInk, label);
+        cl->AddText(ImVec2(p.x + bh + 2 * scale, p.y + (bh - lip - ts.y) * 0.5f), sel ? kThemeCream : kThemeInk, label);
         ImGui::PopID();
     }
 
@@ -2323,8 +2318,8 @@ bool settings_draw(float scale, ImFont* title, float opening) {
         ImGui::PushID("bumper_r");
         if (ImGui::InvisibleButton("##r", ImVec2(bw, bh))) g_page = (g_page + 1) % page_count();
         const float r_t = std::max(theme_hover(), r_down ? 1.0f : 0.0f);
-        ImU32 r_bg = theme_mix(kThemeBoard, kThemeSun, r_t);
-        ImU32 r_border = theme_mix(kThemeSandDeep, kThemeSunDeep, r_t);
+        ImU32 r_bg = theme_mix(kThemeBoard, kThemeAccentPale, r_t);
+        ImU32 r_border = theme_mix(kThemeSandDeep, kThemeAccent, r_t);
         ImU32 r_text_col = kThemeInk;
         dl->AddRectFilled(p_r, ImVec2(p_r.x + bw, p_r.y + bh), r_bg, bh * 0.5f);
         dl->AddRect(p_r, ImVec2(p_r.x + bw, p_r.y + bh), r_border, bh * 0.5f, 0, 1.5f * scale);
@@ -2338,12 +2333,12 @@ bool settings_draw(float scale, ImFont* title, float opening) {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f * scale, 14.0f * scale));
     ImGui::BeginChild("##page_panel", ImVec2(0, -footer), ImGuiChildFlags_AlwaysUseWindowPadding,
                       ImGuiWindowFlags_NavFlattened | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-    {
+    {  // the page: paper with a sand edge
         const ImVec2 wp = ImGui::GetWindowPos(), ws = ImGui::GetWindowSize();
         ImDrawList* pl = ImGui::GetWindowDrawList();
         pl->PushClipRect(wp, ImVec2(wp.x + ws.x, wp.y + ws.y), false);
-        theme_stitch(pl, ImVec2(wp.x + 6 * scale, wp.y + 6 * scale), ImVec2(wp.x + ws.x - 6 * scale, wp.y + ws.y - 6 * scale),
-                     std::max(0.0f, ImGui::GetStyle().ChildRounding - 5 * scale), scale);
+        pl->AddRect(ImVec2(wp.x + 1, wp.y + 1), ImVec2(wp.x + ws.x - 1, wp.y + ws.y - 1), kThemeSandDeep,
+                    ImGui::GetStyle().ChildRounding, 0, 1.5f * scale);
         pl->PopClipRect();
     }
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(4.0f * scale, 0.0f));
@@ -2402,14 +2397,32 @@ bool settings_draw(float scale, ImFont* title, float opening) {
                 ImGui::SameLine();
             }
 #endif
-        } else {
-            ImGui::AlignTextToFramePadding();
-            if (!touch_only()) {
-                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kThemeInkSoft), "%s", nav_hint(nav_names()).c_str());
-                ImGui::SameLine();
-            }
         }
         float qw = ImGui::CalcTextSize(tr("common.quit_game")).x + 30 * scale;
+        if (!msg && !touch_only()) {
+            // The key guides (theme_key_guide): what B, A and the shoulder keys do, from the right, before Quit; what
+            // does not fit beside the left edge is left out, the first ones (Back, Select) kept.
+            const NavNames n = nav_names();
+            const std::string h = tr("nav.hint");
+            auto word = [&](const char* after) {  // nav.hint's words after a key ("A  Select")
+                const size_t at = h.find(after);
+                if (at == std::string::npos) return std::string();
+                const size_t from = at + std::strlen(after), to = h.find("    ", from);
+                return h.substr(from, to == std::string::npos ? std::string::npos : to - from);
+            };
+            const std::string back = word("    B  "), ok = word("    A  "), tabs = word("L / R  ");
+            const ImVec2 at = ImGui::GetCursorScreenPos();
+            const float cy = at.y + ImGui::GetFrameHeight() * 0.5f, left = at.x;
+            float right = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x - qw - 14 * scale, gw = 0;
+            const std::pair<std::string, std::string> guides[] = {{n.back, back}, {n.ok, ok}, {n.tabs, tabs}};
+            for (const auto& [key, label] : guides) {
+                if (label.empty() || right - theme_key_guide_width(key.c_str(), label.c_str(), scale) < left) break;
+                if (theme_key_guide(key.c_str(), label.c_str(), ImVec2(right, cy), scale, &gw) && &key == &guides[0].first)
+                    open = false;
+                right -= gw + 6 * scale;
+            }
+            ImGui::SetCursorScreenPos(at);
+        }
         ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - qw);
         if (theme_button(tr("common.quit_game"), ImVec2(qw, 0), kThemeCoral)) g_quit_confirm = true;
         action_nav_item(kQuitFocus);
@@ -2485,12 +2498,11 @@ void settings_hint(float scale, float t) {
         dl->AddRectFilled(ImVec2(p.x - s * 0.5f, p.y + s), ImVec2(q.x + s * 0.5f, q.y + s * 1.2f), fade(40, 30, 20, 18),
                           h * 0.5f + s);
     }
-    dl->AddRectFilled(p, q, fade(255, 252, 240, 248), h * 0.5f);
-    dl->AddRect(p, q, fade(241, 230, 194, 255), h * 0.5f, 0, 1.5f * scale);
+    dl->AddRectFilled(p, q, fade(20, 69, 61, 248), h * 0.5f);  // dodo green, a cream disc, cream text (theme.h)
     ImVec2 c(p.x + 5.0f * scale + ir, p.y + h * 0.5f);
-    dl->AddCircleFilled(c, ir, fade(78, 195, 179, 255));
-    theme_icon(dl, kIconGear, c, ir * 0.62f, fade(255, 255, 255, 255));
-    dl->AddText(ImVec2(c.x + ir + gap, p.y + (h - ts.y) * 0.5f), fade(107, 84, 68, 255), text);
+    dl->AddCircleFilled(c, ir, fade(255, 243, 220, 255));
+    theme_icon(dl, kIconGear, c, ir * 0.62f, fade(20, 69, 61, 255));
+    dl->AddText(ImVec2(c.x + ir + gap, p.y + (h - ts.y) * 0.5f), fade(255, 243, 220, 255), text);
 }
 
 void hdr_panel_draw(float scale) {
