@@ -2,8 +2,8 @@
 # ExeFS and RomFS, the player, which plays it, the libraries they need, and the preparation's tools (tools/zig, from
 # ziglang.org checked against its SHA-256, and tools/shaders, the shader tool built here with .NET NativeAOT) with
 # acnh_prepare; nothing of the game. One per system, each built on the oldest one it should run on (about 100 MB
-# each, far under GitHub's 2 GB per release file). Run from the Actions tab (Build > Run workflow); each package is an
-# artifact of the run.
+# each, far under GitHub's 2 GB per release file). The player links the Rust library (rust/): each job installs Rust.
+# Run from the Actions tab (Build > Run workflow); each package is an artifact of the run.
 name: Build
 
 on:
@@ -22,6 +22,9 @@ env:
   VK_HEADERS: "1.4.357"   # as tools/setup_acnh.py
   DOTNET: "10.0.x"        # the shader tool (tools/build_shader_tool.py: tools/maxwell/spirv_harness, NativeAOT)
   DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  RUST: "stable"          # the player's Rust library (rust/, README "Rust"), built by rust/rust.cmake
+  NX_REQUIRE_RUST: "1"    # a package built without it fails (rust/rust.cmake) instead of silently using the C++ only
+  CARGO_TERM_COLOR: never
 
 jobs:
   version:
@@ -55,6 +58,11 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@v1  # vcvars64: clang-cl links against the Windows SDK and the C runtime
         with:
           arch: x64
+      - name: Rust
+        run: |  # rustup is on the runner; the MSVC target, as clang-cl builds against the MSVC C runtime
+          rustup toolchain install "$RUST" --profile minimal --target x86_64-pc-windows-msvc --no-self-update
+          rustup default "$RUST"
+          rustc --version && cargo --version
       - name: SDL3, Vulkan headers
         run: |
           T=$(cygpath -u "$RUNNER_TEMP")
@@ -95,6 +103,14 @@ jobs:
           fetch-depth: 0
       - name: Tools
         run: brew install ninja sdl3 molten-vk vulkan-loader vulkan-headers libvpx libvorbis
+      - name: Rust
+        run: |  # rustup is on the runner (installed from rustup.rs if not); aarch64-apple-darwin is its own target
+          command -v rustup >/dev/null || curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustup toolchain install "$RUST" --profile minimal --target aarch64-apple-darwin --no-self-update
+          rustup default "$RUST"
+          rustc --version && cargo --version
       - uses: actions/setup-dotnet@v5  # the shader tool (NativeAOT, with Xcode's command line tools)
         with:
           dotnet-version: ${{ env.DOTNET }}
@@ -130,6 +146,14 @@ jobs:
                libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libdrm-dev libgbm-dev \
                libgl1-mesa-dev libegl1-mesa-dev libdbus-1-dev libibus-1.0-dev libudev-dev libwayland-dev \
                wayland-protocols libdecor-0-dev
+      - name: Rust
+        run: |  # rustup is on the runner (installed from rustup.rs if not); x86_64-unknown-linux-gnu is its own target
+          command -v rustup >/dev/null || curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustup toolchain install "$RUST" --profile minimal --target x86_64-unknown-linux-gnu --no-self-update
+          rustup default "$RUST"
+          rustc --version && cargo --version
       - uses: actions/setup-dotnet@v5  # the shader tool
         with:
           dotnet-version: ${{ env.DOTNET }}

@@ -96,6 +96,7 @@ cp -L "$BREW/opt/vulkan-loader/lib/libvulkan.1.dylib" "$M/libvulkan.1.dylib"
 cp -L "$BREW/opt/molten-vk/lib/libMoltenVK.dylib" "$M/libMoltenVK.dylib"
 notice "$BREW/opt/vulkan-loader/lib/libvulkan.1.dylib"
 notice "$BREW/opt/molten-vk/lib/libMoltenVK.dylib"
+if [ -d "$BUILD/rust" ]; then tools/rust_notices.sh "$R" || exit 1; fi  # the Rust in the player (README "Rust")
 chmod u+w "$M"/*.dylib
 install_name_tool -id "@executable_path/libvulkan.1.dylib" "$M/libvulkan.1.dylib"
 install_name_tool -id "@executable_path/libMoltenVK.dylib" "$M/libMoltenVK.dylib"
