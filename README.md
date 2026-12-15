@@ -107,7 +107,7 @@ starring the repository help just as much. Thank you! 💚
   sharpness, wider aspect ratios (16:10, 21:9, 32:9 and phone ratios), windowed or fullscreen.
 - **Controllers:** any controller SDL3 recognises (Xbox, PlayStation, Switch Pro Controller / Joy-Con, generic
   pads), a Switch or Xbox/PlayStation confirm-button layout, and in-game button icons redrawn for Xbox,
-  PlayStation or Switch. Fully remappable keyboard controls. **Party Play** on macOS and Linux: up to four
+  PlayStation or Switch. Fully remappable keyboard controls. **Party Play** on Windows, macOS and Linux: up to four
   controllers, one per player, joining as on the console (the first to press a button is player 1).
 - **Mouse and keyboard:** the mouse works as the console's touch screen (window buttons, list items and dialogue
   choices take a click; a click while a message waits advances it), and the PC keyboard types names and messages
@@ -523,7 +523,7 @@ Japanese, Korean, Simplified Chinese, Traditional Chinese and Vietnamese.
 | Game | Game language (automatic from the system, the game's 14 languages, Brazilian Portuguese and Vietnamese fan translations); menu language; jump over rivers |
 | Video | Quality preset (quality, balanced, low), windowed / fullscreen, window size, game mode (1080p TV mode or 720p handheld mode), internal resolution (360p to 2160p/4K, or the window's), upscaling (bilinear or FSR 1, with sharpness), anti-aliasing (FXAA, supersampling), anisotropic filtering, shadows (on, low at half resolution, or off for slower computers and phones; applied live), aspect ratio (16:9, automatic from the window, 16:10, 4:3, 21:9, 32:9, phone ratios; applied live), frame rate, frame generation (built-in, or lsfg-vk if installed), GPU (automatic, dedicated, integrated), prepare shaders at startup |
 | Audio | Master volume, environmental reverb, mute when the window is in the background |
-| Controls | Connected controller, confirm/cancel layout, button icons, vibration, stick dead zone, keyboard remapping |
+| Controls | Connected controller, confirm/cancel layout, button icons, vibration, Party Play, stick dead zone, keyboard remapping |
 | Saves | Open the save folder, back up now, import, export, saves found on this computer, restore backups |
 | About | Version, credits, license |
 
@@ -593,6 +593,13 @@ gamepads. On Windows one of them plays: the first one found, until a button of a
 does not react to it. Two copies of one controller (the real one and DS4Windows' virtual one, say) count as one, and the
 first of them plays. A button the virtual copy does not have set can still come from the real controller: hide the real
 one from games to use only the copy's settings.
+
+**Party Play** (local co-op on one island, as the game's own Party Play): on Windows, macOS and Linux, each other
+controller joins as the next player, 2 to 4, when one of its buttons is pressed, and keeps that player while it stays
+connected; the keyboard and mouse are player 1's. On Windows, player 1's controller is chosen as above until it has
+been pressed; from then on it stays player 1's, a copy of it (a remapper's virtual controller) never joins as another
+player, and a controller that gives no input joins no one. *Party Play* on the Controls page (`input.party_play = 0`)
+turns it off: only player 1 plays, and on Windows any controller can be player 1's again, as before.
 
 - **Confirm / cancel layout:** Nintendo (A on the right) or Xbox/PlayStation (confirm on the bottom).
 - **Button icons:** the game's own on-screen button prompts are redrawn for Xbox, PlayStation or Switch, or match

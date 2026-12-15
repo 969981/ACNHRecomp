@@ -92,6 +92,8 @@ std::atomic<uint32_t> g_pixel_w{0}, g_pixel_h{0};
 
 std::mutex g_pad_lock;
 PadState g_pad;
+PadState g_players[kMaxPlayers];  // players 2..: their last sample, under g_pad_lock (Party Play)
+bool g_player_on[kMaxPlayers] = {};
 
 }  // namespace
 void update_refresh_hz();  // below, with display_refresh_hz
@@ -194,7 +196,7 @@ void window_size(uint32_t& w, uint32_t& h) {
 void screen_size(uint32_t& w, uint32_t& h) { window_size(w, h); }
 float default_render_scale() { return 1.0f; }
 
-// ---- input: first SDL gamepad + keyboard (sampled on the main thread) -----------------------------------------
+// ---- input: every SDL gamepad + keyboard (sampled on the main thread) -------------------------------------------
 
 // Input options from config.ini (the settings screen writes them), re-read when the config changes.
 struct InputOptions {
@@ -202,6 +204,7 @@ struct InputOptions {
     int deadzone = 7849;       // of 32767
     bool rumble = true;
     bool hide_mouse = true;  // the pointer hidden while a controller is played (mouse_hide.h)
+    bool party = true;  // Party Play: other controllers join as players 2 to 4 (input.party_play)
     SDL_Scancode keys[22] = {};  // the order of kKeyNames
     SDL_Scancode keys2[22] = {};  // the second key of each (input.key2.<name>; none by default)
 };
@@ -221,6 +224,7 @@ const InputOptions& input_options() {
         o.deadzone = std::clamp(nx::config_get_int("input.deadzone", 24), 5, 50) * 32767 / 100;
         o.rumble = nx::config_get_bool("input.rumble", true);
         o.hide_mouse = nx::config_get_bool("input.hide_mouse", true);
+        o.party = nx::config_get_bool("input.party_play", true);
         for (int k = 0; k < 22; k++) {
             std::string name = nx::config_get(std::string("input.key.") + kKeyNames[k][0], kKeyNames[k][1]);
             SDL_Scancode sc = SDL_GetScancodeFromName(name.c_str());
@@ -232,6 +236,7 @@ const InputOptions& input_options() {
 }
 
 SDL_Gamepad* g_gamepad = nullptr;  // the one that drives player 1 (sample_gamepads)
+static_assert(PartySeats::kSeats == kMaxPlayers);
 
 static void read_gamepad(SDL_Gamepad* pad, const InputOptions& opt, PadState& p) {
     // SDL names buttons by position (south/east/...). Console layout: the game's A is the east button, as on a
@@ -268,8 +273,10 @@ static void read_gamepad(SDL_Gamepad* pad, const InputOptions& opt, PadState& p)
 }
 
 // Every controller is open, and one of them drives player 1 (pad_choice.h): the first of SDL's list, unless it does not
-// react and another one's button is pressed.
-static void sample_gamepads(const InputOptions& opt, PadState& p) {
+// react and another one's button is pressed. With Party Play, each other controller that is pressed joins as the next
+// player, 2 to 4 (PartySeats), and keeps that player while it stays connected; the press that joins is kept from the
+// game until it is released, as on macOS and Linux.
+static void sample_gamepads(const InputOptions& opt, PadState (&players)[kMaxPlayers], bool (&on)[kMaxPlayers]) {
     static std::vector<SDL_Gamepad*> open;  // in SDL's order
     struct Refused {
         uint64_t next = 0, wait = 250'000'000;  // when it is tried again, and the time after that
@@ -333,12 +340,44 @@ static void sample_gamepads(const InputOptions& opt, PadState& p) {
                         SDL_GetGamepadAxis(open[i], SDL_GAMEPAD_AXIS_LEFT_TRIGGER),
                         SDL_GetGamepadAxis(open[i], SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)});
     }
-    const uint32_t used = choice.choose(pads, SDL_GetTicks());
-    SDL_Gamepad* pad = nullptr;
-    for (size_t i = 0; i < open.size(); i++)
-        if (pads[i].id == used) pad = open[i], p = states[i];
-    if (pad && pad != g_gamepad && open.size() > 1) nx::log("input: player 1: %s", name(SDL_GetGamepadName(pad)));
+    static PartySeats party;
+    static uint32_t used = 0;  // player 1's, from the sample before
+    const uint64_t ms = SDL_GetTicks();
+    uint32_t before[kMaxPlayers] = {};
+    for (int k = 1; k < kMaxPlayers; k++) before[k] = party.seat(k);
+    if (opt.party) party.update(pads, used, ms);
+    else party.clear();
+    used = choice.choose(opt.party ? party.for_player1(pads, used) : pads, ms);
+    auto at = [&](uint32_t id) -> int {
+        for (size_t i = 0; id && i < open.size(); i++)
+            if (pads[i].id == id) return int(i);
+        return -1;
+    };
+    const int one = at(used);
+    SDL_Gamepad* pad = one >= 0 ? open[size_t(one)] : nullptr;
+    if (one >= 0) players[0] = states[size_t(one)];
+    if (pad && pad != g_gamepad && open.size() > 1) {
+        nx::log("input: player 1: %s", name(SDL_GetGamepadName(pad)));
+        SDL_SetGamepadPlayerIndex(pad, 0);
+    }
     g_gamepad = pad;  // rumble and the button icons go by it too
+    static bool joining[kMaxPlayers] = {};
+    for (int k = 1; k < kMaxPlayers; k++) {
+        const int i = at(party.seat(k));
+        if (party.seat(k) != before[k]) {
+            if (before[k]) nx::log("input: player %d's controller is gone", k + 1);
+            if (i >= 0) {
+                nx::log("input: player %d: %s", k + 1, name(SDL_GetGamepadName(open[size_t(i)])));
+                SDL_SetGamepadPlayerIndex(open[size_t(i)], k);  // the player lights, on controllers that have them
+            }
+            joining[k] = i >= 0;
+        }
+        if (i < 0) continue;
+        players[k] = states[size_t(i)];
+        if (joining[k] && players[k].buttons) players[k] = PadState{};
+        else joining[k] = false;
+        on[k] = true;
+    }
 }
 
 PadKeys g_keys;
@@ -348,13 +387,16 @@ static nx::LastDevice g_last;                    // sample_input's thread only
 static std::atomic<nx::InputDevice> g_last_device{nx::InputDevice::None};
 
 static void sample_input() {
-    PadState p;
     const InputOptions& opt = input_options();
-    sample_gamepads(opt, p);
+    PadState players[kMaxPlayers];
+    bool on[kMaxPlayers] = {};
+    sample_gamepads(opt, players, on);
+    uint64_t pads_held = 0;
+    for (const PadState& q : players) pads_held |= pad_held(q);
+    PadState& p = players[0];  // player 1: its controller, the keyboard and the settings screen
     const uint64_t pad_buttons = p.buttons;  // the controller's alone, for the last device
     const bool pad_stick = p.lx || p.ly || p.rx || p.ry;
     bool bound_key = false;
-    const uint64_t pads_held = pad_held(p);
     // Keyboard: the bindings from config.ini (defaults laid out for ACNH: WASD left stick, IJKL camera, arrows
     // D-pad, Space A, Shift B, X X, F Y, Q/E L/R, Z/C ZL/ZR, Enter +, Esc -).
     // The keys also go to the game as a USB keyboard (hle_hid.cpp). While its text entry takes them, they type and
@@ -426,7 +468,11 @@ static void sample_input() {
     p.buttons |= ui_keys;
     bool ui = nx::ui::ui_pad(p.buttons, p.lx, p.ly, ui_keys);
     p.buttons = nx::ui::ui_filter_game_buttons(p.buttons, ui);
-    if (ui) p = PadState{}, std::memset(usb, 0, sizeof usb), mods = 0;
+    if (ui) {
+        for (PadState& q : players) q = PadState{};
+        std::memset(usb, 0, sizeof usb);
+        mods = 0;
+    }
     if (nx::ui::ui_text_field()) std::memset(usb, 0, sizeof usb), mods = 0;
     nx::plat::set_keyboard(mods, usb);
     // The mouse: its left button touches the console's screen where the picture is (the game's own touch support).
@@ -441,6 +487,7 @@ static void sample_input() {
     }
     std::lock_guard lk(g_pad_lock);
     g_pad = p;
+    for (int k = 1; k < kMaxPlayers; k++) g_players[k] = players[k], g_player_on[k] = on[k];
 }
 
 // ---- settings screen hooks (platform.h) --------------------------------------------------------------------------
@@ -599,7 +646,13 @@ bool pick_result(uint32_t id, std::string& path) {
     return true;
 }
 
-bool read_player_pad(int, PadState&) { return false; }  // player 1 only on this host
+bool read_player_pad(int index, PadState& p) {
+    if (index < 1 || index >= kMaxPlayers) return false;
+    std::lock_guard lk(g_pad_lock);
+    if (!g_player_on[index]) return false;
+    p = g_players[index];
+    return true;
+}
 
 void read_pad(PadState& p) {
     {
