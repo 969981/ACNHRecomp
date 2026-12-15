@@ -147,6 +147,7 @@ std::string fsr_sharpness(const std::string& v) {
 // video.aspect and video.resolution are read live (nvn_ultrawide.cpp); NX_ULTRAWIDE / NX_RENDER_HEIGHT override them.
 const Mapping kMappings[] = {
     {"game.language", "NX_LANGUAGE", game_language, true},
+    {"game.river_jump", "NX_RIVER_JUMP", on_off, true},  // read when the RomFS mounts (nookkit.cpp, install_river_jump)
     {"video.fullscreen", "NX_FULLSCREEN", on_off, false},
     {"video.show_fps", "NX_SHOW_FPS", on_off, false},
     {"video.window", "NX_RESOLUTION", auto_empty, true},

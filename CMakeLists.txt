@@ -259,10 +259,11 @@ if(NX_TESTS AND NOT ANDROID)
     add_executable(shortcut_test tests/shortcut_test.cpp)
     target_include_directories(shortcut_test PRIVATE launcher runtime/src)
     add_test(NAME shortcut COMMAND shortcut_test)
-    # Needs the game's RomFS: run by hand, nookkit_test <data root>/extract/romfs.
+    # Needs the game's RomFS: run by hand, nookkit_test <data root>/extract/romfs. --selftest: made-up packs only.
     add_executable(nookkit_test tests/nookkit_test.cpp runtime/src/nookkit.cpp)
     target_include_directories(nookkit_test PRIVATE runtime/src runtime/include)
     target_link_libraries(nookkit_test PRIVATE libzstd_static)
+    add_test(NAME nookkit_selftest COMMAND nookkit_test --selftest)
     # Needs the game's RomFS: run by hand, glyph_font_test <data root>/extract/romfs [<out>].
     add_executable(glyph_font_test tests/glyph_font_test.cpp runtime/src/glyph_font.cpp runtime/src/nookkit.cpp)
     target_include_directories(glyph_font_test PRIVATE runtime/src runtime/include)

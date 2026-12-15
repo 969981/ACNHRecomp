@@ -3826,6 +3826,8 @@ void page_settings() {
     setting_row("video.framerate", "video.framerate.desc", "video.frame_rate",
                 is_dir(g_build.data + "/mods/speedfix60/romfs") ? "60" : "30",
                 {{"30", tr("video.framerate.30")}, {"60", tr("video.framerate.60")}});
+    setting_row("game.river_jump", "game.river_jump.desc", "game.river_jump", "0",
+                {{"0", tr("common.off")}, {"1", tr("common.on")}});
     // Read by play(), not by the game: the builder runs before it (shader_popup).
     bool precompile = g_game_ini.get("video.precompile_shaders", "1") != "0";
     if (toggle(tr("launcher.settings.precompile"), &precompile)) {

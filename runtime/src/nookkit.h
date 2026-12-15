@@ -14,7 +14,8 @@ namespace nx {
 std::vector<std::string> romfs_mod_roots();
 
 // Reads the patches of every enabled mod and serves the files they change, patched, as virtual files (with the
-// ResourceSizeTable raised to fit them where resource_sizes_hooked is not set). Once, when the RomFS mounts; nothing when no mod has patches.
+// ResourceSizeTable raised to fit them where resource_sizes_hooked is not set), then the settings that change a parameter
+// (game.river_jump). Once, when the RomFS mounts; nothing when no mod has patches and no such setting is on.
 void nookkit_install();
 
 namespace nookkit {
@@ -111,6 +112,19 @@ struct PackPatches {
 
 // A BYML document (version 1 to 4, "YB" little or "BY" big endian); empty when the root is not a container.
 std::string write_byml(const BymlNode& root, bool big_endian, uint16_t version);
+
+// ---- one number of a BYML file in a pack (the settings that change a parameter: game.river_jump) -------------------
+
+// Every value of `key`, in any dictionary of the BYML document, set to `value` in place (the file keeps its size and
+// layout): a Float, a Double, or an integer (Int, UInt, Int64, UInt64; rounded). The number set; 0 when the key is
+// not there or none of its values is a number (*why says which), -1 when it is not a BYML document it can read.
+int set_byml_number(std::string& byml, const std::string& key, double value, std::string* why = nullptr);
+
+// The same in the BYML file `file` of a .pack (a SARC), else in the one file whose name ends with "/" and `file`'s
+// own name (another folder in another version). The archive with it changed, in place: same size and layout, so its
+// ResourceSizeTable entry still fits. Empty when nothing was changed; *why says why.
+std::string set_pack_number(const std::string& sarc, const std::string& file, const std::string& key, double value,
+                            int* changed, std::string* why);
 
 // ---- shared -------------------------------------------------------------------------------------------------------
 

@@ -683,6 +683,7 @@ void page_game() {
     for (const UiLanguage& l : ui_languages()) ui_langs.push_back({l.code, l.native_name});
     row("ui.language", "ui.language.desc", [&](float w) { combo("ui.language", "auto", ui_langs, w); });
     row("video.show_fps", "video.show_fps.desc", [&](float w) { toggle("video.show_fps", config_show_fps(), w); });
+    row("game.river_jump", "game.river_jump.desc", [&](float w) { toggle("game.river_jump", false, w); });
 
     section("game.section.time");
     row("game.time_travel.sync", "game.time_travel.sync.desc", [&](float w) { toggle("game.time_travel_enabled", true, w); });

@@ -230,6 +230,11 @@ const Entry kEn[] = {
     {"game.language.ptbr_note", "Brazilian Portuguese is a fan translation layered over the Spanish (Europe) texts."},
     {"game.language.ptbr_missing",
      "The pt-BR translation package is not installed. Install it with tools/setup_acnh.py --mod ptbr=<zip>."},
+    {"game.river_jump", "Jump over rivers"},
+    {"game.river_jump.desc",
+     "Lets you jump over rivers from the start, without the vaulting pole: the jump reaches across water, as "
+     "with the river-jump mod. Applied in memory over the game's parameters, or the 60 FPS fix's. Takes effect "
+     "at the next start."},
     {"ui.language", "Menu language"},
     {"ui.language.desc", "Language of this settings screen."},
     {"game.section.time", "Time"},
@@ -605,6 +610,11 @@ const Entry kPtBr[] = {
      "O português do Brasil é uma tradução de fãs aplicada sobre os textos em espanhol (Europa)."},
     {"game.language.ptbr_missing",
      "O pacote de tradução pt-BR não está instalado. Instale-o com tools/setup_acnh.py --mod ptbr=<zip>."},
+    {"game.river_jump", "Pular rios"},
+    {"game.river_jump.desc",
+     "Permite pular rios desde o começo, sem a vara de salto: o pulo alcança o outro lado da água, como no mod "
+     "de pular rios. Aplicado na memória sobre os parâmetros do jogo, ou os da correção de 60 FPS. Vale a partir "
+     "da próxima vez que o jogo abrir."},
     {"ui.language", "Idioma do menu"},
     {"ui.language.desc", "Idioma desta tela de configurações."},
     {"game.section.time", "Horário"},
@@ -897,6 +907,11 @@ const Entry kEs[] = {
      "El portugués de Brasil es una traducción de fans aplicada sobre los textos en español (Europa)."},
     {"game.language.ptbr_missing",
      "El paquete de traducción pt-BR no está instalado. Instálalo con tools/setup_acnh.py --mod ptbr=<zip>."},
+    {"game.river_jump", "Saltar ríos"},
+    {"game.river_jump.desc",
+     "Permite saltar los ríos desde el principio, sin la pértiga: el salto llega al otro lado del agua, como con "
+     "el mod de saltar ríos. Se aplica en memoria sobre los parámetros del juego, o los de la corrección de 60 "
+     "FPS. Surte efecto en el próximo inicio."},
     {"ui.language", "Idioma del menú"},
     {"ui.language.desc", "Idioma de esta pantalla de ajustes."},
     {"game.section.time", "Hora"},

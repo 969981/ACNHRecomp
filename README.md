@@ -520,7 +520,7 @@ Japanese, Korean, Simplified Chinese and Traditional Chinese.
 
 | Page | Options |
 |---|---|
-| Game | Game language (automatic from the system, the game's 14 languages, Brazilian Portuguese fan translation); menu language |
+| Game | Game language (automatic from the system, the game's 14 languages, Brazilian Portuguese fan translation); menu language; jump over rivers |
 | Video | Quality preset (quality, balanced, low), windowed / fullscreen, window size, game mode (1080p TV mode or 720p handheld mode), internal resolution (360p to 2160p/4K, or the window's), upscaling (bilinear or FSR 1, with sharpness), anti-aliasing (FXAA, supersampling), anisotropic filtering, shadows (on, low at half resolution, or off for slower computers and phones; applied live), aspect ratio (16:9, automatic from the window, 16:10, 4:3, 21:9, 32:9, phone ratios; applied live), frame rate, frame generation (built-in, or lsfg-vk if installed), GPU (automatic, dedicated, integrated), prepare shaders at startup |
 | Audio | Master volume, environmental reverb, mute when the window is in the background |
 | Controls | Connected controller, confirm/cancel layout, button icons, vibration, stick dead zone, keyboard remapping |
@@ -698,6 +698,14 @@ one.
 **Luau mods** ([modkit](modkit/README.md)) are a folder or zip with a `main.luau`: its `.luau` files and `romfs/` are
 imported. A script can do anything the game can (its saves, files, the internet) and nothing isolates it from the
 computer, so it stays off until you turn it on, which asks first.
+
+**Jump over rivers** (*Game* page of the settings, or the launcher's *Settings*; `game.river_jump = 1` in
+`config.ini`; off by default) does what the river-jump mod does, without its files: it sets the one value that mod
+changes, `mJumpValleyMaxDist_Water` = 100.0 in `Actor/PlayerActor.byml` inside `Pack/StaticParam.pack`, in memory
+when the game starts. It goes on top of the pack in effect, the game's own or the 60 FPS SpeedFix's (which replaces
+that whole pack), so both work together, and nothing is written to disk. The jump works from the start: that value
+is fixed data, so it can't wait for the vaulting pole. When a version of the game has no such value, the log says so
+and nothing changes. It takes effect at the next start.
 
 **No ResourceSizeTable needed** (3.0.3): when the game loads a mod's file, its size is worked out from the file itself
 in memory (`games/acnh/resource_sizes.cpp`). A table that a mod brings is ignored, except in

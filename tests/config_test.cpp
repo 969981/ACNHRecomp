@@ -42,6 +42,17 @@ static std::string read(const fs::path& p) {
 static void put(const fs::path& p, const std::string& data) { std::ofstream(p, std::ios::binary | std::ios::trunc) << data; }
 static bool has(const fs::path& p, const std::string& part) { return read(p).find(part) != std::string::npos; }
 
+
+// config.ini -> the NX_* variables config_apply sets (each run from none of them set). `dir`: the data root.
+static std::string applied(const fs::path& dir, const std::string& ini_text, const char* env) {
+    for (const char* e : {"NX_RIVER_JUMP", "NX_LANGUAGE", "NX_MODS", "NX_SPEEDFIX"}) unsetenv(e);
+    put(dir / "config.ini", ini_text);
+    nx::config_load();
+    nx::config_apply();
+    const char* v = std::getenv(env);
+    return v ? v : "";
+}
+
 int main() {
     const fs::path dir = fs::temp_directory_path() / ("nx_config_" + std::to_string(std::random_device{}()));
     fs::create_directories(dir);
@@ -111,6 +122,12 @@ int main() {
         CHECK(config_save() && has(ini, std::string(length, 'm')) && has(ini, "deadzone = 12\n"));
     }
 #endif
+
+    // Jump over rivers: off unless asked for (nookkit.cpp reads NX_RIVER_JUMP when the RomFS mounts).
+    CHECK(applied(dir, "", "NX_RIVER_JUMP").empty());
+    CHECK(applied(dir, "[game]\nriver_jump = 0\n", "NX_RIVER_JUMP").empty());
+    CHECK(applied(dir, "[game]\nriver_jump = 1\n", "NX_RIVER_JUMP") == "1");
+    CHECK(config_needs_restart("game.river_jump"));
 
     fs::remove_all(dir);
     std::printf(failures ? "%d failures\n" : "config: ok\n", failures);
