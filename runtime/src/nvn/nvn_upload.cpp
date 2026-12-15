@@ -10,6 +10,9 @@
 #include "nvn_pipeline.h"
 #include "nvn_tiling.h"
 #include "platform.h"
+#if defined(NX_HAVE_RUST)
+#include "dodo_rs.h"
+#endif
 
 namespace nx::nvn {
 
@@ -29,6 +32,22 @@ void widen_r11g11b10(const uint8_t* src, uint8_t* dst, uint64_t texels) {
                          uint16_t(((v >> 22) & 0x3FF) << 5), 0x3C00};
         std::memcpy(dst + k * 8, h, 8);
     }
+}
+
+// Which code decodes and untiles the textures (README "Rust"), said once: players compare it with NX_RUST=0.
+void note_texture_code() {
+#if defined(NX_HAVE_RUST)
+    static const bool once = [] {
+        const char* untile = std::getenv("NX_RUST_UNTILE");  // nvn_tiling.cpp
+        if (dodo_rs_enabled())
+            log("rust: %s decodes ASTC and BC textures%s, %u threads (NX_RUST=0: the C++ code)", dodo_rs_version(),
+                untile && untile[0] == '1' ? " and untiles them (NX_RUST_UNTILE=1)" : "", dodo_rs_threads());
+        else
+            log("rust: off (NX_RUST=0): the C++ code decodes and untiles textures");
+        return true;
+    }();
+    (void)once;
+#endif
 }
 
 // NX_FULL_UPLOAD=1: a pitch-linear texture the CPU wrote part of is uploaded whole again (bisecting).
@@ -154,6 +173,7 @@ void upload_texture(VkCommandBuffer cb, const Texture& t, GpuImage& img, uint64_
     img.uploaded = true;
     if (gpu_profile_on()) gpu_profile_mark(cb, "texture uploads");
     if (!t.memory || !t.storage_size) return;
+    note_texture_code();
     if (std::getenv("NX_TRACE_UPLOADS") && t.storage_size >= (1u << 20)) {
         const uint8_t* m = reinterpret_cast<const uint8_t*>(t.memory);
         size_t nz = 0;

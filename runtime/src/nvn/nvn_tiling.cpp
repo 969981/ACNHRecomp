@@ -9,7 +9,12 @@
 #include "nvn_tiling.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
+
+#if defined(NX_HAVE_RUST)
+#include "dodo_rs.h"
+#endif
 
 namespace nx::nvn {
 
@@ -160,6 +165,26 @@ std::vector<LinearLevel> deswizzle_texture(const uint8_t* tiled, uint64_t tiled_
 }
 
 void deswizzle_layout(const uint8_t* tiled, const TextureLayout& t, uint32_t bytes_per_block, uint8_t* dst) {
+#if defined(NX_HAVE_RUST)
+    // The Rust twin (rust/dodo_rs/src/tiling.rs): the same bytes, rows of GOBs over the thread pool. Untiling is a
+    // copy, bound by memory: on a desktop it gained ~1.2x on big textures and nothing on a scene load (README "Rust"),
+    // so it is tried only with NX_RUST_UNTILE=1 (phones, whose single core uses less of the memory's bandwidth).
+    // NX_RUST=0, or a layout it refuses: the C++ below.
+    static const bool rust_untile = [] {
+        const char* e = std::getenv("NX_RUST_UNTILE");
+        return e && e[0] == '1';
+    }();
+    if (rust_untile && dodo_rs_enabled() && t.levels.size() <= 32) {
+        DodoLevel levels[32];
+        for (size_t k = 0; k < t.levels.size(); k++) {
+            const LinearLevel& l = t.levels[k];
+            levels[k] = {l.offset, l.layer_size, l.tiled_offset, l.width_blocks, l.height_blocks, l.block_height_gobs};
+        }
+        if (dodo_deswizzle_levels(tiled, size_t(t.tiled_size), dst, size_t(t.linear_size), levels, t.levels.size(),
+                                  t.layers, t.tiled_layer_stride, bytes_per_block) == 0)
+            return;
+    }
+#endif
     // Level-major output (all layers of level 0, then of level 1, ...) while the source is layer-major: each
     // (level, layer) is still one contiguous source range, so the order of the walk does not matter for reads.
     for (const LinearLevel& l : t.levels) {
