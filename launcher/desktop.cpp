@@ -329,6 +329,12 @@ bool updated_elsewhere() {
     return e && std::string(e) == "1";
 }
 
+bool download_https(const std::string& url, const std::string& out, int seconds, uint64_t max_bytes) {
+    if (url.rfind("https://", 0) != 0) return false;
+    return curl_ok({"--connect-timeout", "10", "--max-time", std::to_string(seconds), "--max-filesize",
+                    std::to_string(max_bytes), "-A", "ACNHRecomp-launcher", "-o", out, url});
+}
+
 void update_check_start() {
     if (updated_elsewhere()) return;
     if (settings().get("launcher.update_check", "1") == "0" || g_update_started.exchange(true)) return;

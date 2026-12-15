@@ -19,6 +19,7 @@
 #include "brand.h"
 #include "launcher.h"
 #include "ldn_lan.h"
+#include "mod_store.h"
 #include "nextendo.h"
 #include "prepare_job.h"
 
@@ -3451,10 +3452,21 @@ void mods_popup() {
         if (button(zip_l, kBlue, true, pair_w)) pick(kPickModImportZip);
         ImGui::SameLine();
         if (button(open_l, kWhite, true, pair_w)) open_folder(g_build.data + "/mods");
+        if (store::enabled()) {  // the Mod Store (page_store.cpp), over this window
+            ImGui::SameLine();
+            if (button(tr("launcher.store.open"), kGreen)) store::open();
+        }
         align_right({close_l});
         if (button(close_l, kWhite) ||
-            (!rename_escape && (ImGui::IsKeyPressed(ImGuiKey_Escape) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false))))
+            (!rename_escape && !store::is_open() &&
+             (ImGui::IsKeyPressed(ImGuiKey_Escape) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false))))
             g_mods_open = false, g_mods_delete_id.clear(), g_mods_rename_id.clear(), ImGui::CloseCurrentPopup();
+        store::Host host;
+        host.window = g_window, host.data_root = g_build.data, host.scale = g_scale, host.title = g_title;
+        host.button = [](const char* l, unsigned c, bool e, float w) { return button(l, c, e, w); };
+        host.toast = [](const std::string& t) { toast(t); };
+        host.mods_changed = [] { load_game_ini(), refresh_mods(); };
+        store::draw(host);
         ImGui::EndPopup();
     }
     ImGui::PopStyleColor();
@@ -3726,6 +3738,11 @@ void page_settings() {
                 li.save();
                 if (check) update_check_start();
             }
+        }
+        bool store_on = store::enabled();  // the Mod Store (launcher.store; its list: launcher.store_index_url)
+        if (toggle(tr("launcher.store.setting"), &store_on)) {
+            li.set("launcher.store", store_on ? "1" : "0");
+            if (!li.save()) toast(tr("launcher.settings.save_failed"));
         }
         bool autostart = li.get("launcher.autostart", "1") != "0";
         bool autostart_changed = toggle(tr("launcher.autostart.setting"), &autostart);
@@ -4073,6 +4090,7 @@ void pages_init(SDL_Window* window) {
         if (n == "addons") g_page = Page::Home, g_addons_open = true, g_addons_since = -1;  // the add-on panel open
         if (n == "saves") g_page = Page::Home, g_saves_open = true, g_saves_since = -1;  // the save files open
         if (n == "mods") g_page = Page::Home, g_mods_open = true, g_mods_since = -1;    // the mods open
+        if (n == "store") g_page = Page::Home, g_mods_open = true, g_mods_since = -1, store::open();  // the Mod Store
         if (n == "settings") g_page = Page::Settings;
         if (n == "credits") g_page = Page::Credits;
         // a folder chosen as the game folder (NX_LAUNCHER_PICK), as the welcome page's card or a drop gives it
@@ -4139,7 +4157,7 @@ void pages_close_requested() {
 
 bool pages_busy() {
     return g_animating || setup_state().running || prepare_running() || probe_busy() || ImGui::GetTime() < g_toast_until ||
-           g_opening_since >= 0;
+           g_opening_since >= 0 || store::busy();
 }
 
 void pages_style(float scale) {
