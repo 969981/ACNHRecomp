@@ -278,7 +278,9 @@ void upload_now() {
         log("olsc: cannot zip the Island Backup %s for Rustendo: %s", s.backup.c_str(), err.c_str());
         return;
     }
-    if (!rustendo::cloud_save_put(rustendo::kAcnhTitleId, bytes, std::to_string(s.time) + ":" + s.backup_custom, err)) {
+    const std::string island = s.backup.substr(0, s.backup.find('/'));  // "<island folder>/<backup>"
+    if (!rustendo::cloud_save_put(rustendo::kAcnhTitleId, bytes,
+                                  std::to_string(s.time) + ":" + s.backup_custom + island_tag(island), err)) {
         log("olsc: Island Backup not stored on Rustendo (%s): retried at the next boot", err.c_str());
         return;
     }
@@ -298,12 +300,26 @@ void upload_async() {
 
 std::atomic<int64_t> g_cloud_time{0};  // the restore list offered Rustendo's copy, made at this time; 0: the local one
 
+// The island a backup is of, in the copy's info: its backups folder ("<island name> <landname.dat hash>"), hex.
+// Rustendo keeps one copy per account: without it, another profile's island would be offered for restoring.
+std::string island_tag(const std::string& folder) {
+    static const char* const kHex = "0123456789abcdef";
+    std::string out = "|island=";
+    for (unsigned char ch : folder) out += kHex[ch >> 4], out += kHex[ch & 15];
+    return out;
+}
+std::string current_island_tag() { return island_tag(utf8(fs::u8path(saves::backups_folder()).filename())); }
+
 // Rustendo's copy, when it is newer than `local_time` (0: no local backup). Blocking.
 bool cloud_backup(int64_t local_time, Backup& out) {
     if (!cloud_on()) return false;
     bool found = false;
     rustendo::CloudSave c;
     if (!rustendo::cloud_save_info(rustendo::kAcnhTitleId, found, c) || !found) return false;
+    // Only this island's copy (a copy without the tag: offered to no island, since it can't be told whose it is).
+    const size_t tag = c.info.rfind("|island=");
+    if (tag == std::string::npos || c.info.substr(tag) != current_island_tag()) return false;
+    c.info.resize(tag);
     const size_t colon = c.info.find(':');
     out.time = colon == std::string::npos ? int64_t(c.modified) : std::atoll(c.info.substr(0, colon).c_str());
     if (out.time <= local_time) return false;
