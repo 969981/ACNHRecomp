@@ -86,6 +86,7 @@ cp private/third_party/ffx/LICENSE.md "$R/licenses/FidelityFX-LICENSE.md"
 cp private/third_party/dlss/LICENSE.txt "$R/licenses/DLSS-LICENSE.txt"
 # libvpx, libvorbis and libogg (BSD, linked into acnh.exe): their licences, where vcpkg installs each port's
 for p in libvpx libvorbis libogg; do tools/copy_notice.sh "$R" $p optional "$MOVIE/share/$p/copyright"; done
+if [ -d "$BUILD/rust" ]; then tools/rust_notices.sh "$R" || exit 1; fi  # the Rust in the player (README "Rust")
 # The Visual C++ runtime the executables import (app-local: no installer needed).
 CRT=$(ls -d "$(cygpath -u "$VCToolsRedistDir")"/x64/Microsoft.VC*.CRT | head -1)
 cp "$CRT"/vcruntime140*.dll "$CRT"/msvcp140*.dll "$R/"  # msvcp140_1 too (the player's <memory_resource>)

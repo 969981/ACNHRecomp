@@ -14,6 +14,7 @@
 #   --no-game: the app only, without the game set up here (what a release carries)
 #   the Vulkan headers: private/third_party/Vulkan-Headers-1.4.357 (tools/setup_acnh.sh; the NDK's are older than
 #   what the runtime calls)
+#   Rust (rustup, cargo): optional; the app's Rust library (README "Rust"), its phone target added here
 #   needs: Android SDK with ndk;28.2.13676358, build-tools;35.0.0, platforms;android-35 (ANDROID_SDK_ROOT, default
 #   ~/Library/Android/sdk on macOS, ~/Android/Sdk on Linux) and a JDK 17 (JAVA_HOME; Homebrew's openjdk@17 found by
 #   itself)
@@ -105,6 +106,18 @@ VPX=private/third_party/libvpx-android
 [ -f "$VPX/lib/libvpx.a" ] ||
   echo "WARNING: no libvpx in $VPX: the game's movies will be BLACK in this app (tools/build_libvpx_android.sh builds it)"
 
+# The Rust library (rust/, README "Rust") for the phone, when cargo is here: its aarch64-linux-android target added
+# once (rustup). Without cargo the app uses the C++ code only.
+export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+if command -v cargo >/dev/null; then
+  if command -v rustup >/dev/null && ! rustup target list --installed | grep -qx aarch64-linux-android; then
+    echo "== rustup target add aarch64-linux-android"
+    rustup target add aarch64-linux-android
+  fi
+else
+  echo "(no cargo: the app is built without its Rust library, https://rustup.rs)"
+fi
+
 echo "== configure ($BUILD)"
 cmake -S . -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a -DANDROID_STL=c++_shared \
@@ -169,6 +182,8 @@ fi
 cp third_party/capstone/LICENSE.TXT "$OUT/assets/licenses/LICENSE-capstone.txt"
 cp third_party/capstone/LICENSE_LLVM.TXT "$OUT/assets/licenses/LICENSE-capstone-llvm.txt"
 cp prepare/recomp/acnh/SPEEDFIX.md "$OUT/assets/licenses/SPEEDFIX.txt"
+# The Rust library's crates and Rust's standard library (MIT / Apache 2.0), when the app links them
+if [ -d "$BUILD/rust" ]; then tools/rust_notices.sh "$OUT/assets/licenses" >/dev/null; fi
 # zig's licence (MIT; LLVM's and the libraries' own are in its lib folder) and that folder, unpacked on the phone
 cp "$TOOLS/zig/LICENSE" "$OUT/assets/licenses/LICENSE-zig.txt"
 cp "$TOOLS/zig-lib.zip" "$OUT/assets/zig-lib.zip"

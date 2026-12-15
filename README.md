@@ -88,6 +88,7 @@ starring the repository help just as much. Thank you! 💚
 - [Saves](#saves)
 - [Languages and mods](#languages-and-mods)
 - [Building from source](#building-from-source)
+- [Rust](#rust)
 - [Troubleshooting and FAQ](#troubleshooting-and-faq)
 - [Repository layout](#repository-layout)
 - [How it works](#how-it-works)
@@ -249,6 +250,7 @@ are examples, not promises:
 | GPU | Vulkan 1.3 (tested: Intel Iris Xe, Mesa ANV) | MoltenVK |
 | RAM | 16 GB (32 GB recommended to compile with more jobs) | 16 GB |
 | Disk | About 30 GB free (10.5 GB RomFS, 1.6 GB generated C++, object files) | Same |
+| Rust | stable, through [rustup](https://rustup.rs) (optional: without cargo the player uses its C++ paths; see [Rust](#rust)) | Same |
 
 Ubuntu / Debian packages:
 
@@ -261,6 +263,12 @@ macOS (Homebrew):
 
 ```sh
 brew install llvm cmake ninja sdl3 molten-vk vulkan-loader libvpx libvorbis
+```
+
+Rust, on every system (Windows: `winget install Rustlang.Rustup`); the Android build adds its phone target itself:
+
+```sh
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- --profile minimal
 ```
 
 `libvpx` and `libvorbis` decode the opening movie (VP9 + Vorbis). Without them the game still runs, but the movie
@@ -753,6 +761,32 @@ Notes:
 - The recompiler can be checked against Unicorn with `tests/difftest.py` (differential test of every instruction
   shape).
 
+## Rust
+
+Part of the player is written in Rust (`rust/`): one static library, `dodo_rs`, with a small C interface
+(`rust/include/dodo_rs.h`) that the C++ calls. Each piece has a C++ twin that stays, gives the same bytes (checked by
+`tests/rust_compare.cpp` on millions of synthetic inputs) and takes over whenever the Rust is not there or says no.
+
+| In Rust | Where | What it gains (measured offline, synthetic textures, Core i7-12650H, 16 threads) |
+|---|---|---|
+| BC1-5 and BC7 decoding | GPUs without BC (Mali phones) decode those textures at load | 8-15x faster than the C++, which used one thread (1.4-2.4x on one thread too) |
+| ASTC decoding | GPUs without ASTC (NVIDIA, AMD desktops) decode those textures at load | 2.3x on a scene's mix, 1.5x on big textures, 3.5x on small ones (the C++ used up to 6 threads, and one below 8192 blocks) |
+| Block-linear untiling | every texture upload; off unless `NX_RUST_UNTILE=1` | 1.1-1.3x on big uploads: a copy, bound by memory, hence off; to be tried on phones |
+
+The gains come from spreading the work over a thread pool ([rayon](https://github.com/rayon-rs/rayon); `NX_RUST_THREADS`
+sets its size, one thread per logical CPU by default) and, for BC, from reading BC7's bits and writing texel rows in
+larger pieces; the pool's threads sleep
+when there is nothing to decode. Phones and Windows are still to be measured on real devices.
+
+- **Build:** nothing to do when `cargo` is installed: CMake builds the crate for the C++ target (`rust/rust.cmake`:
+  x86-64-v3, or x86-64-v2 for `acnh_compat`; Windows x64 MSVC; macOS arm64; Android arm64) and links it into the
+  player. `-DNX_RUST=OFF` builds without it. The crate's own checks: `cd rust && cargo test && cargo clippy -- -D
+  warnings`; with `-DNX_TESTS=ON`, ctest runs `cargo test` (`rust_cargo_test`) and the C++/Rust comparison
+  (`rust_compare`).
+- **Benchmarks:** `<build>/rust_compare --bench` times the C++ and the Rust on the same synthetic textures.
+- **Comparing in the game:** `NX_RUST=0` in the environment uses the C++ code for everything; the log says which is
+  in use (`rust: ...` at the first texture upload).
+
 ## Troubleshooting and FAQ
 
 **Reporting a bug or a crash.**
@@ -847,6 +881,7 @@ Join our [Discord Community](https://discord.gg/VJW9Dtdu7a) with your hardware d
 | `recomp/` | AArch64 to C++ static recompiler (Python, Capstone) |
 | `prepare/` | The game folder's preparation (the launcher's *Prepare*, `acnh_prepare`): `recomp/` ported to C++ (`prepare/recomp/`), the game's library built with zig, the stages ([prepare/README.md](prepare/README.md)) |
 | `third_party/capstone/` | Capstone 5.0.7 (AArch64 only), the C++ recompiler's disassembler |
+| `rust/` | The player's Rust library (`dodo_rs`: texture decoding and untiling), its C header and CMake module ([Rust](#rust)) |
 | `runtime/` | Shared runtime: Horizon kernel, IPC and services, `nn::*` HLE, NVN to Vulkan, settings UI, platform layers |
 | `games/acnh/` | ACNH-specific code (name, program ID, engine hooks, diagnostics) |
 | `tools/maxwell/` | Shader container extraction and the Maxwell to SPIR-V harness |

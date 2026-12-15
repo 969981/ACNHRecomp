@@ -387,6 +387,8 @@ if(ZLIB_FOUND)
     target_link_libraries(nx_mod_manager PRIVATE ZLIB::ZLIB)
     target_compile_definitions(nx_mod_manager PRIVATE NX_HAVE_ZLIB)
 endif()
+# The Rust library (rust/rust.cmake, README "Rust"): NX_RUST, its tests, and the player linked with it.
+include(rust/rust.cmake)
 
 # What the player and lib<game>_game must agree on (the CPU context, the module tables, the runtime's calls): a game
 # library built from other headers is refused at start, asking for the game folder to be prepared again. Computed
