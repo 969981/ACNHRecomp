@@ -41,13 +41,12 @@ bool network_ok(std::string_view n) {
 
 }  // namespace
 
+// A custom server is not named: its address (often the host's own IP) would go to whoever joins, and with a public
+// party to anyone who sees the presence. A friend on another custom server gets past this check and the game's own
+// search then finds no island.
 std::string join_network() {
     if (rustendo::mode() == rustendo::Mode::Local) return {};
-    if (!rustendo::custom()) return "rustendo";
-    std::string host = rustendo::api();  // http(s)://host[:port][/...]
-    if (size_t scheme = host.find("://"); scheme != std::string::npos) host.erase(0, scheme + 3);
-    if (size_t path = host.find('/'); path != std::string::npos) host.resize(path);
-    return "rustendo@" + host;
+    return rustendo::custom() ? "rustendo@custom" : "rustendo";
 }
 
 std::string make_secret(const std::string& party, const std::string& network, const std::string& code) {

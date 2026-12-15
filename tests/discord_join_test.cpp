@@ -56,7 +56,9 @@ static void join_network_by_mode() {
     g_mode = rustendo::Mode::Rustendo, g_custom = false;
     CHECK(discord::join_network() == "rustendo");
     g_custom = true;
-    CHECK(discord::join_network() == "rustendo@127.0.0.1:8090");
+    CHECK(discord::join_network() == "rustendo@custom");  // the custom server's address stays out of the secret
+    const std::string party = discord::party_json(hosting(), "public", discord::join_network());
+    CHECK(!party.empty() && party.find("127.0.0.1") == std::string::npos && party.find("8090") == std::string::npos);
     g_custom = false;
 }
 

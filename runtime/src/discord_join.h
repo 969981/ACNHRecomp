@@ -13,8 +13,8 @@ namespace nx::discord {
 
 constexpr const char* kClientId = "1570205908682936351";  // the Project Dodo (formerly ACNHRecomp) Discord application
 
-// The online service a join goes through: "rustendo", "rustendo@<host>" for a custom server; "" in local play, where
-// there is none
+// The online service a join goes through: "rustendo", "rustendo@custom" for a custom server (its address is not
+// put in the secret); "" in local play, where there is none
 std::string join_network();
 
 std::string make_secret(const std::string& party, const std::string& network, const std::string& code);

@@ -562,6 +562,8 @@ restart are marked on the screen. Environment variables set on the command line 
 | `input.background` | `0`, `1` | Controllers work while another window is in front (not on Android; off by default) |
 | `input.deadzone` | `5`-`50` (percent) | |
 | `input.key.<action>` | An SDL key name | |
+| `discord.join` | `private` (default), `invite`, `public` | Who can join your island from Discord |
+| `online.auto_open` | `0` (default), `1` | Open your gate by itself once per start (Rustendo, signed in) |
 
 `video.preset` sets the most expensive settings together. Chosen on the settings screen, it writes them (changing
 one of them afterwards turns the preset to `custom`); written by hand in `config.ini`, it fills in only the keys the
@@ -584,6 +586,23 @@ The game's logic runs once per frame, so `video.frame_rate = 60` also makes it r
 `builtin` draws an in-between frame for each of the game's frames on the GPU (motion estimated between the two; about
 1.5 ms on an Intel Iris Xe at 1080p) and shows it half a frame before the real one, which is the added latency. `lsfg`
 uses [lsfg-vk](https://github.com/PancakeTAS/lsfg-vk) instead, with your own copy of Lossless Scaling's `Lossless.dll`.
+
+### Joining a friend's island from Discord
+
+On update 3.0.3, with Rich Presence on (Settings > Online, Discord), while your gate is open to anyone with the Dodo
+Code your Discord profile can show your island as a party. **Who can join** decides who gets a Join button: nobody
+(**Private**, the default: nothing about your gate is published), friends you invite (**Invite only**) or your friends
+(**Public**). A friend who clicks Join flies to your island: from their own island once nothing else is going on, or
+from the title screen with Continue. If their game is closed, Discord starts it through the launcher (Windows and
+Linux; the launcher registers a `discord-<application id>://` handler for the current user). Joining works only
+through Rustendo, with both of you signed in and on the same server; in Local Only mode, signed out, or with your own
+gate open, the game says why and does nothing. What Discord hands the friend who joins is
+`ph1:<random party id>:rustendo:<Dodo Code>` (`rustendo@custom` on a custom server, whose address is not sent).
+
+**Open my island automatically** (Settings > Online, off by default) opens your gate to anyone with the Dodo Code once
+your island has loaded, once per start of the game, as Orville would; only when you are signed in to Rustendo.
+
+The season shown on Discord follows your save's hemisphere (`discord.hemisphere` is no longer read).
 
 ## Controls
 
