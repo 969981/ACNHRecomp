@@ -7,7 +7,7 @@ said and left alone).
 
 ```
 acnh_prepare --exefs DIR --romfs DIR [--dlc DIR[:index]]... --out DIR [--platforms this|all|linux-x64,windows-x64,macos-arm64,android-arm64]
-             [--no-60fps] [--in-place] [--zig PATH] [--zig-lib DIR] [--shader-tool PATH] [--cache DIR] [--jobs N]
+             [--no-60fps] [--in-place] [--smaller-textures] [--zig PATH] [--zig-lib DIR] [--shader-tool PATH] [--cache DIR] [--jobs N]
              [--x86-level v2|v3]
 acnh_prepare GAME --out DIR ...      GAME: one folder holding exefs/ and romfs/ (or an emulator's dump folder)
 ```
@@ -44,6 +44,13 @@ index its folder's name does not give (`01006F8002327xxx`, `aoc/<n>`) is add-on 
 (add-on 1 is read as 1000: 0.11 and 0.12.0 wrote it there, and `aoc/1` is renamed; a folder in `aoc/` that a new copy
 replaces is kept as `aoc/<n>.old`);
 `--dlc DIR:index` chooses. `--out DIR` alone, on a folder prepared before, prepares it again from what it holds.
+`--smaller-textures` (off by default; the launcher's Prepare page and the Android app have it too): romfs.pak gets the
+models' large textures one mip level down (`io/textures.h`): each `Model/*.zs` file's BNTX textures of 256x256 or more
+with a mip chain are described as their level 1 and below, which their data already is, the old level 0 zeroed and the
+file packed again with zstd. Nothing in the files moves (the game's heaps for them, its ResourceSizeTable, still fit);
+anything not understood is left as it is. The folder is smaller, and the textures the renderer makes are a quarter of
+the size; the player's extracted files are only read, so not with `--in-place`. `.import/romfs.pak.textures` records it,
+so the next preparation keeps that pack, or packs it again when the choice changed.
 `--progress` writes `progress 0.42 <stage>` lines: that is how RecompLauncher runs it (`recomplauncher.json`). `NX_PREPARE_SKIP_RECOMP=1` (tests): no recompile; the compile builds `gen/` as it is when
 there is one (`tools/make_fake_gen.py`'s stand-in).
 
@@ -131,6 +138,10 @@ the test prints, goes into `SOURCE`.
 - `recomp_test`: the analysis on made-up modules (`tests/jump_tables.txt`, which `python -m tests.jump_tables` checks
   the Python recompiler with).
 - `prepare_io_test`: the probe, the NSOs, the packs (byte for byte with `tools/pack_*.py`).
+- `prepare_textures`: smaller textures on synthetic BNTX files (formats, block heights, odd sides; one level, small,
+  cube and pitch-linear ones left alone; damaged ones untouched), each new level untiled with the runtime's
+  `nvn_tiling.cpp` and compared with the old level below it, the space saved on a synthetic model archive, and
+  romfs.pak written through a transform.
 - `prepare_e2e`: the stages and `acnh_prepare` end to end on a synthetic ExeFS (`io/test_inputs.h`), RomFS, add-on
   and a package beside them, the recompile skipped and `fake_shader_tool` for the shaders; the folder checked as the
   player reads it, kept again on a second run, a cancel during the shader tool, the refusals, `--in-place`.

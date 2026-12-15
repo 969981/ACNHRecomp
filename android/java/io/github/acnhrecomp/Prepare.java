@@ -46,7 +46,7 @@ public class Prepare extends Activity {
 
     private SharedPreferences prefs;
     private String source, out, dlc = "";
-    private boolean inPlace, fps60 = true, again;
+    private boolean inPlace, fps60 = true, smallTex, again;
     private JSONObject probe;  // the last check of the files (null while it runs)
     private long logNext;
     private final List<String> log = new ArrayList<>();
@@ -126,6 +126,7 @@ public class Prepare extends Activity {
         boolean same = src.equals(prefs.getString("source", null));
         dlc = same ? prefs.getString("dlc", "") : "";
         fps60 = prefs.getBoolean("fps60", true);
+        smallTex = prefs.getBoolean("small_tex", false);
         inPlace = false;
         if (again) {
             out = outAgain;
@@ -253,6 +254,12 @@ public class Prepare extends Activity {
         CheckBox fps = checkBox(t("Native 60 FPS (tmouh's SpeedFix)", "60 FPS nativo (SpeedFix do tmouh)"), fps60);
         fps.setOnCheckedChangeListener((b, on) -> fps60 = on);
         box.addView(fps);
+        // romfs.pak with the models' large textures one mip level down (prepare/io/textures.h); off by default
+        CheckBox small = checkBox(t("Smaller textures (a smaller game folder and less memory, a little less detail)",
+                "Texturas menores (uma pasta do jogo menor e menos memória, um pouco menos de detalhe)"), smallTex);
+        small.setOnCheckedChangeListener((b, on) -> smallTex = on);
+        small.setEnabled(!inPlace);
+        box.addView(small);
 
         boolean ok = probe != null && probe.optBoolean("ok");
         if (probe != null) {
@@ -381,7 +388,8 @@ public class Prepare extends Activity {
     private void start() {
         if (PrepareService.active() || probe == null || !probe.optBoolean("ok")) return;
         prefs.edit().putString("source", source).putString("dlc", dlc).putString("out", again ? "" : out)
-                .putBoolean("in_place", inPlace).putBoolean("fps60", fps60).apply();
+                .putBoolean("in_place", inPlace).putBoolean("fps60", fps60)
+                .putBoolean("small_tex", smallTex).apply();
         StringBuilder r = new StringBuilder();
         r.append("input=").append(source).append('\n');
         if (!dlc.isEmpty()) r.append("dlc=").append(dlc).append('\n');
@@ -389,6 +397,7 @@ public class Prepare extends Activity {
         r.append("in_place=").append(inPlace ? "1" : "0").append('\n');
         r.append("platforms=android-arm64\n");
         r.append("fps60=").append(fps60 ? "1" : "0").append('\n');
+        r.append("small_tex=").append(smallTex && !inPlace ? "1" : "0").append('\n');
         log.clear();
         logNext = 0;
         cancelAsked = false;

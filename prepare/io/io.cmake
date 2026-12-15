@@ -10,9 +10,11 @@ file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/prepare_io/prepare_versions.inc"
      CONTENT "static const char kVersionsTxt[] = R\"nxv(@NX_PREPARE_VERSIONS@)nxv\";\n" @ONLY)
 
 add_library(nx_prepare_io STATIC
-    prepare/io/nso.cpp prepare/io/inputs.cpp prepare/io/pak.cpp prepare/io/romfs_pak.cpp prepare/io/spirv_pak.cpp)
+    prepare/io/nso.cpp prepare/io/inputs.cpp prepare/io/pak.cpp prepare/io/romfs_pak.cpp prepare/io/spirv_pak.cpp
+    prepare/io/textures.cpp)
 target_include_directories(nx_prepare_io PUBLIC prepare/io PRIVATE runtime/src "${CMAKE_BINARY_DIR}/prepare_io")
 target_compile_features(nx_prepare_io PUBLIC cxx_std_20)
+target_link_libraries(nx_prepare_io PRIVATE libzstd_static)  # textures.cpp: the Model files unpacked and packed again
 if(MSVC)
     target_compile_options(nx_prepare_io PRIVATE /utf-8)
     target_compile_definitions(nx_prepare_io PRIVATE _CRT_SECURE_NO_WARNINGS)
@@ -36,4 +38,10 @@ if(NX_TESTS)
     target_link_libraries(prepare_io_test PRIVATE nx_prepare_io)
     target_include_directories(prepare_io_test PRIVATE runtime/src)
     add_test(NAME prepare_io_test COMMAND prepare_io_test "${CMAKE_SOURCE_DIR}" "$<$<BOOL:${Python3_FOUND}>:${Python3_EXECUTABLE}>")
+    # Smaller textures (textures.h) on synthetic BNTX files in a synthetic Model archive: the result checked against
+    # the runtime's own block-linear layout (nvn_tiling.cpp), and the space saved measured.
+    add_executable(prepare_textures_test prepare/io/textures_test.cpp runtime/src/nvn/nvn_tiling.cpp)
+    target_link_libraries(prepare_textures_test PRIVATE nx_prepare_io libzstd_static)
+    target_include_directories(prepare_textures_test PRIVATE runtime/src/nvn)
+    add_test(NAME prepare_textures COMMAND prepare_textures_test)
 endif()

@@ -28,6 +28,7 @@
 #include "recomp.h"
 #include "romfs_pak.h"
 #include "spirv_pak.h"
+#include "textures.h"
 
 namespace prep {
 
@@ -457,6 +458,8 @@ private:
                    ". Prepare the game folder somewhere else instead: the RomFS is then packed into its romfs.pak");
         if (here && !o_.in_place) log("the RomFS is in the game folder already: used where it is (in place)");
         in_place_ = here;
+        if (here && o_.smaller_textures)
+            log("smaller textures: not in place (the RomFS's own files are never changed): its textures stay as they are");
         if (romfs_pak_ && !here)
             refuse(r_.romfs.path + " is the romfs.pak of another game folder: pick the extracted RomFS folder instead");
         // the folder's own romfs.pak as the RomFS: only one packed for this main (a change of version cut short leaves
@@ -746,20 +749,28 @@ private:
 
     void romfs_pak(double share) {
         std::error_code ec;
-        const fs::path pak = out_ / "romfs.pak";
+        const fs::path pak = out_ / "romfs.pak", smaller = out_ / ".import" / "romfs.pak.textures";
         np::RomfsPakLayout l;
         std::string e;
         if (!np::romfs_pak_layout(r_.romfs.path, l, e, r_.romfs.exclude_root, true)) fail("romfs.pak: " + e);
         const std::string id = made_for("romfs.pak");
-        if (fs::is_regular_file(pak, ec) && fs::file_size(pak, ec) == l.size && pak_count(pak) == l.files.size() &&
-            id == build_id_) {
+        // With smaller textures (textures.h) its size is not the RomFS's: .import/romfs.pak.textures says from which
+        // RomFS it was packed so ("half <the plain pack's size> <files>"); without, there is no such record.
+        const std::string mode = o_.smaller_textures
+                                     ? "half " + std::to_string(l.size) + " " + std::to_string(l.files.size()) : "";
+        std::string had;
+        if (fs::exists(smaller, ec)) std::getline(std::istringstream(read_text(smaller, 200)), had);
+        if (fs::is_regular_file(pak, ec) && pak_count(pak) == l.files.size() && id == build_id_ && had == mode &&
+            (!mode.empty() || fs::file_size(pak, ec) == l.size)) {
             if (!fs::exists(out_ / ".import" / "romfs.pak.build_id", ec)) made("romfs.pak");
-            log("romfs.pak: written before from this RomFS (" + std::to_string(l.files.size()) + " files), kept");
+            log("romfs.pak: written before from this RomFS (" + std::to_string(l.files.size()) + " files" +
+                (mode.empty() ? "" : ", smaller textures") + "), kept");
             return;
         }
         progress(0, "romfs.pak");
         uncomplete("romfs.pak");
         unmade("romfs.pak");
+        fs::remove(smaller, ec);
         np::RomfsPakOptions po;
         po.exclude_root = r_.romfs.exclude_root;
         po.skip_packages = true;
@@ -767,10 +778,33 @@ private:
         po.progress = [&](const np::PakProgress& p) {
             progress(share * (p.bytes_total ? double(p.bytes_done) / double(p.bytes_total) : 1), "romfs.pak");
         };
-        np::PakResult pr = np::write_romfs_pak(r_.romfs.path, str(pak), po);
+        // Smaller textures: the Model files' textures one mip level down, as they go into the pack (the player's own
+        // files are only read). Off by default.
+        np::TextureShrinkStats stats;
+        std::mutex stats_m;
+        np::RomfsPakTransform t;
+        t.want = [](const np::RomfsPakEntry& x) { return np::texture_file_candidate(x.path); };
+        t.apply = [&](const np::RomfsPakEntry&, const std::string& in, std::string& out) {
+            np::TextureShrinkStats one;
+            const bool changed = np::shrink_zs(in, out, {}, one);
+            std::lock_guard<std::mutex> g(stats_m);
+            stats.add(one);
+            return changed;
+        };
+        t.threads = std::max(1u, std::min(4u, std::thread::hardware_concurrency()));
+        t.ahead_bytes = 128ull << 20;
+        if (o_.smaller_textures) log("romfs.pak: smaller textures (each large texture of the models one mip level down)");
+        np::PakResult pr = np::write_romfs_pak(l, str(pak), po, o_.smaller_textures ? &t : nullptr);
         if (pr.cancelled) throw Failure{4, "cancelled"};
         if (!pr.ok) fail("romfs.pak: " + pr.error);
         made("romfs.pak");
+        if (o_.smaller_textures) {
+            write_text_atomic(smaller, mode + "\n");
+            log("romfs.pak: smaller textures: " + std::to_string(stats.textures_changed) + " of " +
+                std::to_string(stats.textures) + " textures in " + std::to_string(stats.files_changed) + " of " +
+                std::to_string(stats.files) + " model files, " + np::detail::human_size(stats.bytes_in) + " -> " +
+                np::detail::human_size(stats.bytes_out));
+        }
         log("romfs.pak: " + std::to_string(pr.files) + " files, " + np::detail::human_size(pr.bytes));
     }
 

@@ -327,6 +327,7 @@ struct PrepPicks {
     std::string out;                  // the game folder to write
     bool in_place = false;            // the extraction folder becomes the game folder (its RomFS stays loose there)
     bool fps60 = true;
+    bool small_tex = false;           // smaller textures in romfs.pak (prep::Options::smaller_textures)
     std::vector<std::string> extra;   // platforms besides this computer's
     int serial = 0;                   // the probe's answer shown
     bool probed = false;              // `probe` is the answer to the picks as they are
@@ -1977,6 +1978,7 @@ void prep_open(const std::vector<std::string>& inputs, const std::string& out, b
     g_prep.in_place = in_place;
     g_prep.out = !out.empty() ? out : s.get("prepare.out", default_game_dir());
     g_prep.fps60 = s.get("prepare.60fps", "1") != "0";
+    g_prep.small_tex = s.get("prepare.smaller_textures", "0") == "1";
     g_prep.extra.clear();
     const std::string extra = s.get("prepare.platforms");
     for (size_t a = 0; a < extra.size();) {
@@ -2022,6 +2024,7 @@ void prep_start() {
     a.in_place = g_prep.in_place && here;
     a.platforms = prep_platforms_chosen();
     a.variant_60fps = g_prep.fps60;
+    a.smaller_textures = g_prep.small_tex;
     std::string err;
     g_prep_log.clear();
     if (!prepare_start(a, err)) {
@@ -2031,6 +2034,7 @@ void prep_start() {
     Ini& s = settings();
     if (!here) s.set("prepare.out", a.out);
     s.set("prepare.60fps", g_prep.fps60 ? "1" : "0");
+    s.set("prepare.smaller_textures", g_prep.small_tex ? "1" : "0");
     std::string extra;
     for (const std::string& p : g_prep.extra) extra += (extra.empty() ? "" : ",") + p;
     s.set("prepare.platforms", extra);
@@ -2128,6 +2132,10 @@ void prep_options_card() {
     bool fps = g_prep.fps60;
     if (toggle(tr("launcher.prep.fps60"), &fps)) g_prep.fps60 = fps;
     text_small(tr("launcher.prep.fps60.desc"));
+    ImGui::Dummy(ImVec2(0, S(4)));
+    bool small = g_prep.small_tex;
+    if (toggle(tr("launcher.prep.small_tex"), &small)) g_prep.small_tex = small;
+    text_small(tr("launcher.prep.small_tex.desc"));
     ImGui::PopTextWrapPos();
     ImGui::EndGroup();
     ImGui::EndChild();

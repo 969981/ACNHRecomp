@@ -70,6 +70,8 @@ const char* kUsage =
     "  --no-60fps          main without the native 60 FPS variant (tmouh's SpeedFix)\n"
     "  --in-place          the RomFS stays loose where it is, as the game folder's romfs/ (no romfs.pak, no copy):\n"
     "                      --out is then the folder holding it (the default)\n"
+    "  --smaller-textures  romfs.pak with the models' large textures one mip level down: a smaller game folder and\n"
+    "                      less memory for textures, for a little less detail (not with --in-place)\n"
     "  --zig PATH          the zig executable (default: tools/zig/zig beside acnh_prepare)\n"
     "  --zig-lib DIR       zig's lib folder, when it is not beside the executable\n"
     "  --shader-tool PATH  spirv_harness (default: tools/shaders/spirv_harness beside acnh_prepare)\n"
@@ -234,6 +236,8 @@ int main(int argc_, char** argv_) {
             o.variant_60fps = false;
         } else if (a == "--in-place") {
             o.in_place = true;
+        } else if (a == "--smaller-textures") {
+            o.smaller_textures = true;
         } else if (a == "--progress") {
             progress = true;
         } else if (a == "--zig") {

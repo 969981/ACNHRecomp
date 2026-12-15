@@ -12,8 +12,8 @@
 //   status(since)    prep::status() as JSON, with the log lines numbered `since` and after
 //   cancel()         prep::cancel()
 // A request is "key=value" lines: input= (repeated: one folder holding exefs/ and romfs/, or two), dlc= (repeated),
-// out=, in_place=1, platforms= (default android-arm64), fps60=0|1, zig=, zig_lib=, shader_tool=, cache=, log=, and for
-// tests skip_recompile=1 (prepare.h: synthetic modules are no program; the app never sends it).
+// out=, in_place=1, platforms= (default android-arm64), fps60=0|1, small_tex=0|1 (smaller textures), zig=, zig_lib=,
+// shader_tool=, cache=, log=, and for tests skip_recompile=1 (prepare.h: synthetic modules are no program; the app never sends it).
 #include <android/log.h>
 #include <jni.h>
 
@@ -52,7 +52,7 @@ jbyteArray bytes_out(JNIEnv* env, const std::string& s) {
 struct Request {
     std::vector<std::string> inputs, dlc;
     std::string out, platforms = "android-arm64", zig, zig_lib, shader_tool, cache, log;
-    bool in_place = false, fps60 = true, skip_recompile = false;
+    bool in_place = false, fps60 = true, small_tex = false, skip_recompile = false;
 };
 
 Request parse(const std::string& text) {
@@ -72,6 +72,7 @@ Request parse(const std::string& text) {
         else if (k == "in_place") r.in_place = v == "1";
         else if (k == "platforms" && !v.empty()) r.platforms = v;
         else if (k == "fps60") r.fps60 = v != "0";
+        else if (k == "small_tex") r.small_tex = v == "1";
         else if (k == "zig") r.zig = v;
         else if (k == "zig_lib") r.zig_lib = v;
         else if (k == "shader_tool") r.shader_tool = v;
@@ -220,6 +221,7 @@ extern "C" JNIEXPORT jboolean JNICALL Java_io_github_acnhrecomp_PrepareNative_na
     std::string bad;
     if (!prep::parse_platforms(r.platforms, o.platforms, bad)) return JNI_FALSE;
     o.variant_60fps = r.fps60;
+    o.smaller_textures = r.small_tex;
     o.zig = r.zig, o.zig_lib = r.zig_lib, o.shader_tool = r.shader_tool, o.cache = r.cache;
     o.skip_recompile = r.skip_recompile;
     Shared& s = shared();

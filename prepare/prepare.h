@@ -42,6 +42,10 @@ struct Options {
     // The player's RomFS stays loose where it is, as the game folder's romfs/ (or extract/romfs/): no romfs.pak, no
     // copy. Taken on its own when the RomFS already is there.
     bool in_place = false;
+    // romfs.pak with the models' large textures one mip level down (prepare/io/textures.h): a smaller folder, and
+    // textures a quarter of the size in the GPU's memory, for a little less detail. Not with in_place (the player's
+    // files are never changed). Off by default.
+    bool smaller_textures = false;
     std::string zig, zig_lib;  // the toolchain (zig_lib: its lib folder when not beside it, Android)
     std::string shader_tool;   // spirv_harness, NativeAOT (tools/build_shader_tool.py)
     std::string cache;         // zig's caches; "": <out>/.import/zig-cache, removed as each library is built
