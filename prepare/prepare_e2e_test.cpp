@@ -337,6 +337,22 @@ static int base(const fs::path& src, const fs::path& work, const fs::path& cli, 
     CHECK(fs::last_write_time(out1 / "romfs.pak") == pak_time);
     check_folder(in, out1, false, 1000, hhp);
 
+    std::puts("smaller textures: packed again with them, then kept, then packed again without them");
+    {
+        prep::Options st = o;
+        st.smaller_textures = true;
+        r = run_prep(st);
+        CHECK(r.last.rc == 0 && r.log.find("romfs.pak: smaller textures: ") != std::string::npos);
+        CHECK(first_line(out1 / ".import" / "romfs.pak.textures").rfind("half ", 0) == 0);
+        check_folder(in, out1, false, 1000, hhp);  // no model file here has a texture: every file as it was
+        r = run_prep(st);
+        CHECK(r.last.rc == 0 && r.log.find("files, smaller textures), kept") != std::string::npos);
+        r = run_prep(o);
+        CHECK(r.last.rc == 0 && r.log.find("romfs.pak: written before") == std::string::npos);
+        CHECK(!fs::exists(out1 / ".import" / "romfs.pak.textures"));
+        check_folder(in, out1, false, 1000, hhp);
+    }
+
     std::puts("a stage replacing what a complete folder holds takes its .import/complete away first");
     // the shaders converted again (spirv.pak gone), cancelled: not complete; then to the end: complete again
     fs::remove(out1 / "spirv.pak");

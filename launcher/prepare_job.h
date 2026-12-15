@@ -54,6 +54,7 @@ struct PrepareArgs {
     std::string out;                     // the game folder ("" with in_place: the folder holding the RomFS)
     std::vector<std::string> platforms;  // empty: this computer's
     bool variant_60fps = true, in_place = false;
+    bool smaller_textures = false;  // prep::Options::smaller_textures (off by default)
 };
 bool prepare_start(const PrepareArgs& a, std::string& error);
 void prepare_cancel();

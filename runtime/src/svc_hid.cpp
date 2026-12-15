@@ -7,6 +7,7 @@
 #include <nx/guest.h>
 
 #include "config.h"
+#include "hd_haptics.h"
 #include "ipc.h"
 #include "platform.h"
 #include "types/hid.h"
@@ -64,6 +65,9 @@ uint32_t send_vibration_values(IpcCtx& c) {
         const auto* value = as<VibrationValue>(values.addr + i * value_size);
         devices[device] = {amplitude(value->amplitude_low), amplitude(value->amplitude_high),
                            now + std::chrono::milliseconds(kDurationMs)};
+        // DualSense HD haptics (hd_haptics.h), when on: the bands with their frequencies, per side.
+        haptics::set_vibration(device, {value->amplitude_low, value->frequency_low, value->amplitude_high,
+                                        value->frequency_high});
     }
     if (player_one) {
         auto [low, high] = mix_vibrations(devices, now);

@@ -283,6 +283,9 @@ if(NX_TESTS AND NOT ANDROID)
         runtime/src/online_flows.cpp runtime/src/byml.cpp)
     target_include_directories(glyph_font_test PRIVATE runtime/src runtime/include "${NX_GEN_INC}")
     target_link_libraries(glyph_font_test PRIVATE libzstd_static)
+    add_executable(hd_haptics_test tests/hd_haptics_test.cpp runtime/src/hd_haptics.cpp)  # DualSense HD haptics (#143)
+    target_include_directories(hd_haptics_test PRIVATE runtime/src)
+    add_test(NAME hd_haptics COMMAND hd_haptics_test)
     add_executable(polygon_offset_test tests/polygon_offset_test.cpp)
     target_include_directories(polygon_offset_test PRIVATE runtime/src/nvn)
     add_test(NAME polygon_offset COMMAND polygon_offset_test)
@@ -301,6 +304,9 @@ if(NX_TESTS AND NOT ANDROID)
     add_executable(discord_join_test tests/discord_join_test.cpp runtime/src/discord_join.cpp)
     target_include_directories(discord_join_test PRIVATE runtime/src)
     add_test(NAME discord_join COMMAND discord_join_test)
+    add_executable(uw_layout_test tests/uw_layout_test.cpp)  # the wide-aspect UI rules (nvn_uw_layout.h)
+    target_include_directories(uw_layout_test PRIVATE runtime/src/nvn)
+    add_test(NAME uw_layout COMMAND uw_layout_test)
     add_executable(tiling_test tests/tiling_test.cpp runtime/src/nvn/nvn_tiling.cpp)
     target_include_directories(tiling_test PRIVATE runtime/src/nvn)
     add_test(NAME tiling COMMAND tiling_test --selftest)
@@ -323,6 +329,16 @@ if(NX_TESTS AND NOT ANDROID)
                  io.github.acnhrecomp.DriverFileTest "${CMAKE_BINARY_DIR}")
         set_tests_properties(driver_file_build PROPERTIES FIXTURES_SETUP driver_file_classes)
         set_tests_properties(driver_file PROPERTIES FIXTURES_REQUIRED driver_file_classes)
+        # The display the second screen's panel goes on (android/java SecondScreenChoice)
+        set(_second_classes "${CMAKE_BINARY_DIR}/second_screen_classes")
+        file(MAKE_DIRECTORY "${_second_classes}")
+        add_test(NAME second_screen_choice_build COMMAND "${NX_JAVAC}" -encoding UTF-8 -nowarn -d "${_second_classes}"
+                 "${CMAKE_SOURCE_DIR}/android/java/io/github/acnhrecomp/SecondScreenChoice.java"
+                 "${CMAKE_SOURCE_DIR}/tests/SecondScreenChoiceTest.java")
+        add_test(NAME second_screen_choice COMMAND "${NX_JAVA}" -cp "${_second_classes}"
+                 io.github.acnhrecomp.SecondScreenChoiceTest)
+        set_tests_properties(second_screen_choice_build PROPERTIES FIXTURES_SETUP second_screen_classes)
+        set_tests_properties(second_screen_choice PROPERTIES FIXTURES_REQUIRED second_screen_classes)
     endif()
     add_executable(astc_test tests/astc_test.cpp runtime/src/nvn/nvn_astc.cpp)
     target_include_directories(astc_test PRIVATE runtime/src/nvn)
@@ -354,6 +370,9 @@ if(NX_TESTS AND NOT ANDROID)
     add_executable(touch_layout_test tests/touch_layout_test.cpp runtime/src/touch_layout.cpp)
     target_include_directories(touch_layout_test PRIVATE runtime/src runtime/include)
     add_test(NAME touch_layout COMMAND touch_layout_test)
+    add_executable(second_screen_test tests/second_screen_test.cpp)  # the second screen's buttons (Android)
+    target_include_directories(second_screen_test PRIVATE runtime/src)
+    add_test(NAME second_screen COMMAND second_screen_test)
     add_executable(finger_queue_test tests/finger_queue_test.cpp)
     target_include_directories(finger_queue_test PRIVATE runtime/src)
     add_test(NAME finger_queue COMMAND finger_queue_test)
@@ -533,6 +552,8 @@ set(NX_RUNTIME_SOURCES
     runtime/src/kernel_watch.cpp
     runtime/src/ipc.cpp
     runtime/src/svc_hid.cpp
+    runtime/src/hd_haptics.cpp
+    runtime/src/hd_haptics_sdl.cpp
     runtime/src/svc_am.cpp
     runtime/src/svc_set.cpp
     runtime/src/svc_misc.cpp
@@ -666,7 +687,7 @@ if(ANDROID)
     set(GLUE "${ANDROID_NDK}/sources/android/native_app_glue")
     add_library(${NX_GAME} SHARED ${NX_RUNTIME_SOURCES} runtime/src/platform_android.cpp runtime/src/amiibo_import.cpp
         runtime/src/platform_android_input.cpp runtime/src/platform_android_audio.cpp runtime/src/memguard_android.cpp
-        runtime/src/platform_android_rumble.cpp
+        runtime/src/platform_android_rumble.cpp runtime/src/platform_android_second_screen.cpp
         "${GLUE}/android_native_app_glue.c")
     target_include_directories(${NX_GAME} PRIVATE runtime/include runtime/src "${NX_GAME_DIR}" "${NX_VULKAN_SDK}/include" "${GLUE}")
     # Our ANativeActivity_onCreate (platform_android.cpp) runs first, on the UI thread, then calls the glue's.

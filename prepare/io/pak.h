@@ -44,6 +44,8 @@ public:
     bool open(std::string& error);
     bool write(const void* data, size_t n, std::string& error);
     bool zeros(uint64_t n, std::string& error);
+    // Writes `n` bytes over the first ones written (an index written last, over zeros), then nothing more but finish().
+    bool write_head(const void* data, size_t n, std::string& error);
     bool finish(std::string& error);  // flush, sync, close, rename
     uint64_t written() const { return written_; }
 

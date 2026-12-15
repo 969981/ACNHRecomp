@@ -18,6 +18,7 @@
 
 #include "config.h"
 #include "finger_queue.h"
+#include "hd_haptics.h"
 #include "mods.h"
 #include "platform.h"
 #include "save_storage.h"
@@ -384,6 +385,7 @@ void SendVibrationValue(CPU& c) {
     if (config_get_bool("input.rumble", true) && c.x[1]) {
         const auto* v = as<VibrationValue>(c.x[1]);
         float amp_low = v->amplitude_low, amp_high = v->amplitude_high;
+        haptics::set_vibration(2, {v->amplitude_low, v->frequency_low, v->amplitude_high, v->frequency_high});
         if (amp_low > 0.001f || amp_high > 0.001f) {
             plat::rumble(amp_low, amp_high, 60);
         } else {

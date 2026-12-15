@@ -17,6 +17,7 @@
 #include "config.h"
 #include "nvn.h"
 #include "nvn_pipeline.h"
+#include "nvn_uw_layout.h"
 #include "nvn_vk.h"
 #include <nx/module.h>
 #include <nx/runtime.h>
@@ -834,6 +835,60 @@ void trace_tree(const Pane* p, int depth) {
         trace_tree(reinterpret_cast<const Pane*>(uintptr_t(node) - offsetof(Pane, link)), depth + 1);
 }
 
+// ---- What the edge rule leaves in place (#121), and where the moved panes are (#103's scissors) ----
+// A panel (nvn_uw_layout.h is_panel) of a screen layout, as its last Calculate saw it: a group on it stays.
+struct PanelSeen {
+    uint64_t top = 0;  // its screen layout's root
+    uwl::Rect rect;    // layout units
+    uint64_t at = 0;   // plat::monotonic_ns of that Calculate
+    uint64_t above[8] = {};  // its parents, nearest first (a group's own pictures are not a panel it sits on)
+    char name[25] = {};
+};
+std::unordered_map<uint64_t, PanelSeen> g_panels;  // under g_pane_lock
+constexpr uint64_t kPanelAge = 250'000'000;        // ns: a panel not calculated since (hidden, gone) no longer counts
+
+// The game's keyboard is up: KeyboardMgr's instance (main+5255a60, its pointer; 3.0.3's data sits where 3.0.2's
+// does, games/acnh/hooks-3.0.3.txt) and its isShown at +0x498 (modkit/games/acnh/keyboard.luau). Read only when the
+// memory map says it can be, at most once a millisecond; anything unexpected reads as not up.
+bool keyboard_up() {
+    static std::atomic<uint64_t> next{0};
+    static std::atomic<bool> up{false};
+    const uint64_t now = plat::monotonic_ns();
+    if (now < next.load(std::memory_order_relaxed)) return up.load(std::memory_order_relaxed);
+    next.store(now + 1'000'000, std::memory_order_relaxed);
+    constexpr uint64_t kKeyboardMgr = 0x5255a60, kIsShown = 0x498;
+    bool v = false;
+    if (readable(kModuleBase + kKeyboardMgr, 8))
+        if (const uint64_t mgr = *as<uint64_t>(kModuleBase + kKeyboardMgr); mgr && readable(mgr + kIsShown, 1))
+            v = *as<uint8_t>(mgr + kIsShown) == 1;
+    static std::atomic<int> was{-1};
+    static const bool trace = std::getenv("NX_UW_LAYOUT_TRACE") != nullptr;
+    if (trace && was.exchange(v ? 1 : 0) != (v ? 1 : 0)) log("uwlayout keyboard %s", v ? "up" : "down");
+    up.store(v, std::memory_order_relaxed);
+    return v;
+}
+
+// The bands of the moved panes (nvn_uw_layout.h Band), by pane, with when they were last moved.
+std::mutex g_band_lock;
+struct BandSeen {
+    uwl::Band band;
+    uint64_t at = 0;
+};
+std::unordered_map<uint64_t, BandSeen> g_bands;
+constexpr uint64_t kBandAge = 500'000'000;  // ns
+
+// A pane's span on one axis, with its children's (4 levels, 128 panes), from their global matrices (layout units).
+// Any base point: each pane counts as its size on both sides of its place.
+void subtree_span(const Pane* p, bool y_axis, float& lo, float& hi, int depth, int& budget) {
+    const int a = y_axis ? 1 : 0;
+    const float m = std::fabs(p->global_matrix[a][a]), at = p->global_matrix[a][3], half = std::fabs(p->size[a]) * m;
+    if (std::isfinite(at) && std::isfinite(half) && half < 4096.0f) lo = std::min(lo, at - half), hi = std::max(hi, at + half);
+    if (depth >= 4) return;
+    const nn::util::IntrusiveListNode* head = &p->children;
+    for (const auto* node = head->next; node && node != head && budget > 0; node = node->next, budget--)
+        subtree_span(reinterpret_cast<const Pane*>(uintptr_t(node) - offsetof(Pane, link)), y_axis, lo, hi, depth + 1, budget);
+}
+
 // main+27d4c0, nn::ui2d::Pane::Calculate(this = x0, DrawInfo&, CalculateContext&, bool), before its first instruction.
 void pane_calculate(CPU& c) {
     static const bool off = std::getenv("NX_UW_LAYOUT") && std::getenv("NX_UW_LAYOUT")[0] == '0';
@@ -940,28 +995,87 @@ void pane_calculate(CPU& c) {
         const float pm00 = parent->global_matrix[0][0], pm11 = parent->global_matrix[1][1];
         const float gx = parent->global_matrix[0][3] + pm00 * fix.tbase[0], gy = parent->global_matrix[1][3] + pm11 * fix.tbase[1];
         float shift[2] = {0.0f, 0.0f};
+        float W = 0.0f, H = 0.0f;
         if (r != g_panes.end() && !nested && std::fabs(pm00) > 1e-3f && std::fabs(pm11) > 1e-3f) {
-            const float W = r->second.base[0] * 0.5f, H = r->second.base[1] * 0.5f;
+            W = r->second.base[0] * 0.5f, H = r->second.base[1] * 0.5f;
             const float w = std::fabs(p->size[0] * pm00), h = std::fabs(p->size[1] * pm11);
-            if (hud || (std::fabs(gx) >= W * 0.88f && w < W * 0.6f)) shift[0] = std::copysign(W * (kx - 1.0f), gx) / pm00;
-            if (std::fabs(gy) >= H * 0.88f && h < H * 0.6f) shift[1] = std::copysign(H * (ky - 1.0f), gy) / pm11;
+            if (hud || uwl::at_edge(gx, W, w)) shift[0] = std::copysign(W * (kx - 1.0f), gx) / pm00;
+            if (uwl::at_edge(gy, H, h)) shift[1] = std::copysign(H * (ky - 1.0f), gy) / pm11;
+        }
+        // Left in place (#121), all but the HUD panes found by name above: a group under a pane named in NX_UW_KEEP;
+        // while the game's keyboard is up, one short of the very edge (its keys: Backspace and Enter sit past 88%);
+        // one on a panel that does not reach that edge (nvn_uw_layout.h on_inner_panel: the keyboard's, the
+        // inventory's and the map's right-hand items).
+        if (!hud && (shift[0] != 0.0f || shift[1] != 0.0f)) {
+            static const std::vector<std::string> keep = uwl::parse_names(std::getenv("NX_UW_KEEP"));
+            const char* why = nullptr;
+            char panel_name[25] = {};
+            int up = 0;
+            for (const Pane* a = p; a && !why && !keep.empty() && up < 32; a = a->parent, up++)
+                if (uwl::listed(a->name, keep)) why = "NX_UW_KEEP";
+            if (!why && keyboard_up()) {
+                if (!uwl::at_outer_edge(gx, W)) shift[0] = 0.0f;
+                if (!uwl::at_outer_edge(gy, H)) shift[1] = 0.0f;
+                if (shift[0] == 0.0f && shift[1] == 0.0f) why = "the keyboard is up";
+            }
+            const uint64_t now = plat::monotonic_ns();
+            for (auto it2 = g_panels.begin(); !why && it2 != g_panels.end();) {
+                const PanelSeen& ps = it2->second;
+                if (now - ps.at > kPanelAge * 8) {  // long gone (its layout closed): forgotten
+                    it2 = g_panels.erase(it2);
+                    continue;
+                }
+                const bool mine = std::find(std::begin(ps.above), std::end(ps.above), pane) != std::end(ps.above);
+                if (ps.top == top && now - ps.at <= kPanelAge && !mine && uwl::on_inner_panel(gx, gy, ps.rect, W, H)) {
+                    why = "on a panel";
+                    std::memcpy(panel_name, ps.name, 24);
+                }
+                ++it2;
+            }
+            if (why) {
+                shift[0] = shift[1] = 0.0f;
+                static const bool trace = std::getenv("NX_UW_LAYOUT_TRACE") != nullptr;
+                static std::set<uint64_t> traced;
+                if (trace && traced.insert(pane).second) {
+                    char name[25] = {};
+                    std::memcpy(name, p->name, 24);
+                    log("uwlayout keep %llx: %s at %.0f,%.0f: %s %s", (unsigned long long)pane, name, double(gx), double(gy),
+                        why, panel_name);
+                }
+            }
         }
         if (shift[0] == 0.0f && shift[1] == 0.0f) {
             if (fix.tset[0] | fix.tset[1]) {  // moved before: the game's place back
                 const float zero[2] = {0.0f, 0.0f};
                 follow(p, p->translate, fix.tset, fix.tbase, zero, true);
+                std::lock_guard bl(g_band_lock);
+                g_bands.erase(pane);
             }
             g_panes.erase(pane);
             return;
         }
         follow(p, p->translate, fix.tset, fix.tbase, shift, true);
+        // Where it now draws, across the squeezed axis: the scissors that may open to the target's edge (#103).
+        uwl::Band band;
+        band.axis = shift[0] != 0.0f ? 0 : 1;
+        const bool y_span = band.axis == 0;  // moved sideways: its rows
+        band.side = y_span ? (gx < 0.0f ? -1 : 1) : (gy > 0.0f ? -1 : 1);  // normalized y runs down
+        float lo = y_span ? gy : gx, hi = lo;
+        int budget = 128;
+        subtree_span(p, y_span, lo, hi, 0, budget);
+        uwl::normalized(lo, hi, y_span ? H : W, y_span, band.lo, band.hi);
+        {
+            std::lock_guard bl(g_band_lock);
+            g_bands[pane] = {band, plat::monotonic_ns()};
+        }
         static const bool trace = std::getenv("NX_UW_LAYOUT_TRACE") != nullptr;
         static std::set<uint64_t> traced;
         if (trace && traced.insert(pane).second) {
             char name[25] = {};
             std::memcpy(name, p->name, 24);
-            log("uwlayout edge %llx: %s at %.0f,%.0f moved %.0f,%.0f", (unsigned long long)pane, name, double(gx), double(gy),
-                double(shift[0]), double(shift[1]));
+            log("uwlayout edge %llx: %s%s at %.0f,%.0f moved %.0f,%.0f, band %c%+d %.2f-%.2f", (unsigned long long)pane, name,
+                hud ? " (HUD)" : "", double(gx), double(gy), double(shift[0]), double(shift[1]), y_span ? 'y' : 'x',
+                band.side, double(band.lo), double(band.hi));
         }
         return;
     }
@@ -1017,6 +1131,24 @@ void pane_calculate(CPU& c) {
             log("uwlayout large %llx: %s vt +%llx %.0fx%.0f mid %.0f,%.0f half %.0fx%.0f", (unsigned long long)pane, name,
                 (unsigned long long)vptr, double(w), double(h), double(mx), double(my), double(hw), double(hh));
         }
+        // Left at its size and shown: a panel the groups on it stay with (#121), when it is one.
+        const uwl::Rect rect{mx - hw, my - hh, mx + hw, my + hh};
+        if (!full && (p->flags & 1) && p->global_alpha && std::memcmp(p->name, "L_Mask", 6) != 0 &&
+            uwl::is_panel(rect, r->second.base[0] * 0.5f, r->second.base[1] * 0.5f)) {
+            PanelSeen& ps = g_panels[pane];
+            const bool fresh = ps.at == 0;
+            ps.top = top, ps.rect = rect, ps.at = plat::monotonic_ns();
+            int n = 0;
+            for (const Pane* a = p->parent; a && n < 8; a = a->parent) ps.above[n++] = uint64_t(a);
+            std::fill(std::begin(ps.above) + n, std::end(ps.above), uint64_t(0));
+            std::memcpy(ps.name, p->name, 24);
+            static const bool trace_panels = std::getenv("NX_UW_LAYOUT_TRACE") != nullptr;
+            if (trace_panels && fresh)
+                log("uwlayout panel %llx: %s %.0f..%.0f x %.0f..%.0f", (unsigned long long)pane, ps.name, double(rect.x0),
+                    double(rect.x1), double(rect.y0), double(rect.y1));
+        } else if (!g_panels.empty()) {
+            g_panels.erase(pane);
+        }
     }
     if (!full) {
         if (fix.set[0]) {  // scaled before (another aspect, or no longer full-screen): the game's values back
@@ -1071,6 +1203,41 @@ void uw_span(int32_t& x, int32_t& w, uint32_t extent, float f) {
     if (std::llabs(int64_t(extent) - ww) <= 2 && x == 0) ww = extent;  // the whole target
     if (x0 + ww > int64_t(extent)) ww = std::max<int64_t>(0, int64_t(extent) - x0);
     x = int32_t(x0), w = int32_t(ww);
+}
+
+void uw_scissor_squeezed(int32_t& p, int32_t& n, uint32_t extent, float f, float s, int axis, float cross_lo, float cross_hi) {
+    // NX_UW_SCISSOR=all: every side at the guest's edge opens (as 0.13.0's test build did); =none: none does.
+    static const std::string mode = std::getenv("NX_UW_SCISSOR") ? std::getenv("NX_UW_SCISSOR") : "";
+    const double guest = double(extent) / f;
+    const bool lo_edge = p <= 0, hi_edge = double(p) + n >= guest - 1.0;
+    bool open_lo = false, open_hi = false;
+    if (lo_edge != hi_edge && mode != "none") {
+        if (mode == "all") {
+            open_lo = lo_edge, open_hi = hi_edge;
+        } else {
+            std::vector<uwl::Band> bands;
+            {
+                const uint64_t now = plat::monotonic_ns();
+                std::lock_guard lk(g_band_lock);
+                for (auto it = g_bands.begin(); it != g_bands.end();) {
+                    if (now - it->second.at > kBandAge) {
+                        it = g_bands.erase(it);
+                        continue;
+                    }
+                    bands.push_back(it->second.band);
+                    ++it;
+                }
+            }
+            open_lo = lo_edge && uwl::band_opens(bands, axis, -1, cross_lo, cross_hi);
+            open_hi = hi_edge && uwl::band_opens(bands, axis, +1, cross_lo, cross_hi);
+        }
+        static const bool trace = std::getenv("NX_UW_LAYOUT_TRACE") != nullptr;
+        static std::atomic<int> traced{0};
+        if (trace && traced.fetch_add(1, std::memory_order_relaxed) < 40)
+            log("uwscissor axis %d %s side, across %.2f-%.2f: %s", axis, lo_edge ? "low" : "high", double(cross_lo),
+                double(cross_hi), open_lo || open_hi ? "opened to the target's edge" : "kept at the 16:9 edge");
+    }
+    uwl::squeezed_span(p, n, extent, f, s, open_lo, open_hi);
 }
 
 namespace {

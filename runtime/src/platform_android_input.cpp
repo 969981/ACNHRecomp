@@ -375,6 +375,8 @@ void read_pad(PadState& p) {
             p.buttons |= t.button;
         }
     }
+    // The second screen's panel (SecondScreen.java): its shortcuts, and its gear as the drawn controls' one.
+    p.buttons |= second_screen_buttons();
     input_script(p);  // NX_INPUT_SCRIPT (config.txt): scripted runs on the phone, as on the Mac
     // The gear opens and closes the settings screen; it is not a pad button.
     static bool gear_held = false;
@@ -394,6 +396,7 @@ void input_lost() {
     std::lock_guard lk(g_in);
     drop_touches();
     g_pad_buttons = PadState{};  // its sticks too
+    second_screen_release();
 }
 
 namespace {

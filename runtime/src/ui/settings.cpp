@@ -1469,6 +1469,11 @@ void page_controls() {
     });
     row("controls.rumble", nullptr, [&](float w) { toggle("input.rumble", true, w); });
 #if !defined(__ANDROID__)
+    // A DualSense on USB: the game's HD rumble on its voice coils (hd_haptics.h); SDL rumble otherwise.
+    row("controls.hd_haptics", "controls.hd_haptics.desc", [&](float w) { toggle("input.hd_haptics", false, w); });
+    if (config_get_bool("input.hd_haptics", false))
+        row("controls.hd_haptics_strength", nullptr,
+            [&](float w) { slider("input.hd_haptics_strength", 10, 200, 100, "%d%%", w); });
     row("controls.background", "controls.background.desc", [&](float w) { toggle("input.background", false, w); });
     row("controls.hide_mouse", "controls.hide_mouse.desc", [&](float w) { toggle("input.hide_mouse", true, w); });
 #endif
@@ -1483,6 +1488,9 @@ void page_controls() {
     row("controls.touch_run", "controls.touch_run.desc", [&](float w) { toggle("input.touch_run", true, w); });
     row("controls.touch_stick_hide", "controls.touch_stick_hide.desc",
         [&](float w) { toggle("input.touch_stick_hide", false, w); });
+    // Dual-screen handhelds: the game's shortcuts on the other screen (SecondScreen.java), off by default.
+    row("controls.second_screen", "controls.second_screen.desc",
+        [&](float w) { toggle("input.second_screen", false, w); });
     if (plat::touch_group(0)) {
         row("controls.touch_rstick", "controls.touch_rstick.desc", [&](float w) {
             const ImVec2 d = ImGui::GetIO().DisplaySize;
