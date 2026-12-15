@@ -31,7 +31,7 @@ def known_builds():
     out = {}
     for line in open(TABLE, encoding="utf-8"):
         f = line.split("#")[0].split()
-        if len(f) == 3:
+        if len(f) == 3 and f[2] != "-":  # "-": a build listed only to be named, not supported
             out[f[0].upper()] = (f[1], f[2])
     return out
 

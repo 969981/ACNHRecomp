@@ -82,8 +82,8 @@ const Text kTexts[] = {
      "This ExeFS is of another program ({}), not Animal Crossing: New Horizons (01006F8002326000)"},
     {"prepare.exefs.version", Severity::Info, "Animal Crossing: New Horizons {}"},
     {"prepare.exefs.needs_303", Severity::Error,
-     "This ExeFS is version {}: Project Dodo needs update 3.0.3. Install update 3.0.3 in your emulator, then extract "
-     "the ExeFS and RomFS again (with the update applied)"},
+     "This ExeFS is version {}, which Project Dodo no longer supports: it needs update 3.0.3. Install update 3.0.3 in "
+     "your emulator, then extract the ExeFS and RomFS again (with the update applied) and prepare from those"},
     {"prepare.exefs.unknown_build", Severity::Error,
      "This ExeFS's main (build id {}) is no version of Animal Crossing: New Horizons Project Dodo knows: it needs "
      "update 3.0.3. Install it in your emulator, then extract the ExeFS and RomFS again"},

@@ -337,7 +337,12 @@ FileCheck check_file(Kind kind, const std::string& path) {
                 addons++;  // not a <n>.old kept by the preparation
     std::string extra = addons ? trf("launcher.game.addons", std::to_string(addons)) : std::string();
     if (id == kBuild303) return ok(Status::Ok, trf("launcher.ok.game", "3.0.3") + extra);
-    return ok(Status::Warning, tr("launcher.warn.game_version") + extra);
+    // Prepared from another version (3.0.2, made before only 3.0.3 was supported): refused, with what to do. Its name
+    // from games/acnh/versions.txt (the earlier builds are listed there with no hooks), else main's build id.
+    std::string version = id;
+    for (const nx::prepare::KnownVersion& v : nx::prepare::known_versions())
+        if (v.build_id == id) version = v.version;
+    return ok(Status::Error, trf("launcher.err.game_version", version));
 }
 
 bool classify_file(const std::string& path, Kind& kind) {

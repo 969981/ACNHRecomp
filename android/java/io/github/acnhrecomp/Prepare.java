@@ -668,9 +668,9 @@ public class Prepare extends Activity {
         PT.put("prepare.exefs.other_game", "Este ExeFS é de outro programa ({}), não do Animal Crossing: New "
                 + "Horizons (01006F8002326000)");
         PT.put("prepare.exefs.version", "Animal Crossing: New Horizons {}");
-        PT.put("prepare.exefs.needs_303", "Este ExeFS é da versão {}: o Project Dodo precisa da atualização 3.0.3. "
-                + "Instale a atualização 3.0.3 no seu emulador e extraia o ExeFS e o RomFS de novo (com a "
-                + "atualização aplicada)");
+        PT.put("prepare.exefs.needs_303", "Este ExeFS é da versão {}, que o Project Dodo não suporta mais: ele precisa "
+                + "da atualização 3.0.3. Instale a atualização 3.0.3 no seu emulador, extraia o ExeFS e o RomFS de novo "
+                + "(com a atualização aplicada) e prepare a partir deles");
         PT.put("prepare.exefs.unknown_build", "O main deste ExeFS (build id {}) não é uma versão do Animal Crossing: "
                 + "New Horizons que o Project Dodo conhece: ele precisa da atualização 3.0.3. Instale-a no seu emulador "
                 + "e extraia o ExeFS e o RomFS de novo");

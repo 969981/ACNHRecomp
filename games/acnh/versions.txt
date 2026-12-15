@@ -2,3 +2,8 @@
 # tools/acnh_version.py prints it): build id, version, the hooks of main for that build (instructions that call the
 # runtime first). Any other build is refused: update 3.0.3 is needed.
 FF1D1C05670DB6021C85B624A710B963  3.0.3  games/acnh/hooks.txt
+# Earlier builds, no longer supported: listed with no hooks ("-") only so that the preparation and the launcher can
+# name the version they refuse (prepare.exefs.needs_303, launcher.err.game_version).
+FCD2BB238ABE99E925B4E452DF1F41F1  3.0.2  -
+0948E48778171EE6D5D7A65813ED5FCC  2.0.7  -
+7FC1BAFF976AECA414520CB89F4616CB  1.0.0  -
