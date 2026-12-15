@@ -353,11 +353,29 @@ void config_apply() {
             set_env_default(m.env, v);
         }
     }
-    // The pt-BR translation is a mod: enable it with the language (game.mods can list more, comma separated).
+    // The pt-BR translation is a mod that goes with the language, and only with it: it replaces both Spanish
+    // languages' texts, so left in game.mods (by an older setup or by hand) the game showed Portuguese with Spanish
+    // chosen (#147). game.mods can list more, comma separated.
     std::string mods;
-    if (ConfigEntry* e = find("game.mods")) mods = e->value;
-    if (game_lang == "pt-BR")
-        mods = mods.empty() ? "ptbr" : (mods.find("ptbr") == std::string::npos ? mods + ",ptbr" : mods);
+    {
+        std::string listed;
+        bool seen = false;
+        if (ConfigEntry* e = find("game.mods")) listed = e->value;
+        for (size_t at = 0; at <= listed.size();) {
+            const size_t comma = std::min(listed.find(',', at), listed.size());
+            std::string name = listed.substr(at, comma - at);
+            name.erase(0, name.find_first_not_of(" \t"));
+            name.erase(name.find_last_not_of(" \t") + 1);
+            const bool keep = !name.empty() && (name != "ptbr" || game_lang == "pt-BR");  // where it was listed
+            if (keep && (name != "ptbr" || !seen)) mods += (mods.empty() ? "" : ",") + name;
+            seen |= name == "ptbr";
+            at = comma + 1;
+        }
+        if (game_lang == "pt-BR" && !seen) mods += mods.empty() ? "ptbr" : ",ptbr";
+        if (seen && game_lang != "pt-BR")
+            log("config: the pt-BR translation is listed in game.mods, but the game language is %s: not used",
+                game_lang.c_str());
+    }
     if (const char* sf = std::getenv("NX_SPEEDFIX"); sf && sf[0] == '1')  // its parameter files go with its code
         mods = mods.empty() ? "speedfix60" : mods + ",speedfix60";
     if (!mods.empty()) set_env_default("NX_MODS", mods);
