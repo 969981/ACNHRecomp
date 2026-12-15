@@ -186,6 +186,7 @@ bool needs_restart(const std::string& key) {
             ::nx::rustendo::load_account();    // each server keeps its own sign-in
             ::nx::rustendo::presence_start();  // starts once, when signed in and online; idles while not online
         }
+        if (key == "online.auto_open") return config_needs_restart(key);  // our flows are served at start
         return false;  // LDN reads online.enabled at session start; Rustendo reads mode live
     }
 #if defined(__ANDROID__)

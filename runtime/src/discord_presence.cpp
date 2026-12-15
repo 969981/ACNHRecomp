@@ -305,7 +305,8 @@ void on_join(const std::string& event) {
     const OnlineHost h = online_host();
     switch (discord::check_join(secret, discord::join_network(), rustendo::signed_in(), join_busy(h, ldn_net_up()))) {
     case discord::JoinCheck::Ok:
-        if (!online_flows_served()) {  // discord.join private and auto-open off: no PH_Online this run
+        if (!online_flows_wanted()) {  // discord.join private and auto-open off: no PH_Online this run (a join can come
+                                       // before the RomFS mounts, so the setting, not whether they are served yet)
             log("discord: a join, with Discord joins off");
             ui::ui_notice(tr("discord.join.off"), 8);
             return;

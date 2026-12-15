@@ -17,5 +17,8 @@ std::string add_online_flow_info(std::string_view info_table);
 void install_online_flows(std::map<std::string, int64_t>& growth);
 
 bool online_flows_served();
+// The player asked for them (discord.join invite or public, online.auto_open; config.cpp: NX_DISCORD_JOINS,
+// NX_AUTO_OPEN, set before the game and Discord start): true before the RomFS mounts too.
+bool online_flows_wanted();
 
 }  // namespace nx
