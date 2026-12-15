@@ -1008,6 +1008,14 @@ private:
         stage(Stage::Compile);
         const bool own_cache = o_.cache.empty();
         const std::string cache = own_cache ? str(out_ / ".import" / "zig-cache") : o_.cache;
+        {  // a preparation that ends removes it: one that is there was left by one that was stopped, and the build
+           // could wait on it for ever at the end (#116: "stuck at 99%", fixed by a clean folder)
+            std::error_code ec;
+            if (own_cache && fs::exists(u8(cache), ec)) {
+                log("zig's cache was left by a preparation that was stopped: emptied");
+                fs::remove_all(u8(cache), ec);
+            }
+        }
         const size_t n = targets_.size();
         for (size_t k = 0; k < n; k++) {
             {
@@ -1033,9 +1041,12 @@ private:
             };
             progress(double(k) / double(n), tag);
             std::string e;
+            const auto t0 = std::chrono::steady_clock::now();
             int rc = gl::build(g, e);
             if (rc) return err_ = (rc == 4 ? std::string("cancelled") : "compile (" + targets_[k] + "): " + e), rc;
-            log(targets_[k] + ": " + gl::find_target(targets_[k])->lib_name + " built");
+            const long long secs =
+                std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - t0).count();
+            log(targets_[k] + ": " + gl::find_target(targets_[k])->lib_name + " built in " + std::to_string(secs) + " s");
             std::error_code ec;
             if (own_cache) fs::remove_all(cache, ec);  // its objects, of no use to the next platform
         }
